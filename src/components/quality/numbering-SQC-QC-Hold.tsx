@@ -94,6 +94,9 @@ const C = {
 
 const MACHINE_NOS = [1, 2, 3, 4];
 
+/** SQC/QC HOLD Lot No. default — shown whenever a row has no saved value. */
+const DEFAULT_LOT_NO = '0';
+
 /** Subtle per-machine indicator colors for the numbered card badges. */
 const MACHINE_INDICATOR_COLORS = ['#2563EB', '#2563EB', '#2563EB', '#2563EB'];
 
@@ -2496,7 +2499,9 @@ const RePackingReport: React.FC<{
             values,
             key,
             'lotNo',
-            isDbRow && 'lot_no' in row.dbEntry ? row.dbEntry.lot_no || '' : ''
+            isDbRow && 'lot_no' in row.dbEntry && String(row.dbEntry.lot_no ?? '').trim()
+              ? String(row.dbEntry.lot_no)
+              : DEFAULT_LOT_NO
           ),
           packSize,
           cartons,
@@ -3676,7 +3681,14 @@ const RePackingReport: React.FC<{
                             </td>
                             <td style={sqcCellTd(4, SQC_COLUMNS.length)}>
                               <CellTextInput
-                                value={cellValue(sqcValues, key, 'lotNo', isDbRow && 'lot_no' in row.dbEntry ? (row.dbEntry.lot_no || '') : '')}
+                                value={cellValue(
+                                  sqcValues,
+                                  key,
+                                  'lotNo',
+                                  isDbRow && 'lot_no' in row.dbEntry && String(row.dbEntry.lot_no ?? '').trim()
+                                    ? String(row.dbEntry.lot_no)
+                                    : DEFAULT_LOT_NO
+                                )}
                                 onChange={(v) => setSqcCell(key, 'lotNo', v)}
                                 style={SQC_INPUT_STYLE}
                                 disabled={!canEdit}
