@@ -60,9 +60,8 @@ interface DetailColumn {
  * immediately after Cav. and carries the existing per-row date state.
  */
 const DETAIL_TABLE_COLUMNS: DetailColumn[] = [
-  { label: 'M/c.', width: '4%' },
-  { label: 'Date', width: '6%' },
-  { label: 'Bottle Name', width: '14%' },
+  { label: 'Bottle Name', width: '17%' },
+  { label: 'Date', width: '7%' },
   { label: 'Shift', width: '3.5%' },
   { label: 'Lot', width: '4%' },
   { label: 'Pcs / Pack', width: '5.5%' },
@@ -82,14 +81,13 @@ const DETAIL_TABLE_COLUMNS: DetailColumn[] = [
 const NUMBERING_TABLE_COLUMNS: DetailColumn[] = DETAIL_TABLE_COLUMNS
   .filter((column) => column.label !== 'Lot')
   .map((column) => {
-    if (column.label === 'Bottle Name') return { ...column, width: '16%' };
+    if (column.label === 'Bottle Name') return { ...column, width: '19%' };
     if (column.label === 'Reason') return { ...column, width: '18.75%' };
     return column;
   });
 
 /** Excel column widths keyed by the same visible labels. */
 const EXPORT_COLUMN_WIDTHS: Record<string, number> = {
-  'M/c.': 8,
   Date: 12,
   'Bottle Name': 22,
   Shift: 8,
@@ -106,8 +104,6 @@ const EXPORT_COLUMN_WIDTHS: Record<string, number> = {
   Balance: 10,
   Remarks: 15,
 };
-/** Classes on the M/c. <th> header only; data cells stay plain like every other cell. */
-const MC_CELL_CLASS = 'prm-mc-cell prm-mc-cell--sqc px-1 text-center whitespace-nowrap';
 
 /** YYYY-MM-DD → DD.MM.YYYY (the format printed in the SQC / QC HOLD header). */
 const toDisplayDate = (iso: string): string => {
@@ -594,30 +590,30 @@ const PRM_STYLES = `
 /* ── Classic bordered grid ───────────────────────────────────────────────── */
 .prm-grid { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 11px; line-height: 1.25; color: #000000; }
 .prm-grid th, .prm-grid td {
-  border: 1px solid #000000; padding: 5px 4px; text-align: center; vertical-align: middle;
+  border: 1px solid #000000; padding: 7px 4px; text-align: center; vertical-align: middle;
   overflow: hidden; word-break: break-word;
 }
 .prm-grid th { font-weight: 700; background: #f8fafc; }
-.prm-grid-title {
-  font-family: Georgia, "Times New Roman", serif; font-size: 16px; font-weight: 700;
-  letter-spacing: 0.5px; padding: 9px 4px !important; background: #ffffff !important;
-}
-.prm-title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
-.prm-title-spacer, .prm-header-date { flex: 0 0 130px; }
-.prm-title-text { flex: 1 1 auto; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.prm-header-date {
-  font-family: inherit; font-size: 11px; font-weight: 700; letter-spacing: 0;
-  color: #000000; text-align: right; white-space: nowrap;
-}
 .prm-grid-group { font-weight: 700; }
-.prm-mc-cell { font-weight: 700; background: #f8fafc; white-space: nowrap; }
+.prm-grid thead tr.prm-grid-group th:first-child { border-top-left-radius: 6px; }
+.prm-grid thead tr.prm-grid-group th:last-child { border-top-right-radius: 6px; }
 .prm-name-cell { text-align: left !important; padding-left: 7px !important; }
-.prm-job-id { margin-left: 4px; color: #475569; font-size: 9px; font-weight: 600; white-space: nowrap; }
+.prm-name-cell-inner {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 6px; width: 100%; min-width: 0;
+}
+.prm-bottle-name { min-width: 0; overflow-wrap: anywhere; }
+/* Solid crimson tag with crisp white text; no light fill or pink border. */
+.prm-job-id {
+  display: inline-flex; flex: 0 0 auto; align-items: center;
+  padding: 2px 6px;
+  border: 0; border-radius: 4px;
+  background: #be123c; color: #ffffff;
+  font-size: inherit; font-weight: 700; line-height: 1.2; white-space: nowrap;
+}
 .prm-total-row td { font-weight: 700; background: #f8fafc; }
 .prm-grid--sqc th { background: #d6e4ff; }
-.prm-grid--sqc .prm-grid-title { background: #d6e4ff !important; }
 .prm-grid-code { font-weight: 700; }
-.prm-mc-cell--sqc { background: #d6e4ff; }
 .prm-muted-cell { color: #000000; }
 /* Wide flexible columns: defect badges and remarks wrap instead of clipping. */
 .prm-grid--sqc .prm-reason-cell,
@@ -642,12 +638,6 @@ const PRM_STYLES = `
 }
 /* Compact headers stay on one line inside their narrow <colgroup> slots;
    Bottle Name, Reason and Remarks wrap naturally. */
-.prm-grid--sqc .prm-mc-cell {
-  padding-left: 4px !important;
-  padding-right: 4px !important;
-  text-align: center !important;
-  white-space: nowrap;
-}
 /* Editable OK Qty / Rejected cells shrink inside their 4.5% columns. */
 .prm-grid--sqc .prm-progress-cell { padding: 2px !important; }
 .prm-grid-progress-input {
@@ -707,21 +697,13 @@ const PRM_STYLES = `
 .prm-date-day:hover { background: #dbeafe; color: #1d4ed8; }
 .prm-date-day--selected, .prm-date-day--selected:hover { background: #2563eb; color: #ffffff; }
 .prm-date-day--blank { visibility: hidden; }
-/* Linked continuation rows for balance carried into the next resorting date. */
+/* Linked continuation rows for balance carried into the next resorting date.
+   The first Bottle Name cell stays blank with no arrow or leading badge; the
+   ↳ marker lives beside the Resorting Date instead. */
 .prm-continuation-row td { background: #eaf3ff !important; }
-.prm-continuation-row td:first-child {
-  padding-left: 10px !important;
-  box-shadow: inset 3px 0 0 #60a5fa;
-}
-.prm-continuation-row .prm-date-cell { padding-left: 10px !important; }
-.prm-continuation-marker {
-  display: inline-flex; align-items: center; gap: 2px;
-  color: #1a56db; white-space: nowrap;
-}
-.prm-continuation-marker svg { flex: 0 0 auto; width: 12px; height: 12px; }
 .prm-date-text { display: inline-flex; align-items: center; gap: 1px; white-space: nowrap; }
 .prm-date-arrow { flex: 0 0 auto; width: 10px; height: 10px; color: #000000; }
-/* Subtle grey separator only between consecutive M/c. groups (h-2.5). */
+/* White separator space between consecutive machine groups (h-2.5). */
 .prm-grid--sqc .prm-mc-spacer td {
   height: 10px;
   padding: 0 !important;
@@ -729,7 +711,7 @@ const PRM_STYLES = `
   border-bottom: 1px solid #cbd5e1 !important;
   border-left: 1px solid #cbd5e1;
   border-right: 1px solid #cbd5e1;
-  background: #e2e8f0 !important;
+  background: #ffffff !important;
 }
 
 /* QC HOLD sheet reuses .prm-grid--sqc so both sheets share the exact same
@@ -797,8 +779,6 @@ const PRM_STYLES = `
     padding: 1px 2px !important;
   }
   .prm-grid--sqc th, .prm-grid--sqc td { border-color: #cbd5e1 !important; }
-  .prm-grid th.prm-grid-title { font-size: 11px !important; }
-  .prm-title-spacer, .prm-header-date { flex-basis: 100px; }
   .prm-grid--sqc .prm-mc-spacer td { height: 6px !important; }
   .prm-grid tr, .prm-subtable tr { break-inside: avoid; page-break-inside: avoid; }
   .prm-root * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
@@ -1334,7 +1314,6 @@ const InlineDatePicker: React.FC<{
 const DetailTable: React.FC<{
   kind: ResortingKind;
   matrixLabel: string;
-  title: string;
   rows: DisplayDetailRow[];
   totals: KindTotals;
   allMachines: MachineNo[];
@@ -1358,7 +1337,7 @@ const DetailTable: React.FC<{
   emptyMessage: string;
   note?: string;
 }> = ({
-  kind, matrixLabel, title, rows, totals, allMachines,
+  kind, matrixLabel, rows, totals, allMachines,
   defectCategoryByName, canEdit, progressFor, onProgressChange,
   resortingDateFor, datePickerOpenFor, onToggleDatePicker,
   onClearResortingDate, dateDraft, onDateDraftChange,
@@ -1369,7 +1348,7 @@ const DetailTable: React.FC<{
   const columnCount = columns.length;
   const showLot = kind !== 'numbering';
   const nowrapHeaders = new Set([
-    'M/c.', 'Date', 'Shift', 'Lot', 'Pcs / Pack', 'Pack Type',
+    'Date', 'Shift', 'Lot', 'Pcs / Pack', 'Pack Type',
     'Packs', 'Qty', 'Cav.', 'Resorting Date', 'OK Qty', 'Rejected', 'Balance',
   ]);
   // Newest production dates first inside each machine block. The sort is stable,
@@ -1391,22 +1370,13 @@ const DetailTable: React.FC<{
       ))}
     </colgroup>
     <thead>
-      <tr>
-        <th className="prm-grid-title bg-[#D6E4FF] text-black font-bold border-black" colSpan={columnCount}>
-          <div className="prm-title-row">
-            <span className="prm-title-spacer" aria-hidden="true" />
-            <span className="prm-title-text">{title}</span>
-            <span className="prm-header-date">Date : {todayDisplayDate()}</span>
-          </div>
-        </th>
-      </tr>
       <tr className="prm-grid-group">
         {columns.map((column) => (
           <th
             key={column.label}
             className={`bg-[#D6E4FF] text-black font-bold border-black${
-              column.label === 'M/c.' ? ` ${MC_CELL_CLASS}` : ''
-            }${nowrapHeaders.has(column.label) ? ' whitespace-nowrap' : ''}`}
+              nowrapHeaders.has(column.label) ? ' whitespace-nowrap' : ''
+            }`}
           >
             {column.label}
           </th>
@@ -1424,7 +1394,8 @@ const DetailTable: React.FC<{
                 ? progressFor(row, row.packs)
                 : { okQty: 0, rejected: 0, balance: 0 };
               const pickedDate = resortingDateFor(row.uiId);
-              const effectiveDate = pickedDate || row.productionDate;
+              // Child balance rows default to today; parents keep their entry date.
+              const effectiveDate = pickedDate || (row.isChild ? todayIsoDate() : row.productionDate);
               const jobId = row.isChild ? '' : jobIdForDisplay(row);
               const dateOpen = datePickerOpenFor(row.uiId);
               const dateArrow = row.isChild ? (
@@ -1464,25 +1435,17 @@ const DetailTable: React.FC<{
               ) : null;
               return (
                 <tr key={row.uiId} className={row.isChild ? 'prm-continuation-row' : undefined}>
-                  <td className="px-1 text-center whitespace-nowrap">
-                    {row.isChild ? (
-                      <span className="prm-continuation-marker">
-                        <CornerDownRight size={12} strokeWidth={2.5} aria-hidden="true" />
-                        {block.machineNo}
+                  <td className="prm-name-cell">
+                    {!row.isChild && (
+                      <span className="prm-name-cell-inner">
+                        <span className="prm-bottle-name">{row.bottleName}</span>
+                        {jobId && <span className="prm-job-id">({jobId})</span>}
                       </span>
-                    ) : block.machineNo}
+                    )}
                   </td>
                   <td className="prm-date-cell">
                     {!row.isChild && (
                       <span className="prm-production-date">{formatEntryDate(row.productionDate)}</span>
-                    )}
-                  </td>
-                  <td className="prm-name-cell">
-                    {row.isChild ? '' : (
-                      <>
-                        {row.bottleName}
-                        {jobId && <span className="prm-job-id"> ({jobId})</span>}
-                      </>
                     )}
                   </td>
                   <td>{!row.isChild && row.shift ? ROMAN_SHIFT[row.shift] || String(row.shift) : ''}</td>
@@ -1556,9 +1519,9 @@ const DetailTable: React.FC<{
       <tr className="prm-total-row">
         <td className="prm-name-cell" colSpan={3}>Total</td>
         {showLot ? (
-          <><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></>
-        ) : (
           <><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></>
+        ) : (
+          <><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></>
         )}
         <td>{totals.qty > 0 ? totals.qty : ''}</td>
         <td colSpan={3}>&nbsp;</td>
@@ -2125,7 +2088,7 @@ export const ResortingModule: React.FC = () => {
         type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD6E4FF' },
       };
       const separatorFill = {
-        type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' },
+        type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFFFF' },
       };
       const separatorBorder = {
         top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
@@ -2209,9 +2172,8 @@ export const ResortingModule: React.FC = () => {
             ? reportProgressFor(row.sourceKey, row.packs)
             : { okQty: 0, rejected: 0, balance: 0 };
           const data: (string | number)[] = [
-            machineNo,
-            formatEntryDate(row.productionDate),
             bottleNameWithJobId(row),
+            formatEntryDate(row.productionDate),
             row.shift ? ROMAN_SHIFT[row.shift] || String(row.shift) : '',
           ];
           if (showLot) data.push(excelText(row.lotNo));
@@ -2230,7 +2192,7 @@ export const ResortingModule: React.FC = () => {
           );
           styleData(sheet.addRow(data));
         });
-        // Subtle grey separator between M/c. blocks, matching the on-screen grid.
+        // Subtle grey separator between machine blocks, matching the on-screen grid.
         const spacer = sheet.addRow([]);
         spacer.height = 8;
         for (let col = 1; col <= columnCount; col += 1) {
@@ -2239,7 +2201,7 @@ export const ResortingModule: React.FC = () => {
         }
       }
       const totalData: (string | number)[] = ['', '', 'Total'];
-      for (let i = 0; i < (showLot ? 5 : 4); i += 1) totalData.push('');
+      for (let i = 0; i < (showLot ? 4 : 3); i += 1) totalData.push('');
       totalData.push(
         excelNumber(totals.qty),
         '', '', '',
@@ -2434,7 +2396,6 @@ export const ResortingModule: React.FC = () => {
                 <DetailTable
                   kind="sqc"
                   matrixLabel="SQC"
-                  title="REPORT OF NON CONFORMING MATERIALS (SQC)"
                   rows={sqcView.rows}
                   totals={sqcView.totals}
                   allMachines={allMachines}
@@ -2450,7 +2411,6 @@ export const ResortingModule: React.FC = () => {
                 <DetailTable
                   kind="qc"
                   matrixLabel="QC HOLD"
-                  title="REPORT OF QC HOLD MATERIALS (QC HOLD)"
                   rows={qcView.rows}
                   totals={qcView.totals}
                   allMachines={allMachines}
@@ -2467,7 +2427,6 @@ export const ResortingModule: React.FC = () => {
                 <DetailTable
                   kind="numbering"
                   matrixLabel="NUMBERING"
-                  title="REPORT OF NUMBERING MATERIALS (NUMBERING)"
                   rows={numberingView.rows}
                   totals={numberingView.totals}
                   allMachines={allMachines}
