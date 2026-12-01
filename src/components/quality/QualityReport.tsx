@@ -21,11 +21,10 @@
  * date's hourly records by machine + Job ID + bottle and by
  * (pack type, pack size): cartons and packSize × cartons are summed for each
  * line and stacked in aligned rows. The Overall Pack Type / Overall Cartons /
- * Overall Total columns repeat that grouping cumulatively for jobs that
- * started on an earlier date, folding in earlier days fetched through the
- * SAME qualityRepository.load() endpoint (cached per session, bounded to 30
- * days, discarded on date change/Refresh). No new endpoint, schema or
- * production/efficiency calculation changes.
+ * Overall Total columns repeat that grouping cumulatively from each job's
+ * true start date, folding in earlier days fetched through the SAME
+ * qualityRepository.load() endpoint (cached per component session). No new
+ * endpoint, schema or production/efficiency calculation changes.
  *
  * Print and Refresh are read-only affordances on top of the same data: Print
  * sends only this report to the printer, Refresh re-reads the same date through
@@ -698,8 +697,7 @@ interface JobSourceRow {
 interface JobWiseRow {
   key: string;
   machineNo: number;
-  /** Bottle id of the day segment — part of the row key so two bottles sharing
-   *  one job id still render as separate rows, never merged. Display only. */
+  /** Bottle id of this (machine, job, bottle) summary row. */
   bottleId: string;
   itemName: string;
   /** Packing name mapped to the row's configured/parent bottle (read-only). */
@@ -707,16 +705,17 @@ interface JobWiseRow {
   dateText: string;
   timeText: string;
   startSort: Date;
+  /** Production to Date: Overall Total, or raw units when no carton lines exist. */
   units: number;
-  /** `${machineNo}|${jobId}|${bottleId}` — identity of the day-wise and
-   *  cumulative pack-type lookups. */
+  /** `(machineNo, jobId, bottleId)` identity. */
   packKey: string;
-  /** ISO date of the job's true start (before overnight display shifting). */
+  /** ISO calendar date of the job's true start. */
   startKey: string;
-  /** Stacked (pack type, pack size) breakdown for the selected date. The same
-   *  array drives all four day-wise cells, so lines stay aligned. */
+  /** Stacked (pack type, pack size) breakdown for the selected date. */
   todayBreakdown: JobPackLine[];
-  /** All hourly remarks of this machine + Job ID, numbered in timeline order. */
+  /** Cumulative (pack type, pack size) breakdown for [startKey, dateKey]. */
+  overallBreakdown: JobPackLine[];
+  /** Selected-date remarks for this job, numbered. */
   remark: string;
 }
 
@@ -846,94 +845,177 @@ interface JobPackLine {
   totalBottles: number;
 }
 
-/**
- * Adds one already-loaded day's packaging figures to a running map keyed by
- * `${machineNo}|${jobId}|${bottleId}` — the same identity the job-wise rows
- * use. Both packaging groups of each hourly record are read: TYPE 1
- * (`packing_category` + `packing_size` + `cartons`) and TYPE 2
- * (`packing_category_2` + `packing_size_2` + `cartons_2`). Lines are grouped by
- * `${packType}|${packSize}`, so two pack sizes of the same type stay separate
- * aligned lines; each keeps its own carton sum and bottle total
- * (`packSize × cartons`). A record with no pack type or no positive carton
- * count contributes nothing; a missing/zero pack size is kept as 0 so the
- * Pack Size cell can show '—' while the type/cartons stay visible. Calling
- * this for older days first and the selected day last yields the cumulative
- * breakdown; one call on the selected day yields the day-wise one. Pure
- * read-only folding of records already fetched through qualityRepository —
- * no API, database, job or production/efficiency calculation is touched.
- */
-const accumulatePackLines = (
-  target: Map<string, JobPackLine[]>,
-  dayHourly: QualityDayHourly
-): void => {
-  for (const machineNo of MACHINE_NOS) {
-    const byTime = dayHourly[String(machineNo)] ?? {};
-    for (const timeKey of getReportOrderedKeys(byTime)) {
-      const entry = byTime[timeKey];
-      if (!entry || !hasMeaningfulData(entry)) continue;
-      const jobId = entryJob(entry);
-      if (!jobId) continue;
-      const mapKey = `${machineNo}|${jobId}|${entryBottle(entry)}`;
-      const addGroup = (
-        types: string[] | undefined,
-        sizeRaw: string | undefined,
-        cartonsRaw: string | undefined
-      ): void => {
-        const cartons = parseInt(String(cartonsRaw ?? ''), 10);
-        if (!Number.isFinite(cartons) || cartons <= 0) return;
-        const parsedSize = parseInt(String(sizeRaw ?? ''), 10);
-        const packSize = Number.isFinite(parsedSize) && parsedSize > 0 ? parsedSize : 0;
-        const names = [...new Set(
-          (Array.isArray(types) ? types : [])
-            .map((t) => String(t ?? '').trim())
-            .filter((t) => t.length > 0)
-        )];
-        if (names.length === 0) return;
-        let lines = target.get(mapKey);
-        if (!lines) {
-          lines = [];
-          target.set(mapKey, lines);
-        }
-        for (const packType of names) {
-          const existing = lines.find(
-            (line) => line.packType === packType && line.packSize === packSize
-          );
-          if (existing) {
-            existing.cartons += cartons;
-            existing.totalBottles += packSize * cartons;
-          } else {
-            lines.push({ packType, packSize, cartons, totalBottles: packSize * cartons });
-          }
-        }
-      };
-      addGroup(entry.packing_category, entry.packing_size, entry.cartons);
-      addGroup(entry.packing_category_2, entry.packing_size_2, entry.cartons_2);
-    }
-  }
+/** One active job identity on the selected production date. */
+interface JobWiseJobCandidate {
+  key: string;
+  machineNo: number;
+  jobId: string;
+  bottleId: string;
+  /** ISO calendar date of the job's true start, clamped to `dateKey`. */
+  startKey: string;
+  /** Timezone-free start stamp used for Date of Starting display only. */
+  startDate: Date;
+}
+
+/** Parse the backend's `YYYY-MM-DD[T HH:mm...]` stamp without timezone shifting. */
+const parseJobStartStamp = (raw: string | null | undefined): Date | null => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2}))?/.exec(
+    String(raw ?? '').trim()
+  );
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = match[4] ? Number(match[4]) : 0;
+  const minute = match[5] ? Number(match[5]) : 0;
+  const parsed = new Date(year, month - 1, day, hour, minute);
+  if (
+    Number.isNaN(parsed.getTime()) ||
+    parsed.getFullYear() !== year ||
+    parsed.getMonth() !== month - 1 ||
+    parsed.getDate() !== day
+  ) return null;
+  return parsed;
 };
 
-/**
- * ISO dates strictly before `endKey`, from the job's `startKey` up to (and
- * including) the day before the selected report date. Very old jobs are
- * capped to the most recent `maxDays` days — that is the part that matters for
- * the cumulative carton totals and keeps the extra read-only loads bounded.
- */
-const isoDatesBefore = (startKey: string, endKey: string, maxDays = 30): string[] => {
+/** ISO dates from startKey to endKey inclusive (calendar dates only). */
+const isoDatesInRange = (startKey: string, endKey: string): string[] => {
   const [sy, sm, sd] = startKey.split('-').map(Number);
   const [ey, em, ed] = endKey.split('-').map(Number);
   const start = new Date(sy, sm - 1, sd);
   const end = new Date(ey, em - 1, ed);
   if (
     ![sy, sm, sd, ey, em, ed].every(Number.isFinite) ||
-    Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start >= end
+    Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start > end
   ) return [];
-  const all: string[] = [];
+  const out: string[] = [];
   const cursor = new Date(start.getTime());
-  while (cursor < end) {
-    all.push(toIso(cursor));
+  while (cursor <= end) {
+    out.push(toIso(cursor));
     cursor.setDate(cursor.getDate() + 1);
   }
-  return all.length > maxDays ? all.slice(-maxDays) : all;
+  return out;
+};
+
+/** Start label of a slot: its stored period_start, otherwise the previous slot boundary. */
+const jobSlotStartLabel = (
+  ordered: string[],
+  orderedIndex: number,
+  entry: QualityHourlyEntry
+): string => {
+  const periodStart = (entry.period_start ?? '').trim();
+  if (periodStart) return periodStart;
+  return orderedIndex > 0 ? ordered[orderedIndex - 1] : ordered[orderedIndex];
+};
+
+/**
+ * Active `(machineNo, jobId, bottleId)` jobs with a meaningful row on dateKey.
+ * This is the only source of which jobs are shown: job_id defines membership,
+ * with no changeover-time or bottle-run guessing.
+ */
+const activeJobTriplesOnDay = (
+  dayHourly: QualityDayHourly
+): Map<string, { machineNo: number; jobId: string; bottleId: string }> => {
+  const active = new Map<string, { machineNo: number; jobId: string; bottleId: string }>();
+  for (const machineNo of MACHINE_NOS) {
+    const byTime = dayHourly[String(machineNo)] ?? {};
+    for (const key of getReportOrderedKeys(byTime)) {
+      const entry = byTime[key];
+      if (!entry || !hasMeaningfulData(entry)) continue;
+      const jobId = entryJob(entry);
+      const bottleId = entryBottle(entry);
+      if (!jobId || !bottleId) continue;
+      const mapKey = `${machineNo}|${jobId}|${bottleId}`;
+      if (!active.has(mapKey)) active.set(mapKey, { machineNo, jobId, bottleId });
+    }
+  }
+  return active;
+};
+
+/**
+ * Job-wise candidates: API rows filtered to triples active on dateKey, with
+ * a dayHourly-derived fallback when the job endpoint has no usable row.
+ */
+const buildJobWiseCandidates = (
+  dateKey: string,
+  dayHourly: QualityDayHourly,
+  jobRows: QualityJobRow[],
+  jobRowsOk: boolean
+): JobWiseJobCandidate[] => {
+  const active = activeJobTriplesOnDay(dayHourly);
+  if (active.size === 0) return [];
+
+  const labels = jobStartLabels(dayHourly);
+  const fallbackStart = (key: string): Date =>
+    parseSlotDate(dateKey, labels.get(key) ?? '') ?? new Date(`${dateKey}T00:00:00`);
+
+  const makeCandidate = (
+    key: string,
+    machineNo: number,
+    jobId: string,
+    bottleId: string,
+    rawStart: string | null | undefined
+  ): JobWiseJobCandidate => {
+    const parsed = parseJobStartStamp(rawStart);
+    let startDate = parsed ?? fallbackStart(key);
+    let startKey = toIso(startDate);
+    // A malformed future start must never pull entries beyond the report date.
+    if (startKey > dateKey) {
+      startKey = dateKey;
+      startDate = new Date(`${dateKey}T00:00:00`);
+    }
+    return { key, machineNo, jobId, bottleId, startKey, startDate };
+  };
+
+  if (jobRowsOk) {
+    const fromApi = new Map<string, JobWiseJobCandidate>();
+    for (const row of jobRows) {
+      const machineNo = Number(row.machine_no);
+      const jobId = String(row.job_id ?? '').trim();
+      const bottleId = String(row.bottle_id ?? '').trim();
+      if (!jobId || !bottleId) continue;
+      const key = `${machineNo}|${jobId}|${bottleId}`;
+      if (!active.has(key)) continue;
+      fromApi.set(key, makeCandidate(key, machineNo, jobId, bottleId, row.job_start_time));
+    }
+    if (fromApi.size > 0) return [...fromApi.values()];
+  }
+
+  return [...active.entries()].map(([key, job]) =>
+    makeCandidate(key, job.machineNo, job.jobId, job.bottleId, null)
+  );
+};
+
+/** Add one slot's (packType, packSize) carton/bottle totals to a job breakdown. */
+const accumulatePackLinesFromEntry = (lines: JobPackLine[], entry: QualityHourlyEntry): void => {
+  const addGroup = (
+    types: string[] | undefined,
+    sizeRaw: string | undefined,
+    cartonsRaw: string | undefined
+  ): void => {
+    const cartons = parseInt(String(cartonsRaw ?? ''), 10);
+    if (!Number.isFinite(cartons) || cartons <= 0) return;
+    const parsedSize = parseInt(String(sizeRaw ?? ''), 10);
+    const packSize = Number.isFinite(parsedSize) && parsedSize > 0 ? parsedSize : 0;
+    const names = [...new Set(
+      (Array.isArray(types) ? types : [])
+        .map((t) => String(t ?? '').trim())
+        .filter((t) => t.length > 0)
+    )];
+    if (names.length === 0) return;
+    for (const packType of names) {
+      const existing = lines.find((line) => line.packType === packType && line.packSize === packSize);
+      const bottles = packSize * cartons;
+      if (existing) {
+        existing.cartons += cartons;
+        existing.totalBottles += bottles;
+      } else {
+        lines.push({ packType, packSize, cartons, totalBottles: bottles });
+      }
+    }
+  };
+  addGroup(entry.packing_category, entry.packing_size, entry.cartons);
+  addGroup(entry.packing_category_2, entry.packing_size_2, entry.cartons_2);
 };
 
 // ─── Shift-Wise Efficiency Report ─────────────────────────────
@@ -1669,199 +1751,100 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
   // units from the original rows, the same basis as the Grand Total row.
   const grandOverallEff = totals.overallEff;
 
-  // Job-wise production summary — one row per machine + Job ID applicable to
-  // the selected production date: the API rows when the job endpoint answered,
-  // otherwise rows derived from this date's hourly records. Ordered by machine
-  // first, then the newest job first within a machine on the actual 9 AM
-  // production-day timeline. No blank rows: a machine without a job on the
-  // date simply has no rows here.
-  //
-  // Data-selection guard: only jobs the selected day's own hourly records
-  // (this Daily Production Performance Report) actually contain are shown, so
-  // a still-active job from an earlier date — or a job from a machine with no
-  // production that day — can never leak in from the endpoint. The guard is
-  // skipped only while the day has no job-bearing records at all, preserving
-  // the previous fallback behaviour in that case.
+  // Job-wise production summary — one row per (machineNo, jobId, bottleId)
+  // active on the selected date. Job ID alone decides which hourly rows belong
+  // to a job; no changeover-time or bottle-only backward traversal is used.
+  const jobWiseCandidates = useMemo<JobWiseJobCandidate[]>(() => {
+    if (jobLoadedKey !== dateKey) return [];
+    return buildJobWiseCandidates(dateKey, dayHourly, jobRows, jobRowsOk);
+  }, [jobLoadedKey, dateKey, dayHourly, jobRows, jobRowsOk]);
+
   const jobWiseRows = useMemo<JobWiseRow[]>(() => {
     if (jobLoadedKey !== dateKey) return [];
+    const knownDays = new Map<string, QualityDayHourly>(priorDaysCacheRef.current);
+    knownDays.set(dateKey, dayHourly);
+    const out: JobWiseRow[] = [];
 
-    const dayJobKeys = new Set<string>();
-    for (const [mStr, byTime] of Object.entries(dayHourly ?? {})) {
-      for (const entry of Object.values(byTime ?? {})) {
-        const jid = String((entry as QualityHourlyEntry)?.job_id ?? '').trim();
-        if (jid) dayJobKeys.add(`${Number(mStr)}|${jid}`);
-      }
-    }
+    for (const job of jobWiseCandidates) {
+      const todayBreakdown: JobPackLine[] = [];
+      const overallBreakdown: JobPackLine[] = [];
+      const remarkSet = new Set<string>();
+      const remarkTexts: string[] = [];
+      let rawUnits = 0;
 
-    const endpointRows = jobRowsOk
-      ? (dayJobKeys.size > 0
-        ? jobRows.filter((row) =>
-          dayJobKeys.has(`${row.machine_no}|${String(row.job_id ?? '').trim()}`))
-        : jobRows)
-      : [];
-
-    const source: JobSourceRow[] = jobRowsOk
-      ? endpointRows.flatMap((row) => {
-        const startDate = new Date(row.job_start_time);
-        if (Number.isNaN(startDate.getTime())) return [];
-        return [{
-          machineNo: row.machine_no,
-          jobId: row.job_id,
-          bottleId: row.bottle_id == null ? '' : String(row.bottle_id),
-          startDate,
-          startSort: overnightShift(startDate),
-          units: Math.max(0, Math.round(row.production_units ?? 0)),
-          remark: (row.remarks ?? '').trim(),
-        }];
-      })
-      : deriveJobSourcesFromDay(dayHourly, dateKey);
-
-    // Actual start of each job segment's first production entry on this date
-    // (minute level for manual splits), used for the Time of Starting column.
-    // Matched on machine + Job ID + bottle so two bottles running under one
-    // job id each keep their own start instead of both showing the first
-    // bottle's time. A segment with no matching entry (e.g. a job that began
-    // on an earlier date) keeps the endpoint's own start — never a default.
-    const startLabels = jobStartLabels(dayHourly);
-    // Pack Type / Cartons come from the same selected-date hourly records,
-    // grouped by machine + job + bottle — no extra endpoint and no change to
-    // the endpoint's Production to Date figure.
-    const packLines = new Map<string, JobPackLine[]>();
-    accumulatePackLines(packLines, dayHourly);
-
-    // Date + machine + job-wise remarks for the selected production date: each
-    // job shows only its own remarks recorded in this date's hourly production
-    // entries belonging to that job. Remarks are scoped to the specific machine +
-    // job + bottle combination so they do not leak across jobs on the same machine.
-    // Job ID + bottle ID together form the strongest existing identifier.
-    const remarkByJob = new Map<string, string>();
-    // Build per-job remark map from hourly entries
-    for (const machineNo of MACHINE_NOS) {
-      const byTime = dayHourly[String(machineNo)] ?? {};
-      const ordered = getReportOrderedKeys(byTime);
-      const jobRemarksMap = new Map<string, string[]>(); // key: "${jobId}|${bottleId}", value: [remark texts]
-      for (const key of ordered) {
-        const entry = byTime[key];
-        if (!entry) continue;
-        const jobId = String(entry.job_id ?? '').trim();
-        const bottleId = String(entry.bottle_id ?? '').trim();
-        if (!jobId && !bottleId) continue; // skip entries without job or bottle identity
-        const remarkKey = `${jobId}|${bottleId}`;
-        const t = String(entry.remarks ?? '').trim();
-        if (t) {
-          if (!jobRemarksMap.has(remarkKey)) jobRemarksMap.set(remarkKey, []);
-          const arr = jobRemarksMap.get(remarkKey)!;
-          if (!arr.includes(t)) arr.push(t);
-        }
-      }
-      // Assign remarks to each job-wise source row for this machine
-      for (const s of source) {
-        if (s.machineNo !== machineNo) continue;
-        const remarkKey = `${s.jobId}|${s.bottleId}`;
-        const arr = jobRemarksMap.get(remarkKey) || [];
-        // Deduplicate while preserving order
-        const seen = new Set<string>();
-        const texts: string[] = [];
-        for (const r of arr) {
-          if (!seen.has(r)) {
-            seen.add(r);
-            texts.push(r);
+      for (const iso of isoDatesInRange(job.startKey, dateKey)) {
+        const day = knownDays.get(iso);
+        if (!day) continue;
+        const byTime = day[String(job.machineNo)] ?? {};
+        for (const key of getReportOrderedKeys(byTime)) {
+          const entry = byTime[key];
+          if (!entry || !hasMeaningfulData(entry)) continue;
+          if (entryJob(entry) !== job.jobId) continue;
+          if (entryBottle(entry) !== job.bottleId) continue;
+          rawUnits += hourlyUnits(entry);
+          accumulatePackLinesFromEntry(overallBreakdown, entry);
+          if (iso === dateKey) {
+            accumulatePackLinesFromEntry(todayBreakdown, entry);
+            const t = String(entry.remarks ?? '').trim();
+            if (t && !remarkSet.has(t)) { remarkSet.add(t); remarkTexts.push(t); }
           }
         }
-        const comment = texts.map((t, idx) => `${idx + 1}. ${t}`).join('  ');
-        // Only set remark if this job actually has remarks; otherwise leave blank
-        // We store per-job so different jobs on the same machine get independent remarks
-        remarkByJob.set(`${s.machineNo}|${s.jobId}|${s.bottleId}`, comment);
       }
+
+      const overallTotal = overallBreakdown.reduce((sum, line) => sum + line.totalBottles, 0);
+      // Production to Date is the Overall Total; r.units is only a fallback for
+      // a job with no carton lines at all.
+      const units = overallBreakdown.length > 0 ? overallTotal : rawUnits;
+      const itemName = bottleNameFor(job.bottleId, bottles);
+      out.push({
+        key: job.key,
+        machineNo: job.machineNo,
+        bottleId: job.bottleId,
+        itemName,
+        packingName: formatPackedName(packingNamesFor(job.bottleId), itemName),
+        dateText: fmtDateSlash(job.startDate),
+        timeText: fmtTime12(job.startDate),
+        startSort: overnightShift(job.startDate),
+        units,
+        packKey: job.key,
+        startKey: job.startKey,
+        todayBreakdown,
+        overallBreakdown,
+        remark: remarkTexts.map((t, idx) => `${idx + 1}. ${t}`).join('  '),
+      });
     }
 
-    return source
-      .map((s) => {
-        // The displayed start is the segment's first production entry on the
-        // selected date. A continuing job that began on an earlier day keeps
-        // the job endpoint's true start date/time untouched.
-        let startDate = s.startDate;
-        const dayStartLabel = startLabels.get(`${s.machineNo}|${s.jobId}|${s.bottleId}`);
-        if (dayStartLabel && toIso(s.startDate) === dateKey) {
-          const parsed = parseSlotDate(dateKey, dayStartLabel);
-          if (parsed) startDate = parsed;
-        }
-        const itemName = bottleNameFor(s.bottleId, bottles);
-        return {
-          key: `${s.machineNo}-${s.jobId}-${s.bottleId}`,
-          machineNo: s.machineNo,
-          bottleId: s.bottleId,
-          itemName,
-          packingName: formatPackedName(packingNamesFor(s.bottleId), itemName),
-          dateText: fmtDateSlash(startDate),
-          timeText: fmtTime12(startDate),
-          startSort: overnightShift(startDate),
-          units: s.units,
-          packKey: `${s.machineNo}|${s.jobId}|${s.bottleId}`,
-          startKey: toIso(startDate),
-          todayBreakdown: packLines.get(`${s.machineNo}|${s.jobId}|${s.bottleId}`) ?? [],
-          remark: remarkByJob.get(`${s.machineNo}|${s.jobId}|${s.bottleId}`) ?? '',
-        };
-      })
-      .sort((a, b) => a.machineNo - b.machineNo || b.startSort.getTime() - a.startSort.getTime());
-  }, [jobLoadedKey, jobRowsOk, jobRows, dateKey, dayHourly, bottles, packingNamesFor, formatPackedName]);
+    return out.sort((a, b) => a.machineNo - b.machineNo || b.startSort.getTime() - a.startSort.getTime());
+  }, [jobLoadedKey, dateKey, jobWiseCandidates, bottles, packingNamesFor, formatPackedName, priorDaysReady]);
 
-  /**
-   * Overall Pack Type / Cartons — read-only fetch of the earlier days of jobs
-   * that started before the selected report date. Every date is loaded through
-   * the existing qualityRepository.load() call; days already fetched in this
-   * session are reused, and the shared requestRef token (plus an active flag)
-   * discards responses arriving after a date change, Refresh or unmount. A
-   * failed load is never cached, so a later render can retry it. No backend,
-   * database or production/efficiency calculation is involved.
-   */
+  // Fetch every day from each job's startKey through the day before dateKey.
   useEffect(() => {
-    if (jobLoadedKey !== dateKey || jobWiseRows.length === 0) return;
+    if (jobLoadedKey !== dateKey || jobWiseCandidates.length === 0) return;
     const token = requestRef.current;
-    const needed = new Set<string>();
-    for (const row of jobWiseRows) {
-      if (!row.startKey || row.startKey >= dateKey) continue;
-      for (const iso of isoDatesBefore(row.startKey, dateKey)) needed.add(iso);
-    }
-    const missing = [...needed].filter((iso) => !priorDaysCacheRef.current.has(iso));
-    if (missing.length === 0) return;
     let active = true;
-    void Promise.all(missing.map(async (iso) => {
-      const { hourly, ok } = await qualityRepository.load(iso);
-      if (!active || token !== requestRef.current || ok === false) return false;
-      priorDaysCacheRef.current.set(iso, hourly);
-      return true;
-    })).then((results) => {
-      if (!active || token !== requestRef.current) return;
-      if (results.some(Boolean)) setPriorDaysReady((v) => v + 1);
-    }).catch(() => { /* day-wise columns stay correct even if a prior day fails */ });
-    return () => { active = false; };
-  }, [jobWiseRows, jobLoadedKey, dateKey]);
-
-  /**
-   * Cumulative (pack type, pack size) breakdown per job row. Older days are
-   * folded in first (job chronological order), then the selected day, so pack
-   * lines keep the same 1-to-1 order in the Overall cells as in the day-wise
-   * cells. A job starting on the selected date needs no extra load — its
-   * overall equals its day-wise figures. `priorDaysReady` re-runs this memo
-   * when cached loads finish.
-   */
-  const overallBreakdown = useMemo<Map<string, JobPackLine[]>>(() => {
-    const out = new Map<string, JobPackLine[]>();
-    if (jobLoadedKey !== dateKey) return out;
-    for (const row of jobWiseRows) {
-      const target = new Map<string, JobPackLine[]>();
-      if (row.startKey && row.startKey < dateKey) {
-        for (const iso of isoDatesBefore(row.startKey, dateKey)) {
-          const day = priorDaysCacheRef.current.get(iso);
-          if (day) accumulatePackLines(target, day);
-        }
+    const datesToLoad = new Set<string>();
+    for (const job of jobWiseCandidates) {
+      for (const iso of isoDatesInRange(job.startKey, dateKey)) {
+        if (iso !== dateKey) datesToLoad.add(iso);
       }
-      accumulatePackLines(target, dayHourly);
-      out.set(row.packKey, target.get(row.packKey) ?? []);
     }
-    return out;
-  }, [jobWiseRows, jobLoadedKey, dateKey, dayHourly, priorDaysReady]);
+    const orderedDates = [...datesToLoad].sort();
+    const fetchPriorDays = async () => {
+      let loadedAny = false;
+      for (const iso of orderedDates) {
+        if (!active || token !== requestRef.current) return;
+        if (priorDaysCacheRef.current.has(iso)) continue;
+        const { hourly, ok } = await qualityRepository.load(iso);
+        if (!active || token !== requestRef.current) return;
+        if (ok === false) continue;
+        priorDaysCacheRef.current.set(iso, hourly);
+        loadedAny = true;
+      }
+      if (active && token === requestRef.current && loadedAny) setPriorDaysReady((v) => v + 1);
+    };
+    void fetchPriorDays().catch(() => {});
+    return () => { active = false; };
+  }, [jobLoadedKey, dateKey, jobWiseCandidates]);
 
   const thStyle = (last = false): React.CSSProperties => ({
     padding: '7px 6px',
@@ -2584,35 +2567,70 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
 
           {jobLoadedKey === dateKey && jobWiseRows.length > 0 && (
             <div className="dppr-table-scroll" style={{ overflowX: 'auto' }}>
-              <table className="dppr-table dppr-job-table" style={{ width: '100%', borderCollapse: 'collapse', minWidth: '1220px' }}>
+              <table className="dppr-table dppr-job-table" style={{ width: '100%', borderCollapse: 'collapse', minWidth: '1180px' }}>
                 <thead>
                   <tr>
-                    <th style={{ ...swThBottom(), fontSize: '12px', width: '64px' }}>M/c</th>
-                    <th style={{ ...swThBottom(), fontSize: '12px', width: '180px' }}>Bottle Name</th>
-                    <th style={{ ...swThBottom(), fontSize: '12px', width: '130px' }}>Date of Starting</th>
-                    <th style={{ ...swThBottom(), fontSize: '12px', width: '120px' }}>Time of Starting</th>
-                    <th style={{ ...swThBottom(), fontSize: '12px', width: '150px' }}>Production to Date</th>
-                    <th style={{ ...swThBottom(), fontSize: '12px', width: '70px' }}>Pack Size</th>
-                    <th style={{ ...swThBottom(), fontSize: '12px', width: '76px' }}>Pack Type</th>
+                    <th rowSpan={2} style={{ ...swThBottom(), fontSize: '12px', width: '64px' }}>M/c</th>
+                    <th rowSpan={2} style={{ ...swThBottom(), fontSize: '12px', width: '180px' }}>Bottle Name</th>
+                    <th rowSpan={2} style={{ ...swThBottom(), fontSize: '12px', width: '130px' }}>Date of Starting</th>
+                    <th rowSpan={2} style={{ ...swThBottom(), fontSize: '12px', width: '140px' }}>Production to Date</th>
+                    <th rowSpan={2} style={{ ...swThBottom(), fontSize: '12px', width: '70px' }}>Pack Size</th>
+                    <th rowSpan={2} style={{ ...swThBottom(), fontSize: '12px', width: '76px' }}>Pack Type</th>
+                    <th rowSpan={2} style={{ ...swThBottom(), width: '18px', minWidth: '18px', padding: 0, backgroundColor: '#ffffff', borderBottom: '2px solid #ffffff' }} aria-hidden="true" />
+                    <th colSpan={2} style={{ ...swThBottom(), fontSize: '12px' }}>For the Day</th>
+                    <th rowSpan={2} style={{ ...swThBottom(), width: '18px', minWidth: '18px', padding: 0, backgroundColor: '#ffffff', borderBottom: '2px solid #ffffff' }} aria-hidden="true" />
+                    <th colSpan={3} style={{ ...swThBottom(true), fontSize: '12px' }}>Overall</th>
+                  </tr>
+                  <tr>
                     <th style={{ ...swThBottom(), fontSize: '12px', width: '76px' }}>Cartons</th>
-                    <th style={{ ...swThBottom(), fontSize: '12px', width: '88px' }}>Today Total</th>
-                    <th style={{ ...swThBottom(), fontSize: '12px', width: '96px' }}>Overall Pack Type</th>
-                    <th style={{ ...swThBottom(), fontSize: '12px', width: '96px' }}>Overall Cartons</th>
-                    <th style={{ ...swThBottom(true), fontSize: '12px', width: '84px' }}>Overall Total</th>
+                    <th style={{ ...swThBottom(), fontSize: '12px', width: '88px' }}>Total</th>
+                    <th style={{ ...swThBottom(), fontSize: '12px', width: '96px' }}>Pack Type</th>
+                    <th style={{ ...swThBottom(), fontSize: '12px', width: '96px' }}>Cartons</th>
+                    <th style={{ ...swThBottom(true), fontSize: '12px', width: '84px' }}>Total</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {jobWiseRows.map((r) => {
-                    const overall = overallBreakdown.get(r.packKey) ?? [];
-                    return (
+                  {jobWiseRows.flatMap((r, idx) => {
+                    const isLastOfMachine =
+                      idx === jobWiseRows.length - 1 || jobWiseRows[idx + 1].machineNo !== r.machineNo;
+                    const machineRows = jobWiseRows.filter((row) => row.machineNo === r.machineNo);
+                    const dayCartons = machineRows.reduce(
+                      (sum, row) => sum + row.todayBreakdown.reduce((s, l) => s + l.cartons, 0), 0
+                    );
+                    const dayTotal = machineRows.reduce(
+                      (sum, row) => sum + row.todayBreakdown.reduce((s, l) => s + l.totalBottles, 0), 0
+                    );
+                    const overallCartons = machineRows.reduce(
+                      (sum, row) => sum + row.overallBreakdown.reduce((s, l) => s + l.cartons, 0), 0
+                    );
+                    const overallTotal = machineRows.reduce(
+                      (sum, row) => sum + row.overallBreakdown.reduce((s, l) => s + l.totalBottles, 0), 0
+                    );
+
+                    const overallLines = r.overallBreakdown ?? [];
+                    const productionToDate = overallLines.length > 0
+                      ? overallLines.reduce((sum, line) => sum + line.totalBottles, 0)
+                      : r.units;
+                    const spacerTdStyle: React.CSSProperties = {
+                      ...tdJob,
+                      width: '18px',
+                      minWidth: '18px',
+                      padding: 0,
+                      backgroundColor: '#ffffff',
+                      borderLeft: 'none',
+                      borderRight: 'none',
+                      borderTop: 'none',
+                      borderBottom: 'none',
+                    };
+
+                    const row = (
                       <tr key={r.key}>
                         <td style={{ ...tdJob, fontWeight: 600 }}>{r.machineNo}</td>
                         <td style={{ ...tdJob, textAlign: 'left', whiteSpace: 'normal' }} title={(r.packingName || r.itemName) || undefined}>
                           {r.packingName || r.itemName || '—'}
                         </td>
                         <td style={tdJob}>{r.dateText}</td>
-                        <td style={tdJob}>{r.timeText}</td>
-                        <td style={{ ...tdJob, fontWeight: 600 }}>{fmtUnits(r.units)}</td>
+                        <td style={{ ...tdJob, fontWeight: 600 }}>{fmtUnits(productionToDate)}</td>
                         <td style={tdJobPack}>
                           {renderPackStack(r.todayBreakdown, (line) =>
                             line.packSize > 0 ? fmtUnits(line.packSize) : '—'
@@ -2621,23 +2639,58 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
                         <td style={tdJobPack}>
                           {renderPackStack(r.todayBreakdown, (line) => line.packType)}
                         </td>
+                        <td style={spacerTdStyle} aria-hidden="true" />
                         <td style={tdJobPack}>
                           {renderPackStack(r.todayBreakdown, (line) => fmtUnits(line.cartons))}
                         </td>
                         <td style={tdJobPack}>
                           {renderPackStack(r.todayBreakdown, (line) => fmtUnits(line.totalBottles))}
                         </td>
+                        <td style={spacerTdStyle} aria-hidden="true" />
                         <td style={tdJobPack}>
-                          {renderPackStack(overall, (line) => line.packType)}
+                          {renderPackStack(r.overallBreakdown, (line) => line.packType)}
                         </td>
                         <td style={tdJobPack}>
-                          {renderPackStack(overall, (line) => fmtUnits(line.cartons))}
+                          {renderPackStack(r.overallBreakdown, (line) => fmtUnits(line.cartons))}
                         </td>
                         <td style={tdJobPackLast}>
-                          {renderPackStack(overall, (line) => fmtUnits(line.totalBottles))}
+                          {renderPackStack(r.overallBreakdown, (line) => fmtUnits(line.totalBottles))}
                         </td>
                       </tr>
                     );
+
+                    if (!isLastOfMachine) return [row];
+
+                    const totalRowStyle: React.CSSProperties = {
+                      ...tdJob,
+                      fontWeight: 700,
+                      backgroundColor: '#eff6ff',
+                      color: '#000000',
+                    };
+                    const totalSpacerStyle: React.CSSProperties = {
+                      ...totalRowStyle,
+                      width: '18px',
+                      minWidth: '18px',
+                      padding: 0,
+                      backgroundColor: '#ffffff',
+                      borderLeft: 'none',
+                      borderRight: 'none',
+                      borderTop: 'none',
+                      borderBottom: 'none',
+                    };
+                    return [
+                      row,
+                      <tr key={`job-total-${r.machineNo}`}>
+                        <td colSpan={6} style={{ ...totalRowStyle, textAlign: 'left' }}>Machine {r.machineNo} Total</td>
+                        <td style={totalSpacerStyle} aria-hidden="true" />
+                        <td style={totalRowStyle}>{fmtUnits(dayCartons)}</td>
+                        <td style={totalRowStyle}>{fmtUnits(dayTotal)}</td>
+                        <td style={totalSpacerStyle} aria-hidden="true" />
+                        <td style={totalRowStyle}></td>
+                        <td style={totalRowStyle}>{fmtUnits(overallCartons)}</td>
+                        <td style={{ ...totalRowStyle, borderRight: 'none' }}>{fmtUnits(overallTotal)}</td>
+                      </tr>,
+                    ];
                   })}
                 </tbody>
               </table>

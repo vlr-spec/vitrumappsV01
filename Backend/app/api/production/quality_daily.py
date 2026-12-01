@@ -746,61 +746,31 @@ def get_daily_jobs(
 ):
     """Job-wise production summary for one production date (read-only).
 
-    The day's job sequence is reconstructed per machine from that date's own
-    hourly rows in production-timeline order (9 AM -> 8:59 AM next calendar
-    day) — the exact sequence the Daily Production Performance Report renders.
-    Consecutive rows of one job form that job's day segment; a different job
-    starts the next segment, i.e. the job change. A machine without a change
-    yields its single continuing job; a change yields both the previous job
-    (with its original start) and the new job (with its actual start). A
-    machine with no job rows on the date yields nothing, so a still-active job
-    from an earlier date never appears on its own.
+    One row is one active ``(machine_no, job_id, bottle_id)`` on the selected
+    date. Job ID — not bottle continuity, speed or a changeover timestamp —
+    defines which hourly rows belong to the job. The selected date's own rows
+    decide which jobs are active; a job with no row on that date is not listed
+    even if it is still running from an earlier date.
 
-    One summary row maps to one report job/bottle row: day rows are partitioned
-    by (machine, job, bottle produced that day), so two bottles are never
-    merged into one row even if they share a job id, and a job with zero actual
-    production on the date is not listed at all. The bottle shown is the one
-    produced on the selected day; history/meta are only a fallback when the
-    day rows carry no bottle.
+    ``job_start_time`` is the start of the first entry of that same job key
+    across its whole history up to the selected date. ``production_units`` is
+    the carton-basis sum of every row of that job key through the selected
+    date: ``(packing_size * cartons) + (packing_size_2 * cartons_2)``, with
+    ``bottles_in_nos`` used only when both carton fields are empty/zero.
 
-    Each row's ``production_units`` is the job's cumulative ACTUAL produced
-    bottles (``bottles_in_nos`` — TYPE 1 + TYPE 2 combined, not the packed
-    TYPE 1 carton quantity) through the selected report date. Earlier days of
-    a still-running job keep adding up instead of resetting at midnight.
-
-    Date/Time of Starting are display/reference only — they never filter,
-    cut off or prorate a shift's quantity. Every shift entry of the job is
-    summed in full. On a mid-shift job-change day the outgoing job's "Previous
-    Job Details" rows keep their own Job ID, so they are included in the
-    outgoing job's total and excluded from the new job's total. When one Job
-    ID covers several bottles, rows are separated by bottle ID so no bottle is
-    counted twice. A row with zero actual production is not listed.
-
-    ``job_start_time`` is the start of the PERIOD the segment's first entry
-    covers — the previous displayed key of that machine's production-timeline
-    grid, manual splits included — exactly the start the Quality Table's Time
-    column shows for the same row: a first entry recorded in 9:00–10:00 AM
-    starts at 9:00 AM, and a first entry recorded in 12:35–1:00 PM after a
-    12:35 split starts at 12:35 PM. It is derived from the earliest hourly row
-    of that machine + Job ID (+ bottle when one job id covers several bottles),
-    never from a shift start, the report date or any other default, and it is
-    read fresh on every request — later entries, extensions, refreshes and date
-    changes can never overwrite a job's original start.
-
-    Start/end, item and status are derived from the SAME hpr hourly rows
-    and hpr_job table the Quality Module already writes — no new tables and no
-    change to any existing endpoint.
+    Start/end, item, status and remarks are display/reference values read from
+    the same HPR hourly rows and HPR job table the Quality Module already
+    writes — no new tables and no changes to other endpoints.
     """
     try:
         query_date = datetime.strptime(date, "%Y-%m-%d").date()
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
 
-    # 1. This date's hourly rows per machine, in production-timeline order —
-    #    the same order the Daily Production Performance Report walks when it
-    #    detects bottle/job changes. Rows without a Job ID belong to no job
-    #    and are skipped exactly as in the report's own job grouping.
-    day_rows: Dict[int, List[HourlyProduction]] = {}
+    JobKey = Tuple[int, str, int]
+
+    # 1. Active job keys on the selected date, from that date's own hourly rows.
+    day_rows: Dict[JobKey, List[HourlyProduction]] = {}
     for entry, _production_date in (
         db.query(HourlyProduction, HourlyProductionReport.production_date)
         .join(
@@ -811,59 +781,38 @@ def get_daily_jobs(
             HourlyProductionReport.production_date == query_date,
             HourlyProduction.job_id.isnot(None),
             HourlyProduction.job_id != "",
+            HourlyProduction.bottle_id.isnot(None),
         )
         .all()
     ):
-        if not str(entry.job_id or "").strip():
+        jid = str(entry.job_id or "").strip()
+        if not jid:
             continue
-        day_rows.setdefault(int(entry.machine_no), []).append(entry)
-    for rows in day_rows.values():
-        rows.sort(
-            key=lambda e: _physical_dt(query_date, e.production_time)
-            or datetime.max
-        )
+        key = (int(entry.machine_no), jid, int(entry.bottle_id))
+        day_rows.setdefault(key, []).append(entry)
 
-    # 2. Reconstruct each machine's job sequence for the date by walking its
-    #    timeline: previous continuing job -> job change -> new job. Day rows
-    #    are partitioned by (machine, job, bottle produced that day) so two
-    #    bottles are never merged into one row even if they share a job id;
-    #    distinct (job, bottle) pairs in first-appearance order are the summary
-    #    candidates, so both jobs are included only when the change actually
-    #    happened on this selected date — never from history alone.
-    day_sequences: Dict[int, List[str]] = {}
-    day_rows_by_jb: Dict[Tuple[int, str, Optional[int]], List[HourlyProduction]] = {}
-    for machine_no in sorted(day_rows):
-        seq: List[str] = []
-        for entry in day_rows[machine_no]:
-            jid = str(entry.job_id or "").strip()
-            if not jid:
-                continue
-            bkey = int(entry.bottle_id) if entry.bottle_id is not None else None
-            day_rows_by_jb.setdefault((machine_no, jid, bkey), []).append(entry)
-            if not seq or seq[-1] != jid:
-                seq.append(jid)
-        day_sequences[machine_no] = seq
-    # Candidates follow each machine's timeline sequence; bottle splits of one
-    # job keep the order their day rows first appeared in.
-    candidates: List[Tuple[int, str, Optional[int]]] = []
-    seen_jb: set = set()
-    for machine_no in sorted(day_sequences):
-        for jid in day_sequences[machine_no]:
-            for key in day_rows_by_jb:
-                if (key[0], key[1]) == (machine_no, jid) and key not in seen_jb:
-                    seen_jb.add(key)
-                    candidates.append(key)
-
-    if not candidates:
+    if not day_rows:
         return []
 
-    # 3. History of those Job IDs up to the selected report date — used for
-    #    each job's true start/end, bottle fallback AND the cumulative
-    #    production sums below (a still-running job accumulates from its
-    #    original start instead of restarting every day).
-    candidate_jobs = {(m, jid) for m, jid, _ in candidates}
-    job_ids = list(dict.fromkeys(jid for _, jid, _ in candidates))
-    rows_by_job: Dict[Tuple[int, str], List[Tuple[HourlyProduction, datetime.date]]] = {}
+    def _units_carton_first(e: HourlyProduction) -> int:
+        """(packing_size*cartons) + (packing_size_2*cartons_2); fallback to bottles_in_nos."""
+        p1 = int(e.packing_size or 0)
+        c1 = int(e.cartons or 0)
+        p2 = int(e.packing_size_2 or 0)
+        c2 = int(e.cartons_2 or 0)
+        total = 0
+        if p1 > 0 and c1 > 0:
+            total += p1 * c1
+        if p2 > 0 and c2 > 0:
+            total += p2 * c2
+        if total > 0:
+            return total
+        return int(e.bottles_in_nos or 0)
+
+    # 2. Full history of each active job key up to the selected date. Nothing
+    #    outside the exact (machine, job id, bottle id) triple is folded in.
+    job_ids = list(dict.fromkeys(jid for _, jid, _ in day_rows))
+    rows_by_job: Dict[JobKey, List[Tuple[HourlyProduction, date]]] = {}
     for entry, production_date in (
         db.query(HourlyProduction, HourlyProductionReport.production_date)
         .join(
@@ -876,141 +825,51 @@ def get_daily_jobs(
         )
         .all()
     ):
-        key = (int(entry.machine_no), str(entry.job_id or "").strip())
-        if key in candidate_jobs:
-            rows_by_job.setdefault(key, []).append((entry, production_date))
+        jid = str(entry.job_id or "").strip()
+        if not jid or entry.bottle_id is None:
+            continue
+        key = (int(entry.machine_no), jid, int(entry.bottle_id))
+        if key not in day_rows:
+            continue
+        rows_by_job.setdefault(key, []).append((entry, production_date))
 
     job_meta = {
         str(job.job_id).strip(): job
         for job in db.query(HprJob).filter(HprJob.job_id.in_(job_ids)).all()
     }
-
-    # A job id shared across bottles on this date is several summary rows, so
-    # each bottle segment starts from its OWN earliest hourly row (across the
-    # job's whole history, so a bottle that began on an earlier date keeps that
-    # start); every other job starts from the job's true history start below,
-    # which keeps a continuing job's original start. All of those starts are
-    # then converted to the start of the period the first row covers (see
-    # _period_start_stamp), never to the row's own label.
-    bottles_per_job: Dict[Tuple[int, str], set] = {}
-    for (m2, j2, b2) in candidates:
-        if b2 is not None:
-            bottles_per_job.setdefault((m2, j2), set()).add(b2)
-
-    # 4. One row per candidate (machine, job, day-bottle). Production is the
-    #    job/bottle's cumulative ACTUAL bottles through the selected report
-    #    date — a still-running job keeps accumulating instead of resetting at
-    #    midnight. The bottle shown is the one produced that day, while
-    #    start/end come from the job's full history (each bottle segment's own
-    #    rows when one job id covers several bottles) for display only, so a
-    #    previous job on a job-change day still shows its true bottle, start
-    #    date and time. A row with zero actual production is not listed.
     split_cache: Dict[Tuple[datetime.date, int], List[dtime]] = {}
     built: List[Tuple[datetime, QualityJobRowSchema]] = []
-    for machine_no, jid, bkey in candidates:
-        entries = rows_by_job.get((machine_no, jid), [])
-        if not entries:
-            # No hourly row for this job on or before the date — never
-            # rendered as a blank row.
-            continue
+
+    for key, entries in rows_by_job.items():
+        machine_no, jid, bottle_id = key
         meta = job_meta.get(jid)
 
         start_phys: Optional[datetime] = None
         start_stamp: Optional[datetime] = None
         end_phys: Optional[datetime] = None
         end_stamp: Optional[datetime] = None
-        # The bottle produced on the selected day decides the row's item —
-        # exactly what the report row for this segment shows. History/meta are
-        # only a fallback when the day rows carry no bottle.
-        bottle_id: Optional[int] = bkey
-
-        # One job id shared by several bottles on the date is several summary
-        # rows, so each row starts with the earliest row that ran ITS bottle —
-        # across the job's whole history, so a bottle that began on an earlier
-        # date keeps that original start instead of restarting at the selected
-        # date's first row. A single-bottle job keeps the job's history start.
-        seg_entries = entries
-        if len(bottles_per_job.get((machine_no, jid), set())) > 1:
-            if bkey is None:
-                same_bottle = [(e, d) for e, d in entries if e.bottle_id is None]
-            else:
-                same_bottle = [
-                    (e, d) for e, d in entries
-                    if e.bottle_id is not None and int(e.bottle_id) == bkey
-                ]
-            if same_bottle:
-                seg_entries = same_bottle
-
-        for entry, production_date in seg_entries:
+        for entry, production_date in entries:
             phys = _physical_dt(production_date, entry.production_time)
             if phys is None:
                 continue
-            # Display stamp = production date + the slot's clock time (the
-            # production-day date rule), never the shifted timeline value.
+            # Display stamp = production date + the slot's clock time.
             stamp = datetime.combine(production_date, phys.time())
             if start_phys is None or phys < start_phys:
                 start_phys, start_stamp = phys, stamp
-
-        if start_phys is None and seg_entries is not entries:
-            # None of this segment's own rows carried a usable timestamp — the
-            # job's history start is the next source, never a blank/default one.
-            for entry, production_date in entries:
-                phys = _physical_dt(production_date, entry.production_time)
-                if phys is None:
-                    continue
-                stamp = datetime.combine(production_date, phys.time())
-                if start_phys is None or phys < start_phys:
-                    start_phys, start_stamp = phys, stamp
-
-        for entry, production_date in entries:
-            if bottle_id is None and entry.bottle_id is not None:
-                bottle_id = int(entry.bottle_id)
-            phys = _physical_dt(production_date, entry.production_time)
-            if phys is None:
-                continue
-            end_stamp_candidate = datetime.combine(production_date, phys.time())
             if end_phys is None or phys > end_phys:
-                end_phys, end_stamp = phys, end_stamp_candidate
+                end_phys, end_stamp = phys, stamp
 
         if start_phys is None or start_stamp is None:
-            # Every timestamp of the job failed to parse — the job table's own
-            # start (production date + clock time) is the only source left.
             if meta is None or meta.job_start_time is None:
                 continue
             start_stamp = meta.job_start_time
-        if meta is not None and bottle_id is None and meta.bottle_id is not None:
-            bottle_id = int(meta.bottle_id)
 
-        # Time of Starting = the start of the period the first entry covers,
-        # exactly what the Quality Table's Time column shows for that row, so a
-        # job first recorded in 9:00–10:00 reports 9:00 AM and a job first
-        # recorded in 12:35–1:00 reports 12:35 PM — never the shift start, the
-        # report date or a rounded hour.
+        # Start of the period the first history row covers, on the run's true
+        # production date (calendar date, no UTC/local day shift).
         start_stamp = _period_start_stamp(db, start_stamp, machine_no, split_cache)
 
-        # Cumulative production for this row's (machine, job, bottle) through
-        # the selected report date. Earlier days of a still-running job keep
-        # adding up instead of resetting at midnight.
-        #
-        # Date/Time of Starting are display/reference only: they are NEVER used
-        # to filter, cut off or prorate quantities. Every shift entry of the
-        # job is summed in full, including a mid-shift job-change day: the
-        # outgoing job's "Previous Job Details" rows carry that job's own ID,
-        # so their units land in this job's total and are naturally excluded
-        # from the new job (which has its own ID). Rows are split by bottle ID
-        # alone when one job id covers several bottles, so no bottle is counted
-        # twice.
-        units = 0
-        for entry, _production_date in entries:
-            if bkey is None:
-                if entry.bottle_id is not None:
-                    continue
-            elif entry.bottle_id is None or int(entry.bottle_id) != bkey:
-                continue
-            units += _entry_units(entry)
+        units = sum(_units_carton_first(e) for e, _production_date in entries)
         if units <= 0:
-            # No actual production anywhere in this job/bottle's run — not a
-            # summary row.
             continue
 
         built.append((
@@ -1022,15 +881,12 @@ def get_daily_jobs(
                 job_start_time=start_stamp,
                 job_end_time=end_stamp,
                 status=(meta.status if meta is not None else "") or "",
-                # All remarks of this machine + Job ID, read from the hourly
-                # production rows and numbered (1., 2., 3. …) in timeline order
-                # — never the (always empty) job-table remark.
                 remarks=_format_job_remarks(entries, for_date=query_date),
                 production_units=int(units),
             ),
         ))
 
-    # Machine order first, then the newest job first inside each machine.
+    # Machine order first, then newest job first inside each machine.
     built.sort(key=lambda item: item[0], reverse=True)
     built.sort(key=lambda item: item[1].machine_no)
     return [row for _, row in built]
