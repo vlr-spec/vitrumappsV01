@@ -2862,7 +2862,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
                         backgroundColor: '#eff6ff',
                       }}
                     >
-                      Overall
+                      For the Job
                     </th>
                     <th rowSpan={2} style={{ ...swThBottom(true), fontSize: '12px', width: '140px' }}>Production to Date</th>
                   </tr>
@@ -2870,11 +2870,11 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
                     <th style={{ ...swThBottom(), fontSize: '12px', width: '76px', borderLeft: '2px solid #93c5fd' }}>Pack Type</th>
                     <th style={{ ...swThBottom(), fontSize: '12px', width: '68px' }}>Pack Size</th>
                     <th style={{ ...swThBottom(), fontSize: '12px', width: '76px' }}>Cartons</th>
-                    <th style={{ ...swThBottom(), fontSize: '12px', width: '88px' }}>Total</th>
+                    <th style={{ ...swThBottom(), fontSize: '12px', width: '88px' }}>Bottles</th>
                     <th style={{ ...swThBottom(), fontSize: '12px', width: '96px', borderLeft: '2px solid #93c5fd' }}>Pack Type</th>
                     <th style={{ ...swThBottom(), fontSize: '12px', width: '68px' }}>Pack Size</th>
                     <th style={{ ...swThBottom(), fontSize: '12px', width: '96px' }}>Cartons</th>
-                    <th style={{ ...swThBottom(true), fontSize: '12px', width: '84px' }}>Total</th>
+                    <th style={{ ...swThBottom(true), fontSize: '12px', width: '84px' }}>Bottles</th>
                   </tr>
                 </thead>
                 <tbody>
