@@ -1744,7 +1744,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
     );
   }, [dayHourly, bottles, packingNamesFor, formatPackedName]);
 
-  // Sum cartons across all machines for each shift (footer row only).
+  // Sum cartons and bottles across all rows for each shift (footer row only).
   const shiftWiseCartonsTotals = [0, 1, 2].map((shiftIndex) =>
     shiftWiseCartonsRows.reduce(
       (sum, row) =>
@@ -1752,6 +1752,14 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
       0
     )
   );
+  const shiftWiseBottlesTotals = [0, 1, 2].map((shiftIndex) =>
+    shiftWiseCartonsRows.reduce(
+      (sum, row) =>
+        sum + row.shifts[shiftIndex].reduce((bottles, line) => bottles + line.totalBottles, 0),
+      0
+    )
+  );
+  const shiftWiseGrandTotalBottles = shiftWiseBottlesTotals.reduce((sum, total) => sum + total, 0);
 
   // Shift Efficiency % total — the same direct actual ÷ As-Per-Speed ratio as
   // the per-machine Overall EFF% cells, summed across every machine row. Used
@@ -2048,13 +2056,13 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
         .dppr-sw-card {
           width: 30%;
           max-width: 30%;
-          margin: 0 auto 16px auto;
+          margin: 0 auto 42px auto;
           box-sizing: border-box;
         }
         .dppr-sw-cartons-card {
-          width: 75%;
-          max-width: 1050px;
-          margin: 0 auto 16px auto;
+          width: 92%;
+          max-width: 1400px;
+          margin: 0 auto 42px auto;
           box-sizing: border-box;
         }
         .dppr-sw-scroll {
@@ -2071,11 +2079,11 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
           border-collapse: collapse;
         }
         .dppr-sw-cartons-card .dppr-sw-scroll .dppr-table {
-          min-width: 900px;
+          min-width: 1250px;
         }
         @media screen and (max-width: 1200px) {
           .dppr-sw-card { width: 45%; max-width: 45%; }
-          .dppr-sw-cartons-card { width: 90%; max-width: 90%; }
+          .dppr-sw-cartons-card { width: 96%; max-width: 96%; }
         }
         @media screen and (max-width: 900px) {
           .dppr-sw-card { width: 70%; max-width: 70%; }
@@ -2084,7 +2092,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
         @media screen and (max-width: 640px) {
           .dppr-sw-card { width: 100%; max-width: 100%; }
           .dppr-sw-scroll .dppr-table { min-width: 400px; }
-          .dppr-sw-cartons-card .dppr-sw-scroll .dppr-table { min-width: 900px; }
+          .dppr-sw-cartons-card .dppr-sw-scroll .dppr-table { min-width: 1250px; }
         }
         @media print {
           .dppr-table tbody tr:hover td { background-color: transparent; }
@@ -2322,16 +2330,20 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
               style={{ width: '100%', borderCollapse: 'collapse' }}
             >
               <colgroup>
-                <col style={{ width: '6%' }} />
-                <col style={{ width: '16%' }} />
-                <col style={{ width: '10%' }} />
+                <col style={{ width: '5%' }} />
+                <col style={{ width: '18%' }} />
                 <col style={{ width: '8%' }} />
+                <col style={{ width: '5%' }} />
+                <col style={{ width: '5%' }} />
+                <col style={{ width: '5%' }} />
                 <col style={{ width: '8%' }} />
-                <col style={{ width: '10%' }} />
+                <col style={{ width: '5%' }} />
+                <col style={{ width: '5%' }} />
+                <col style={{ width: '5%' }} />
                 <col style={{ width: '8%' }} />
-                <col style={{ width: '8%' }} />
-                <col style={{ width: '10%' }} />
-                <col style={{ width: '8%' }} />
+                <col style={{ width: '5%' }} />
+                <col style={{ width: '5%' }} />
+                <col style={{ width: '5%' }} />
                 <col style={{ width: '8%' }} />
               </colgroup>
 
@@ -2339,7 +2351,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
                 {/* Main heading */}
                 <tr>
                   <th
-                    colSpan={11}
+                    colSpan={15}
                     style={{
                       ...swTh(true, true),
                       textAlign: 'center',
@@ -2356,22 +2368,31 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
                   <th rowSpan={2} style={swThBottom()}>
                     M/C No
                   </th>
-                  <th rowSpan={2} style={{ ...swThBottom(), minWidth: '170px' }}>
+                  <th rowSpan={2} style={{ ...swThBottom(), minWidth: '220px' }}>
                     Bottle Name
                   </th>
 
                   {[0, 1, 2].map((shiftIndex) => (
                     <th
                       key={`cartons-shift-${shiftIndex}`}
-                      colSpan={3}
+                      colSpan={4}
                       style={{
-                        ...(shiftIndex === 2 ? swTh(false, true) : swTh()),
+                        ...swTh(),
                         borderLeft: '2px solid #93c5fd',
                       }}
                     >
                       Shift {shiftIndex + 1}
                     </th>
                   ))}
+                  <th
+                    rowSpan={2}
+                    style={{
+                      ...swThBottom(true),
+                      borderLeft: '2px solid #93c5fd',
+                    }}
+                  >
+                    Total Bottles
+                  </th>
                 </tr>
 
                 {/* Sub-columns under each shift */}
@@ -2387,16 +2408,20 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
                         Pack Type
                       </th>
                       <th style={swThBottom()}>Pack Size</th>
-                      <th style={shiftIndex === 2 ? swThBottom(true) : swThBottom()}>
-                        Cartons
-                      </th>
+                      <th style={swThBottom()}>Cartons</th>
+                      <th style={swThBottom()}>Bottles</th>
                     </React.Fragment>
                   ))}
                 </tr>
               </thead>
 
               <tbody>
-                {shiftWiseCartonsRows.map((r, i) => (
+                {shiftWiseCartonsRows.map((r, i) => {
+                  const rowBottles = r.shifts.reduce(
+                    (sum, lines) => sum + lines.reduce((s, line) => s + line.totalBottles, 0),
+                    0
+                  );
+                  return (
                   <tr
                     key={`cartons-${r.key}`}
                     style={{
@@ -2412,7 +2437,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
                     </td>
 
                     {r.shifts.map((lines, shiftIndex) => (
-                      <React.Fragment key={`cartons-${r.machineNo}-${shiftIndex}`}>
+                      <React.Fragment key={`cartons-${r.key}-${shiftIndex}`}>
                         <td style={{ ...swTd, borderLeft: '2px solid #93c5fd' }}>
                           {renderPackStack(lines, (line) => line.packType)}
                         </td>
@@ -2421,13 +2446,20 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
                             line.packSize > 0 ? fmtUnits(line.packSize) : '—'
                           )}
                         </td>
-                        <td style={shiftIndex === 2 ? swTdLast : swTd}>
+                        <td style={swTd}>
                           {renderPackStack(lines, (line) => fmtUnits(line.cartons))}
+                        </td>
+                        <td style={swTd}>
+                          {renderPackStack(lines, (line) => fmtUnits(line.totalBottles))}
                         </td>
                       </React.Fragment>
                     ))}
+                    <td style={{ ...swTdLast, borderLeft: '2px solid #93c5fd', fontWeight: 600 }}>
+                      {rowBottles > 0 ? fmtUnits(rowBottles) : '—'}
+                    </td>
                   </tr>
-                ))}
+                  );
+                })}
 
                 {/* Total row — summed cartons of each shift across all machines */}
                 <tr
@@ -2476,7 +2508,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
                       </td>
                       <td
                         style={{
-                          ...(shiftIndex === 2 ? swTdLast : swTd),
+                          ...swTd,
                           fontWeight: 700,
                           backgroundColor: '#dbeafe',
                           borderTop: '2px solid #93c5fd',
@@ -2484,8 +2516,29 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
                       >
                         {fmtUnits(totalCartons)}
                       </td>
+                      <td
+                        style={{
+                          ...swTd,
+                          fontWeight: 700,
+                          backgroundColor: '#dbeafe',
+                          borderTop: '2px solid #93c5fd',
+                        }}
+                      >
+                        {fmtUnits(shiftWiseBottlesTotals[shiftIndex])}
+                      </td>
                     </React.Fragment>
                   ))}
+                  <td
+                    style={{
+                      ...swTdLast,
+                      fontWeight: 700,
+                      backgroundColor: '#dbeafe',
+                      borderTop: '2px solid #93c5fd',
+                      borderLeft: '2px solid #93c5fd',
+                    }}
+                  >
+                    {fmtUnits(shiftWiseGrandTotalBottles)}
+                  </td>
                 </tr>
               </tbody>
             </table>
@@ -2864,7 +2917,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
                     >
                       For the Job
                     </th>
-                    <th rowSpan={2} style={{ ...swThBottom(true), fontSize: '12px', width: '140px' }}>Production to Date</th>
+                    <th rowSpan={2} style={{ ...swThBottom(true), fontSize: '12px', width: '140px', borderLeft: '2px solid #93c5fd' }}>Production to Date</th>
                   </tr>
                   <tr>
                     <th style={{ ...swThBottom(), fontSize: '12px', width: '76px', borderLeft: '2px solid #93c5fd' }}>Pack Type</th>
@@ -2947,7 +3000,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
                         <td style={tdJobPack}>
                           {renderPackStack(r.overallBreakdown, (line) => fmtUnits(line.totalBottles))}
                         </td>
-                        <td style={{ ...tdJob, fontWeight: 600, borderRight: 'none' }}>
+                        <td style={{ ...tdJob, fontWeight: 600, borderRight: 'none', borderLeft: '2px solid #93c5fd' }}>
                           {fmtUnits(productionToDate)}
                         </td>
                       </tr>
@@ -2973,7 +3026,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
                         <td style={totalRowStyle}></td>
                         <td style={totalRowStyle}>{fmtUnits(overallCartons)}</td>
                         <td style={totalRowStyle}>{fmtUnits(overallTotal)}</td>
-                        <td style={{ ...totalRowStyle, borderRight: 'none' }}>{fmtUnits(machineProductionToDate)}</td>
+                        <td style={{ ...totalRowStyle, borderRight: 'none', borderLeft: '2px solid #93c5fd' }}>{fmtUnits(machineProductionToDate)}</td>
                       </tr>,
                     ];
                   })}

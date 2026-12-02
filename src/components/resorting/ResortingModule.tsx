@@ -60,15 +60,16 @@ interface DetailColumn {
  * immediately after Cav. and carries the existing per-row date state.
  */
 const DETAIL_TABLE_COLUMNS: DetailColumn[] = [
-  { label: 'Bottle Name', width: '17%' },
-  { label: 'Date', width: '7%' },
+  { label: 'Machine No', width: '4%' },
+  { label: 'Bottle Name', width: '15%' },
+  { label: 'Date', width: '6%' },
   { label: 'Shift', width: '3.5%' },
   { label: 'Lot', width: '4%' },
   { label: 'Pcs / Pack', width: '5.5%' },
   { label: 'Pack Type', width: '5.5%' },
   { label: 'Packs', width: '4%' },
   { label: 'Qty', width: '4.5%' },
-  { label: 'Reason', width: '16.75%' },
+  { label: 'Reason', width: '15.75%' },
   { label: 'Cav.', width: '6%' },
   { label: 'Resorting Date', width: '7%' },
   { label: 'OK Qty', width: '4%' },
@@ -81,13 +82,14 @@ const DETAIL_TABLE_COLUMNS: DetailColumn[] = [
 const NUMBERING_TABLE_COLUMNS: DetailColumn[] = DETAIL_TABLE_COLUMNS
   .filter((column) => column.label !== 'Lot')
   .map((column) => {
-    if (column.label === 'Bottle Name') return { ...column, width: '19%' };
-    if (column.label === 'Reason') return { ...column, width: '18.75%' };
+    if (column.label === 'Bottle Name') return { ...column, width: '17%' };
+    if (column.label === 'Reason') return { ...column, width: '17.75%' };
     return column;
   });
 
 /** Excel column widths keyed by the same visible labels. */
 const EXPORT_COLUMN_WIDTHS: Record<string, number> = {
+  'Machine No': 11,
   Date: 12,
   'Bottle Name': 22,
   Shift: 8,
@@ -598,19 +600,6 @@ const PRM_STYLES = `
 .prm-grid thead tr.prm-grid-group th:first-child { border-top-left-radius: 6px; }
 .prm-grid thead tr.prm-grid-group th:last-child { border-top-right-radius: 6px; }
 .prm-name-cell { text-align: left !important; padding-left: 7px !important; }
-.prm-name-cell-inner {
-  display: flex; align-items: center; justify-content: space-between;
-  gap: 6px; width: 100%; min-width: 0;
-}
-.prm-bottle-name { min-width: 0; overflow-wrap: anywhere; }
-/* Solid crimson tag with crisp white text; no light fill or pink border. */
-.prm-job-id {
-  display: inline-flex; flex: 0 0 auto; align-items: center;
-  padding: 2px 6px;
-  border: 0; border-radius: 4px;
-  background: #be123c; color: #ffffff;
-  font-size: inherit; font-weight: 700; line-height: 1.2; white-space: nowrap;
-}
 .prm-total-row td { font-weight: 700; background: #f8fafc; }
 .prm-grid--sqc th { background: #d6e4ff; }
 .prm-grid-code { font-weight: 700; }
@@ -1348,7 +1337,7 @@ const DetailTable: React.FC<{
   const columnCount = columns.length;
   const showLot = kind !== 'numbering';
   const nowrapHeaders = new Set([
-    'Date', 'Shift', 'Lot', 'Pcs / Pack', 'Pack Type',
+    'Machine No', 'Date', 'Shift', 'Lot', 'Pcs / Pack', 'Pack Type',
     'Packs', 'Qty', 'Cav.', 'Resorting Date', 'OK Qty', 'Rejected', 'Balance',
   ]);
   // Newest production dates first inside each machine block. The sort is stable,
@@ -1396,7 +1385,6 @@ const DetailTable: React.FC<{
               const pickedDate = resortingDateFor(row.uiId);
               // Child balance rows default to today; parents keep their entry date.
               const effectiveDate = pickedDate || (row.isChild ? todayIsoDate() : row.productionDate);
-              const jobId = row.isChild ? '' : jobIdForDisplay(row);
               const dateOpen = datePickerOpenFor(row.uiId);
               const dateArrow = row.isChild ? (
                 <CornerDownRight
@@ -1435,13 +1423,11 @@ const DetailTable: React.FC<{
               ) : null;
               return (
                 <tr key={row.uiId} className={row.isChild ? 'prm-continuation-row' : undefined}>
+                  <td className="text-center whitespace-nowrap">
+                    {row.isChild ? '' : block.machineNo}
+                  </td>
                   <td className="prm-name-cell">
-                    {!row.isChild && (
-                      <span className="prm-name-cell-inner">
-                        <span className="prm-bottle-name">{row.bottleName}</span>
-                        {jobId && <span className="prm-job-id">({jobId})</span>}
-                      </span>
-                    )}
+                    {row.isChild ? '' : row.bottleName}
                   </td>
                   <td className="prm-date-cell">
                     {!row.isChild && (
@@ -1517,7 +1503,7 @@ const DetailTable: React.FC<{
           </React.Fragment>
         ))}
       <tr className="prm-total-row">
-        <td className="prm-name-cell" colSpan={3}>Total</td>
+        <td className="prm-name-cell" colSpan={4}>Total</td>
         {showLot ? (
           <><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></>
         ) : (
@@ -2172,7 +2158,8 @@ export const ResortingModule: React.FC = () => {
             ? reportProgressFor(row.sourceKey, row.packs)
             : { okQty: 0, rejected: 0, balance: 0 };
           const data: (string | number)[] = [
-            bottleNameWithJobId(row),
+            machineNo,
+            row.bottleName,
             formatEntryDate(row.productionDate),
             row.shift ? ROMAN_SHIFT[row.shift] || String(row.shift) : '',
           ];
@@ -2200,7 +2187,7 @@ export const ResortingModule: React.FC = () => {
           spacer.getCell(col).border = separatorBorder;
         }
       }
-      const totalData: (string | number)[] = ['', '', 'Total'];
+      const totalData: (string | number)[] = ['', '', '', 'Total'];
       for (let i = 0; i < (showLot ? 4 : 3); i += 1) totalData.push('');
       totalData.push(
         excelNumber(totals.qty),
