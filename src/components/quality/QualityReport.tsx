@@ -1033,6 +1033,18 @@ interface ShiftWiseRow {
   overallEff: number;
 }
 
+/** One (machine, job/bottle) row of the Shift Wise Cartons table — shift 1..3 breakdowns. */
+interface ShiftWiseCartonsRow {
+  key: string;
+  machineNo: number;
+  /** Packed bottle name that ran for this job/bottle on the selected date. */
+  bottleName: string;
+  /** [shift 1, shift 2, shift 3] stacked (pack type, pack size) carton lines. */
+  shifts: JobPackLine[][];
+  /** First appearance order of this job/bottle within the selected date. */
+  firstOrder: number;
+}
+
 /**
  * One-decimal percentage for the Shift-Wise report — "85.0%", "88.6%", "93.1%".
  * Display formatting of the shown value only: the underlying calculated
@@ -1678,6 +1690,69 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
   // only used for its own "no records" note, never for a calculation.
   const hasShiftWiseData = shiftWiseRows.some((r) => r.actualUnits.some((v) => v !== null));
 
+  // Shift Wise Cartons — a read-only (pack type, pack size) carton breakdown of
+  // the same already-loaded dayHourly records, grouped per machine + job/bottle
+  // so each bottle run gets its own row (instead of one merged machine row).
+  // It reuses the job table's accumulatePackLinesFromEntry helper and touches
+  // no efficiency formula, API call, or other report table.
+  const shiftWiseCartonsRows = useMemo<ShiftWiseCartonsRow[]>(() => {
+    const rows: ShiftWiseCartonsRow[] = [];
+    for (const machineNo of MACHINE_NOS) {
+      const byTime = dayHourly[String(machineNo)] ?? {};
+      const byJob = new Map<string, ShiftWiseCartonsRow>();
+      let firstOrder = 0;
+      for (const key of getReportOrderedKeys(byTime)) {
+        const entry = byTime[key];
+        if (!entry || !hasMeaningfulData(entry)) continue;
+        const jobId = entryJob(entry);
+        const bottleId = entryBottle(entry);
+        // Job ID defines the run; entries without one stay keyed by bottle id,
+        // matching the job-wise grouping on the selected date.
+        const rowKey = `${machineNo}|${jobId || bottleId}|${bottleId}`;
+        let row = byJob.get(rowKey);
+        if (!row) {
+          row = {
+            key: rowKey,
+            machineNo,
+            bottleName: bottleId
+              ? formatPackedName(packingNamesFor(bottleId), bottleNameFor(bottleId, bottles))
+              : '—',
+            shifts: [[], [], []],
+            firstOrder,
+          };
+          firstOrder += 1;
+          byJob.set(rowKey, row);
+        }
+        const shiftIndex = Math.max(0, Math.min(2, shiftIdForReportKey(key) - 1));
+        accumulatePackLinesFromEntry(row.shifts[shiftIndex], entry);
+      }
+      if (byJob.size === 0) {
+        // One placeholder row so a machine with no records still appears.
+        rows.push({
+          key: `${machineNo}|placeholder`,
+          machineNo,
+          bottleName: '—',
+          shifts: [[], [], []],
+          firstOrder: 0,
+        });
+      } else {
+        rows.push(...byJob.values());
+      }
+    }
+    return rows.sort(
+      (a, b) => a.machineNo - b.machineNo || a.firstOrder - b.firstOrder
+    );
+  }, [dayHourly, bottles, packingNamesFor, formatPackedName]);
+
+  // Sum cartons across all machines for each shift (footer row only).
+  const shiftWiseCartonsTotals = [0, 1, 2].map((shiftIndex) =>
+    shiftWiseCartonsRows.reduce(
+      (sum, row) =>
+        sum + row.shifts[shiftIndex].reduce((cartons, line) => cartons + line.cartons, 0),
+      0
+    )
+  );
+
   // Shift Efficiency % total — the same direct actual ÷ As-Per-Speed ratio as
   // the per-machine Overall EFF% cells, summed across every machine row. Used
   // by both the Shift Efficiency footer and the Machine Wise Grand Total.
@@ -1878,7 +1953,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
   const tdMwTotalLast: React.CSSProperties = { ...tdLast, color: '#000000', fontWeight: 700 };
   // Job-wise packaging cells: one line per (pack type, pack size), with the
   // same line height in every cell so each line stays horizontally aligned
-  // across the seven columns on screen and in print.
+  // across the eight packaging columns on screen and in print.
   const tdPack: React.CSSProperties = { ...td, whiteSpace: 'normal', lineHeight: 1.35 };
   const tdPackLast: React.CSSProperties = { ...tdLast, whiteSpace: 'normal', lineHeight: 1.35 };
   // Job-wise table only: larger body text than the other report tables. Print
@@ -1889,9 +1964,6 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
   };
   const tdJobPack: React.CSSProperties = {
     ...tdPack, fontSize: '13.5px', color: '#000000', fontWeight: 500,
-  };
-  const tdJobPackLast: React.CSSProperties = {
-    ...tdPackLast, fontSize: '13.5px', color: '#000000', fontWeight: 500,
   };
   // Inner wrapper of every stacked pack cell: flex column keeps each
   // (pack type, pack size) line exactly opposite its cartons and bottles in
@@ -1968,14 +2040,21 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
         .dppr-table tbody tr.dppr-m3:hover td { background-color: #ffffff; }
         .dppr-table tbody tr.dppr-m4:hover td { background-color: #ffffff; }
 
-        /* Shift Efficiency % table — responsive card + contained horizontal
-           scrolling. Columns keep a usable minimum width on small screens
-           instead of compressing or overflowing the page. */
+        /* Shift Efficiency % and Shift Wise Cartons stack vertically, each
+           centered above the Machine Wise Production and Efficiency table.
+           The efficiency card keeps its narrow width; the wider cartons table
+           uses the remaining centred space and scrolls internally when
+           needed. */
         .dppr-sw-card {
           width: 30%;
           max-width: 30%;
-          margin-left: auto;
-          margin-right: auto;
+          margin: 0 auto 16px auto;
+          box-sizing: border-box;
+        }
+        .dppr-sw-cartons-card {
+          width: 75%;
+          max-width: 1050px;
+          margin: 0 auto 16px auto;
           box-sizing: border-box;
         }
         .dppr-sw-scroll {
@@ -1991,15 +2070,21 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
           table-layout: fixed;
           border-collapse: collapse;
         }
+        .dppr-sw-cartons-card .dppr-sw-scroll .dppr-table {
+          min-width: 900px;
+        }
         @media screen and (max-width: 1200px) {
           .dppr-sw-card { width: 45%; max-width: 45%; }
+          .dppr-sw-cartons-card { width: 90%; max-width: 90%; }
         }
         @media screen and (max-width: 900px) {
           .dppr-sw-card { width: 70%; max-width: 70%; }
+          .dppr-sw-cartons-card { width: 100%; max-width: 100%; }
         }
         @media screen and (max-width: 640px) {
           .dppr-sw-card { width: 100%; max-width: 100%; }
           .dppr-sw-scroll .dppr-table { min-width: 400px; }
+          .dppr-sw-cartons-card .dppr-sw-scroll .dppr-table { min-width: 900px; }
         }
         @media print {
           .dppr-table tbody tr:hover td { background-color: transparent; }
@@ -2012,7 +2097,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
           [${PRINT_HIDDEN_ATTR}] { display: none !important; }
 
           /* Screen-only chrome is dropped and the table is given the full
-             landscape page width, so all 16 columns print instead of being
+             landscape page width, so all 12 columns print instead of being
              clipped by the screen min-width / horizontal scroller. */
           .dppr-print-root { margin-top: 0 !important; }
           .dppr-print-root .dppr-card { border: none !important; border-radius: 0 !important; box-shadow: none !important; }
@@ -2045,18 +2130,16 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
     Frontend-only. Uses existing loaded hourly records.
     No database, backend, API, or calculation changes. */}
 
-      
-<div
-  className="dppr-card dppr-sw-card"
-  style={{
-    backgroundColor: C.white,
-    border: `1px solid ${C.border}`,
-    borderRadius: '10px',
-    boxShadow: '0 1px 4px rgba(0,0,0,0.05)',
-    overflow: 'hidden',
-    marginBottom: '16px',
-  }}
->
+      <div
+        className="dppr-card dppr-sw-card"
+        style={{
+          backgroundColor: C.white,
+          border: `1px solid ${C.border}`,
+          borderRadius: '10px',
+          boxShadow: '0 1px 4px rgba(0,0,0,0.05)',
+          overflow: 'hidden',
+        }}
+      >
   <div
     className="dppr-table-scroll dppr-sw-scroll"
     style={{ overflowX: 'auto', overflowY: 'hidden', width: '100%' }}
@@ -2218,10 +2301,196 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
       {dateLabel}.
     </div>
   )}
-</div>
+      </div>
 
+      <div
+        className="dppr-card dppr-sw-cartons-card"
+          style={{
+            backgroundColor: C.white,
+            border: `1px solid ${C.border}`,
+            borderRadius: '10px',
+            boxShadow: '0 1px 4px rgba(0,0,0,0.05)',
+            overflow: 'hidden',
+          }}
+        >
+          <div
+            className="dppr-table-scroll dppr-sw-scroll"
+            style={{ overflowX: 'auto', overflowY: 'hidden', width: '100%' }}
+          >
+            <table
+              className="dppr-table"
+              style={{ width: '100%', borderCollapse: 'collapse' }}
+            >
+              <colgroup>
+                <col style={{ width: '6%' }} />
+                <col style={{ width: '16%' }} />
+                <col style={{ width: '10%' }} />
+                <col style={{ width: '8%' }} />
+                <col style={{ width: '8%' }} />
+                <col style={{ width: '10%' }} />
+                <col style={{ width: '8%' }} />
+                <col style={{ width: '8%' }} />
+                <col style={{ width: '10%' }} />
+                <col style={{ width: '8%' }} />
+                <col style={{ width: '8%' }} />
+              </colgroup>
 
+              <thead>
+                {/* Main heading */}
+                <tr>
+                  <th
+                    colSpan={11}
+                    style={{
+                      ...swTh(true, true),
+                      textAlign: 'center',
+                      fontWeight: 700,
+                      borderBottom: `2px solid ${swBorder}`,
+                    }}
+                  >
+                    Shift Wise Cartons
+                  </th>
+                </tr>
 
+                {/* Shift groups */}
+                <tr>
+                  <th rowSpan={2} style={swThBottom()}>
+                    M/C No
+                  </th>
+                  <th rowSpan={2} style={{ ...swThBottom(), minWidth: '170px' }}>
+                    Bottle Name
+                  </th>
+
+                  {[0, 1, 2].map((shiftIndex) => (
+                    <th
+                      key={`cartons-shift-${shiftIndex}`}
+                      colSpan={3}
+                      style={{
+                        ...(shiftIndex === 2 ? swTh(false, true) : swTh()),
+                        borderLeft: '2px solid #93c5fd',
+                      }}
+                    >
+                      Shift {shiftIndex + 1}
+                    </th>
+                  ))}
+                </tr>
+
+                {/* Sub-columns under each shift */}
+                <tr>
+                  {[0, 1, 2].map((shiftIndex) => (
+                    <React.Fragment key={`cartons-shift-head-${shiftIndex}`}>
+                      <th
+                        style={{
+                          ...swThBottom(),
+                          borderLeft: '2px solid #93c5fd',
+                        }}
+                      >
+                        Pack Type
+                      </th>
+                      <th style={swThBottom()}>Pack Size</th>
+                      <th style={shiftIndex === 2 ? swThBottom(true) : swThBottom()}>
+                        Cartons
+                      </th>
+                    </React.Fragment>
+                  ))}
+                </tr>
+              </thead>
+
+              <tbody>
+                {shiftWiseCartonsRows.map((r, i) => (
+                  <tr
+                    key={`cartons-${r.key}`}
+                    style={{
+                      backgroundColor: i % 2 === 0 ? C.white : '#f8fafc',
+                      printColorAdjust: 'exact',
+                    }}
+                  >
+                    <td style={{ ...swTd, textAlign: 'center', fontWeight: 600 }}>
+                      {r.machineNo}
+                    </td>
+                    <td style={{ ...swTd, textAlign: 'left', whiteSpace: 'normal' }}>
+                      {r.bottleName || '—'}
+                    </td>
+
+                    {r.shifts.map((lines, shiftIndex) => (
+                      <React.Fragment key={`cartons-${r.machineNo}-${shiftIndex}`}>
+                        <td style={{ ...swTd, borderLeft: '2px solid #93c5fd' }}>
+                          {renderPackStack(lines, (line) => line.packType)}
+                        </td>
+                        <td style={swTd}>
+                          {renderPackStack(lines, (line) =>
+                            line.packSize > 0 ? fmtUnits(line.packSize) : '—'
+                          )}
+                        </td>
+                        <td style={shiftIndex === 2 ? swTdLast : swTd}>
+                          {renderPackStack(lines, (line) => fmtUnits(line.cartons))}
+                        </td>
+                      </React.Fragment>
+                    ))}
+                  </tr>
+                ))}
+
+                {/* Total row — summed cartons of each shift across all machines */}
+                <tr
+                  style={{
+                    backgroundColor: '#dbeafe',
+                    fontWeight: 700,
+                    borderTop: '2px solid #93c5fd',
+                    printColorAdjust: 'exact',
+                  }}
+                >
+                  <td
+                    colSpan={2}
+                    style={{
+                      ...swTd,
+                      textAlign: 'center',
+                      fontWeight: 700,
+                      backgroundColor: '#dbeafe',
+                      borderTop: '2px solid #93c5fd',
+                    }}
+                  >
+                    Total
+                  </td>
+
+                  {shiftWiseCartonsTotals.map((totalCartons, shiftIndex) => (
+                    <React.Fragment key={`cartons-total-${shiftIndex}`}>
+                      <td
+                        style={{
+                          ...swTd,
+                          fontWeight: 700,
+                          backgroundColor: '#dbeafe',
+                          borderTop: '2px solid #93c5fd',
+                          borderLeft: '2px solid #93c5fd',
+                        }}
+                      >
+                        {''}
+                      </td>
+                      <td
+                        style={{
+                          ...swTd,
+                          fontWeight: 700,
+                          backgroundColor: '#dbeafe',
+                          borderTop: '2px solid #93c5fd',
+                        }}
+                      >
+                        {''}
+                      </td>
+                      <td
+                        style={{
+                          ...(shiftIndex === 2 ? swTdLast : swTd),
+                          fontWeight: 700,
+                          backgroundColor: '#dbeafe',
+                          borderTop: '2px solid #93c5fd',
+                        }}
+                      >
+                        {fmtUnits(totalCartons)}
+                      </td>
+                    </React.Fragment>
+                  ))}
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
 
       <div
         className="dppr-card"
@@ -2567,24 +2836,43 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
 
           {jobLoadedKey === dateKey && jobWiseRows.length > 0 && (
             <div className="dppr-table-scroll" style={{ overflowX: 'auto' }}>
-              <table className="dppr-table dppr-job-table" style={{ width: '100%', borderCollapse: 'collapse', minWidth: '1180px' }}>
+              <table className="dppr-table dppr-job-table" style={{ width: '100%', borderCollapse: 'collapse', minWidth: '1280px' }}>
                 <thead>
                   <tr>
                     <th rowSpan={2} style={{ ...swThBottom(), fontSize: '12px', width: '64px' }}>M/c</th>
                     <th rowSpan={2} style={{ ...swThBottom(), fontSize: '12px', width: '180px' }}>Bottle Name</th>
                     <th rowSpan={2} style={{ ...swThBottom(), fontSize: '12px', width: '130px' }}>Date of Starting</th>
-                    <th rowSpan={2} style={{ ...swThBottom(), fontSize: '12px', width: '140px' }}>Production to Date</th>
-                    <th rowSpan={2} style={{ ...swThBottom(), fontSize: '12px', width: '70px' }}>Pack Size</th>
-                    <th rowSpan={2} style={{ ...swThBottom(), fontSize: '12px', width: '76px' }}>Pack Type</th>
-                    <th rowSpan={2} style={{ ...swThBottom(), width: '18px', minWidth: '18px', padding: 0, backgroundColor: '#ffffff', borderBottom: '2px solid #ffffff' }} aria-hidden="true" />
-                    <th colSpan={2} style={{ ...swThBottom(), fontSize: '12px' }}>For the Day</th>
-                    <th rowSpan={2} style={{ ...swThBottom(), width: '18px', minWidth: '18px', padding: 0, backgroundColor: '#ffffff', borderBottom: '2px solid #ffffff' }} aria-hidden="true" />
-                    <th colSpan={3} style={{ ...swThBottom(true), fontSize: '12px' }}>Overall</th>
+                    <th
+                      colSpan={4}
+                      style={{
+                        ...swThBottom(),
+                        fontSize: '12px',
+                        borderLeft: '2px solid #93c5fd',
+                        backgroundColor: '#eff6ff',
+                      }}
+                    >
+                      For the Day
+                    </th>
+                    <th
+                      colSpan={4}
+                      style={{
+                        ...swThBottom(),
+                        fontSize: '12px',
+                        borderLeft: '2px solid #93c5fd',
+                        backgroundColor: '#eff6ff',
+                      }}
+                    >
+                      Overall
+                    </th>
+                    <th rowSpan={2} style={{ ...swThBottom(true), fontSize: '12px', width: '140px' }}>Production to Date</th>
                   </tr>
                   <tr>
+                    <th style={{ ...swThBottom(), fontSize: '12px', width: '76px', borderLeft: '2px solid #93c5fd' }}>Pack Type</th>
+                    <th style={{ ...swThBottom(), fontSize: '12px', width: '68px' }}>Pack Size</th>
                     <th style={{ ...swThBottom(), fontSize: '12px', width: '76px' }}>Cartons</th>
                     <th style={{ ...swThBottom(), fontSize: '12px', width: '88px' }}>Total</th>
-                    <th style={{ ...swThBottom(), fontSize: '12px', width: '96px' }}>Pack Type</th>
+                    <th style={{ ...swThBottom(), fontSize: '12px', width: '96px', borderLeft: '2px solid #93c5fd' }}>Pack Type</th>
+                    <th style={{ ...swThBottom(), fontSize: '12px', width: '68px' }}>Pack Size</th>
                     <th style={{ ...swThBottom(), fontSize: '12px', width: '96px' }}>Cartons</th>
                     <th style={{ ...swThBottom(true), fontSize: '12px', width: '84px' }}>Total</th>
                   </tr>
@@ -2606,21 +2894,24 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
                     const overallTotal = machineRows.reduce(
                       (sum, row) => sum + row.overallBreakdown.reduce((s, l) => s + l.totalBottles, 0), 0
                     );
+                    const machineProductionToDate = machineRows.reduce((sum, row) => {
+                      const lines = row.overallBreakdown ?? [];
+                      return sum + (lines.length > 0
+                        ? lines.reduce((s, line) => s + line.totalBottles, 0)
+                        : row.units);
+                    }, 0);
 
                     const overallLines = r.overallBreakdown ?? [];
                     const productionToDate = overallLines.length > 0
                       ? overallLines.reduce((sum, line) => sum + line.totalBottles, 0)
                       : r.units;
-                    const spacerTdStyle: React.CSSProperties = {
-                      ...tdJob,
-                      width: '18px',
-                      minWidth: '18px',
-                      padding: 0,
-                      backgroundColor: '#ffffff',
-                      borderLeft: 'none',
-                      borderRight: 'none',
-                      borderTop: 'none',
-                      borderBottom: 'none',
+                    const overallPackSize = (line: JobPackLine): string => {
+                      if (line.packSize > 0) return fmtUnits(line.packSize);
+                      if (line.cartons > 0) {
+                        const derived = Math.round(line.totalBottles / line.cartons);
+                        return derived > 0 ? fmtUnits(derived) : '—';
+                      }
+                      return '—';
                     };
 
                     const row = (
@@ -2630,31 +2921,34 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
                           {r.packingName || r.itemName || '—'}
                         </td>
                         <td style={tdJob}>{r.dateText}</td>
-                        <td style={{ ...tdJob, fontWeight: 600 }}>{fmtUnits(productionToDate)}</td>
+                        <td style={{ ...tdJobPack, borderLeft: '2px solid #93c5fd' }}>
+                          {renderPackStack(r.todayBreakdown, (line) => line.packType)}
+                        </td>
                         <td style={tdJobPack}>
                           {renderPackStack(r.todayBreakdown, (line) =>
                             line.packSize > 0 ? fmtUnits(line.packSize) : '—'
                           )}
                         </td>
                         <td style={tdJobPack}>
-                          {renderPackStack(r.todayBreakdown, (line) => line.packType)}
-                        </td>
-                        <td style={spacerTdStyle} aria-hidden="true" />
-                        <td style={tdJobPack}>
                           {renderPackStack(r.todayBreakdown, (line) => fmtUnits(line.cartons))}
                         </td>
                         <td style={tdJobPack}>
                           {renderPackStack(r.todayBreakdown, (line) => fmtUnits(line.totalBottles))}
                         </td>
-                        <td style={spacerTdStyle} aria-hidden="true" />
-                        <td style={tdJobPack}>
+                        <td style={{ ...tdJobPack, borderLeft: '2px solid #93c5fd' }}>
                           {renderPackStack(r.overallBreakdown, (line) => line.packType)}
+                        </td>
+                        <td style={tdJobPack}>
+                          {renderPackStack(r.overallBreakdown, overallPackSize)}
                         </td>
                         <td style={tdJobPack}>
                           {renderPackStack(r.overallBreakdown, (line) => fmtUnits(line.cartons))}
                         </td>
-                        <td style={tdJobPackLast}>
+                        <td style={tdJobPack}>
                           {renderPackStack(r.overallBreakdown, (line) => fmtUnits(line.totalBottles))}
+                        </td>
+                        <td style={{ ...tdJob, fontWeight: 600, borderRight: 'none' }}>
+                          {fmtUnits(productionToDate)}
                         </td>
                       </tr>
                     );
@@ -2667,28 +2961,19 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
                       backgroundColor: '#eff6ff',
                       color: '#000000',
                     };
-                    const totalSpacerStyle: React.CSSProperties = {
-                      ...totalRowStyle,
-                      width: '18px',
-                      minWidth: '18px',
-                      padding: 0,
-                      backgroundColor: '#ffffff',
-                      borderLeft: 'none',
-                      borderRight: 'none',
-                      borderTop: 'none',
-                      borderBottom: 'none',
-                    };
                     return [
                       row,
                       <tr key={`job-total-${r.machineNo}`}>
-                        <td colSpan={6} style={{ ...totalRowStyle, textAlign: 'left' }}>Machine {r.machineNo} Total</td>
-                        <td style={totalSpacerStyle} aria-hidden="true" />
+                        <td colSpan={3} style={{ ...totalRowStyle, textAlign: 'left' }}>Machine {r.machineNo} Total</td>
+                        <td style={{ ...totalRowStyle, borderLeft: '2px solid #93c5fd' }}></td>
+                        <td style={totalRowStyle}></td>
                         <td style={totalRowStyle}>{fmtUnits(dayCartons)}</td>
                         <td style={totalRowStyle}>{fmtUnits(dayTotal)}</td>
-                        <td style={totalSpacerStyle} aria-hidden="true" />
+                        <td style={{ ...totalRowStyle, borderLeft: '2px solid #93c5fd' }}></td>
                         <td style={totalRowStyle}></td>
                         <td style={totalRowStyle}>{fmtUnits(overallCartons)}</td>
-                        <td style={{ ...totalRowStyle, borderRight: 'none' }}>{fmtUnits(overallTotal)}</td>
+                        <td style={totalRowStyle}>{fmtUnits(overallTotal)}</td>
+                        <td style={{ ...totalRowStyle, borderRight: 'none' }}>{fmtUnits(machineProductionToDate)}</td>
                       </tr>,
                     ];
                   })}
