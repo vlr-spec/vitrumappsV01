@@ -14,6 +14,7 @@ from app.api.production import packaging
 from app.api.production import quality_defects
 from app.api.production import quality_daily
 from app.api.production import repacking
+from app.api.production import resorting
 from app.api import auth
 from app.api.auth import get_current_user
 
@@ -185,6 +186,7 @@ app.include_router(packaging.router, prefix="/api/production", dependencies=[Dep
 app.include_router(quality_defects.router, prefix="/api/production/quality/defects", dependencies=[Depends(get_current_user)])
 app.include_router(quality_daily.router, prefix="/api/production/quality/daily", dependencies=[Depends(get_current_user)])
 app.include_router(repacking.router, prefix="/api/production/repacking", dependencies=[Depends(get_current_user)])
+app.include_router(resorting.router, prefix="/api/production/repacking", dependencies=[Depends(get_current_user)])
 app.include_router(auth.router)
 
 

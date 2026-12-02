@@ -6,6 +6,8 @@ import {
   RepackingNumberingEntry,
   RepackingSqcQcHoldEntry,
   BottleNameItem,
+  ResortingLogRecord,
+  ResortingLogSaveItem,
 } from '../../services/repackingRepository';
 import { qualityRepository } from '../../services/qualityRepository';
 import { useERP } from '../../context/ERPContext';
@@ -29,8 +31,6 @@ const MACHINE_NUMBERS = [1, 2, 3, 4] as const;
 type MachineNo = (typeof MACHINE_NUMBERS)[number];
 type ResortingKind = 'sqc' | 'qc' | 'numbering';
 type RepackingEntry = RepackingSqcQcHoldEntry | RepackingNumberingEntry;
-
-const RESORTING_LOG_STORAGE_KEY = 'vitrum-sqc-qc-resorting-log-v2';
 
 const ROMAN_SHIFT: Record<number, string> = { 1: 'I', 2: 'II', 3: 'III' };
 
@@ -207,7 +207,7 @@ const entryQty = (entry: RepackingEntry): number =>
 // ─── Aggregated report row ──────────────────────────────────────────────────
 interface MergedGroupRow {
   key: string;
-  /** localStorage key: exact merged-row key plus the matrix kind prefix. */
+  /** DB source key: exact merged-row key plus the matrix kind prefix. */
   sourceKey: string;
   /** The report date the source entry was saved on (the batch's origin date). */
   productionDate: string;
@@ -233,7 +233,7 @@ interface MergedGroupRow {
 /** A saved QC HOLD line, kept separate from the SQC "kept aside" sheet. */
 interface QcHoldGroupRow {
   key: string;
-  /** localStorage key: exact merged-row key plus the QC kind prefix. */
+  /** DB source key: exact merged-row key plus the QC kind prefix. */
   sourceKey: string;
   /** The report date the source entry was saved on (the batch's origin date). */
   productionDate: string;
@@ -255,7 +255,7 @@ interface QcHoldGroupRow {
   remarks: string;
 }
 
-// ─── Resorting log — UI-only state, saved to localStorage (never to the DB) ──
+// ─── Resorting working state — hydrated from and saved to PostgreSQL ──────────
 interface ResortingEntry {
   id: string;
   /** Editable sorting date for this step of the batch. */
@@ -328,7 +328,7 @@ const mergedRowKey = (
   `${lotNo.toLowerCase()}|${packType.toLowerCase()}|${reasonKey}|${cavKey}`;
 
 /**
- * localStorage identity: the exact merged-row key plus a kind prefix so an
+ * DB identity: the exact merged-row key plus a kind prefix so an
  * SQC row and a QC HOLD row with identical visible values never collide.
  * job_id and pcs_per_pack deliberately do NOT split the row.
  */
@@ -370,6 +370,12 @@ const numberingBatchSourceKey = (
 ): string =>
   `numbering|${mergedRowKey(originDate, machineNo, bottleName, shift, lotNo, packType, reasonKey, cavKey)}`;
 
+/** Sheet kind carried by the `sqc|...` / `qc|...` / `numbering|...` prefix. */
+const kindFromUiId = (uiId: string): ResortingKind | null => {
+  const prefix = uiId.split('|')[0];
+  return prefix === 'sqc' || prefix === 'qc' || prefix === 'numbering' ? prefix : null;
+};
+
 /** Read the stable leading fields of any cached key, including legacy keys. */
 const legacyBatchFields = (sourceKey: string) => {
   const parts = sourceKey.split('|');
@@ -381,28 +387,6 @@ const legacyBatchFields = (sourceKey: string) => {
     lotNo: parts[5] || '',
   };
 };
-
-/**
- * Stale localStorage copies must never double-count a merged detail row. Keep
- * one batch per unique row key; when copies disagree, keep the one with the
- * most saved progress rather than adding their values together.
- */
-const dedupeBatches = (batches: ResortingBatch[]): ResortingBatch[] => {
-  const byKey = new Map<string, ResortingBatch>();
-  for (const batch of batches) {
-    const key = `${batch.kind}|${batch.sourceKey}`;
-    const existing = byKey.get(key);
-    if (!existing) {
-      byKey.set(key, batch);
-      continue;
-    }
-    if (batchProgress(batch) > batchProgress(existing)) byKey.set(key, batch);
-  }
-  return [...byKey.values()];
-};
-
-const batchProgress = (batch: ResortingBatch): number =>
-  (batch.entries[0]?.okQty ?? 0) + (batch.entries[0]?.rejected ?? 0);
 
 /**
  * The left logs are strictly (kind + production date + bottle name) summaries.
@@ -455,75 +439,6 @@ const setBatchProgress = (
       rejected: cappedRejected,
     }],
   };
-};
-
-/** Restore locally saved sorting data, tolerating missing/corrupt storage. */
-const loadStoredBatches = (): ResortingBatch[] => {
-  try {
-    const raw = localStorage.getItem(RESORTING_LOG_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return dedupeBatches(parsed
-      .filter((b: any) =>
-        !!b &&
-        typeof b.id === 'string' &&
-        typeof b.sourceKey === 'string' &&
-        typeof b.originDate === 'string' &&
-        typeof b.bottleName === 'string' &&
-        typeof b.initialHold === 'number' &&
-        Array.isArray(b.entries)
-      )
-      .map((b) => {
-        const kind: ResortingKind =
-          b.kind === 'qc' || b.kind === 'numbering' ? b.kind : 'sqc';
-        // Batches saved before the split were SQC log entries; prefix their old
-        // source keys so revisiting a date does not seed a duplicate batch.
-        const sourceKey =
-          b.kind === 'sqc' || b.kind === 'qc' || b.kind === 'numbering'
-            ? b.sourceKey
-            : `sqc|${b.sourceKey}`;
-        const inferred = legacyBatchFields(sourceKey);
-        const hold = Math.max(0, asNum(b.initialHold));
-        const entries = b.entries
-          .filter((e: any) => e && typeof e.id === 'string')
-          .map((e: any) => ({
-            id: e.id as string,
-            date: typeof e.date === 'string' ? e.date : '',
-            okQty: Math.max(0, asNum(e.okQty)),
-            rejected: Math.max(0, asNum(e.rejected)),
-          }));
-        // Older logs could hold several follow-up entries. One detail row now
-        // owns all sorting progress, so collapse them into one dated entry and
-        // cap the totals at the batch's merged Pack count.
-        const okQty = Math.min(hold, entries.reduce((sum: number, e: any) => sum + e.okQty, 0));
-        const rejected = Math.min(
-          Math.max(0, hold - okQty),
-          entries.reduce((sum: number, e: any) => sum + e.rejected, 0)
-        );
-        return {
-          ...b,
-          kind,
-          sourceKey,
-          jobId: typeof b.jobId === 'string' ? b.jobId : '',
-          originDate: b.originDate,
-          machineNo: (MACHINE_NUMBERS.includes(asNum(b.machineNo) as MachineNo)
-            ? asNum(b.machineNo) : inferred.machineNo) as MachineNo,
-          bottleName: b.bottleName || inferred.bottleName,
-          lotNo: typeof b.lotNo === 'string' ? b.lotNo : inferred.lotNo,
-          shift: Number(b.shift) || inferred.shift,
-          initialHold: hold,
-          entries: [{
-            id: entries[0]?.id ?? logId('entry'),
-            date: b.originDate || entries[0]?.date || '',
-            okQty,
-            rejected,
-          }],
-        } as ResortingBatch;
-      }));
-  } catch {
-    return [];
-  }
 };
 
 const PRM_STYLES = `
@@ -873,7 +788,7 @@ const aggregateSqc = (
 /**
  * Numbering entries come from the same combined repacking fetch as SQC / QC,
  * but carry no lot number. They use the identical merged-row identity with an
- * empty Lot slot and a distinct `numbering|` localStorage prefix.
+ * empty Lot slot and a distinct `numbering|` source-key prefix.
  */
 const aggregateNumbering = (
   entries: RepackingNumberingEntry[],
@@ -1159,7 +1074,7 @@ const bottleNameWithJobId = (row: Pick<ResortingDetailRow, 'jobId' | 'bottleName
   return id ? `${row.bottleName} (${id})` : row.bottleName;
 };
 
-/** One localStorage batch per merged detail row, clamped to its combined packs. */
+/** One working batch per merged detail row, clamped to its combined packs. */
 const makeDetailBatch = (
   detail: ResortingDetailRow,
   okQty = 0,
@@ -1197,7 +1112,7 @@ interface ProgressSnapshot {
   balance: number;
 }
 
-/** UI-only progress for one linked continuation row (never persisted to DB). */
+/** Progress entered on one linked continuation row, saved at depth >= 1. */
 interface ChildProgressState {
   okQty: number;
   rejected: number;
@@ -1209,6 +1124,8 @@ interface ChildProgressState {
  */
 interface DisplayDetailRow extends ResortingDetailRow {
   uiId: string;
+  /** Exact database source_key shared by every depth of this base row. */
+  baseSourceKey: string;
   isChild: boolean;
   depth: number;
 }
@@ -1560,8 +1477,16 @@ export const ResortingModule: React.FC = () => {
   /** Bumping this re-runs the existing fetch effects without changing them. */
   const [refreshKey, setRefreshKey] = useState(0);
   const [exporting, setExporting] = useState(false);
-  // Resorting log is local UI state, restored from localStorage on mount.
-  const [resortingBatches, setResortingBatches] = useState<ResortingBatch[]>(loadStoredBatches);
+  const [saving, setSaving] = useState(false);
+  // In-memory working copy of depth-0 progress; hydrated from PostgreSQL below.
+  const [resortingBatches, setResortingBatches] = useState<ResortingBatch[]>([]);
+  /** Saved rows loaded from the three sqc resorting tables. */
+  const [savedResortingLogs, setSavedResortingLogs] = useState<ResortingLogRecord[]>([]);
+  /** Bumps whenever a fetch completes so the hydration effect reseeds state. */
+  const [resortingHydrationToken, setResortingHydrationToken] = useState(0);
+  const hydratedTokenRef = useRef(0);
+  /** Tabs with progress/date edits that have not been saved yet. */
+  const [dirtyKinds, setDirtyKinds] = useState<Set<ResortingKind>>(new Set());
   /** Active header tab; also tells Export Excel which matrix is active. */
   const [selectedLog, setSelectedLog] = useState<ResortingSelection>({
     kind: 'sqc', date: '', bottleName: '',
@@ -1569,7 +1494,11 @@ export const ResortingModule: React.FC = () => {
   /** Defect master is still used to colour the inline Reason badges. */
   const [defectGroups, setDefectGroups] = useState<DefectGroup[]>([]);
 
-  // ── UI-only multi-day resorting state (never written to the database) ────
+  // ── Multi-day resorting state, hydrated from and saved to PostgreSQL ─────
+  const markKindDirty = (kind: ResortingKind | null) => {
+    if (!kind) return;
+    setDirtyKinds((prev) => (prev.has(kind) ? prev : new Set(prev).add(kind)));
+  };
   /** Manual resorting date chosen for a base row or a linked child row. */
   const [resortingDateByUiId, setResortingDateByUiId] = useState<Record<string, string>>({});
   /** Progress entered on linked continuation rows, keyed by their UI id. */
@@ -1594,6 +1523,7 @@ export const ResortingModule: React.FC = () => {
         ...prev,
         [openDateUiId]: isoFromDraft(dateDraft),
       }));
+      markKindDirty(kindFromUiId(openDateUiId));
       setOpenDateUiId(null);
     };
     document.addEventListener('mousedown', closeOnOutsideClick);
@@ -1627,12 +1557,21 @@ export const ResortingModule: React.FC = () => {
     setLoadError('');
     setAllDataLoaded(false);
 
-    repackingRepository.getAllRepackingData()
-      .then(({ numbering, sqc, bottleNames: names }) => {
+    Promise.all([
+      repackingRepository.getAllRepackingData(),
+      repackingRepository.getResortingLogs(),
+    ])
+      .then(([{ numbering, sqc, bottleNames: names }, resortingLogs]) => {
         if (!active) return;
         setEntries(Array.isArray(sqc) ? sqc : []);
         setNumberingEntries(Array.isArray(numbering) ? numbering : []);
         setBottleNames(Array.isArray(names) ? names : []);
+        setSavedResortingLogs([
+          ...(resortingLogs?.sqc ?? []),
+          ...(resortingLogs?.qc ?? []),
+          ...(resortingLogs?.numbering ?? []),
+        ]);
+        setResortingHydrationToken((token) => token + 1);
         setAllDataLoaded(true);
         setLoading(false);
       })
@@ -1641,7 +1580,8 @@ export const ResortingModule: React.FC = () => {
         console.error('Failed to load resorting report data:', err);
         setEntries([]);
         setNumberingEntries([]);
-        setLoadError('Could not load saved NUMBERING / SQC / QC HOLD entries.');
+        setSavedResortingLogs([]);
+        setLoadError('Could not load saved NUMBERING / SQC / QC HOLD entries or resorting logs.');
         setLoading(false);
       });
 
@@ -1688,25 +1628,11 @@ export const ResortingModule: React.FC = () => {
     return rows;
   }, [sqcGroupsByMachine, qcGroups, numberingGroupsByMachine]);
 
-  /** Exact merged-row lookup plus legacy identity indexes for cache migration. */
-  const detailBySourceKey = useMemo(
-    () => new Map(allDetailRows.map((row) => [row.sourceKey, row])),
-    [allDetailRows]
+  /** Exact key of one persisted depth, used to decide which rows Save sends. */
+  const savedDepthKeys = useMemo(
+    () => new Set(savedResortingLogs.map((rec) => `${rec.kind}|${rec.source_key}|${rec.depth}`)),
+    [savedResortingLogs]
   );
-  const legacyDetailIndex = useMemo(() => {
-    const strict = new Map<string, ResortingDetailRow[]>();
-    const loose = new Map<string, ResortingDetailRow[]>();
-    const push = (map: Map<string, ResortingDetailRow[]>, key: string, row: ResortingDetailRow) => {
-      const list = map.get(key) ?? [];
-      list.push(row);
-      map.set(key, list);
-    };
-    for (const row of allDetailRows) {
-      push(strict, `${row.kind}|${row.productionDate}|${row.machineNo}|${row.bottleName.toLowerCase()}|${row.shift}|${row.lotNo.toLowerCase()}`, row);
-      push(loose, `${row.kind}|${row.productionDate}|${row.bottleName.toLowerCase()}`, row);
-    }
-    return { strict, loose };
-  }, [allDetailRows]);
 
   // Category lookup comes from the DB master so inline Reason badges keep their
   // category colours; the separate breakdown legend is intentionally removed.
@@ -1718,49 +1644,60 @@ export const ResortingModule: React.FC = () => {
     return map;
   }, [defectGroups]);
 
-  // One cached batch per merged detail row. Stale per-entry batches are folded
-  // into the merged row they now belong to, without ever double-counting.
+  /**
+   * Hydrate all resorting state from PostgreSQL after a fetch (mount / Refresh).
+   * Later detail-row changes only ensure every merged row still has a working
+   * batch, so in-flight edits are never thrown away.
+   */
   useEffect(() => {
     if (loading || loadError || !allDataLoaded) return;
-    setResortingBatches((prev) => {
-      const bySourceKey = new Map<string, ResortingBatch>();
-      const keep = (batch: ResortingBatch) => {
-        const key = `${batch.kind}|${batch.sourceKey}`;
-        const existing = bySourceKey.get(key);
-        if (!existing || batchProgress(batch) > batchProgress(existing)) {
-          bySourceKey.set(key, batch);
-        }
-      };
-      const moveProgress = (details: ResortingDetailRow[], okQty: number, rejected: number) => {
-        details.forEach((detail, idx) => keep(makeDetailBatch(
-          detail,
-          idx === 0 ? okQty : 0,
-          idx === 0 ? rejected : 0
-        )));
-      };
 
-      for (const batch of dedupeBatches(prev)) {
-        const okQty = batch.entries[0]?.okQty ?? 0;
-        const rejected = batch.entries[0]?.rejected ?? 0;
-        const detail = detailBySourceKey.get(batch.sourceKey);
-        if (detail) {
-          keep(makeDetailBatch(detail, okQty, rejected));
-          continue;
+    const isFreshHydration = resortingHydrationToken !== hydratedTokenRef.current;
+    if (!isFreshHydration) {
+      setResortingBatches((prev) => {
+        const bySourceKey = new Map(prev.map((batch) => [`${batch.kind}|${batch.sourceKey}`, batch]));
+        let changed = false;
+        for (const detail of allDetailRows) {
+          const key = `${detail.kind}|${detail.sourceKey}`;
+          if (!bySourceKey.has(key)) {
+            bySourceKey.set(key, makeDetailBatch(detail));
+            changed = true;
+          }
         }
-        // Legacy keys carried job_id / pcs_per_pack / entry ids. Re-attach their
-        // progress using the stable visible identity of the new merged row.
-        const strictKey = `${batch.kind}|${batch.originDate}|${batch.machineNo}|${batch.bottleName.toLowerCase()}|${batch.shift}|${batch.lotNo.toLowerCase()}`;
-        const looseKey = `${batch.kind}|${batch.originDate}|${batch.bottleName.toLowerCase()}`;
-        const candidates =
-          legacyDetailIndex.strict.get(strictKey) ?? legacyDetailIndex.loose.get(looseKey) ?? [];
-        if (candidates.length > 0) {
-          moveProgress(candidates, okQty, rejected);
-        }
+        return changed ? [...bySourceKey.values()] : prev;
+      });
+      return;
+    }
+    hydratedTokenRef.current = resortingHydrationToken;
+
+    const parentByKey = new Map<string, ResortingLogRecord>();
+    const childProgress: Record<string, ChildProgressState> = {};
+    const dates: Record<string, string> = {};
+    for (const rec of savedResortingLogs) {
+      const uiId = rec.depth === 0 ? rec.source_key : `${rec.source_key}#${rec.depth}`;
+      dates[uiId] = rec.resorting_date;
+      if (rec.depth === 0) {
+        parentByKey.set(`${rec.kind}|${rec.source_key}`, rec);
+      } else {
+        childProgress[uiId] = { okQty: rec.ok_qty, rejected: rec.rejected };
       }
-      for (const detail of allDetailRows) keep(makeDetailBatch(detail));
-      return [...bySourceKey.values()];
+    }
+    setChildProgressById(childProgress);
+    setResortingDateByUiId(dates);
+
+    const batches: ResortingBatch[] = allDetailRows.map((detail) => {
+      const saved = parentByKey.get(`${detail.kind}|${detail.sourceKey}`);
+      return makeDetailBatch(detail, saved?.ok_qty ?? 0, saved?.rejected ?? 0);
     });
-  }, [allDataLoaded, allDetailRows, detailBySourceKey, legacyDetailIndex, loading, loadError]);
+    setResortingBatches(batches);
+  }, [
+    allDataLoaded,
+    allDetailRows,
+    loading,
+    loadError,
+    resortingHydrationToken,
+    savedResortingLogs,
+  ]);
 
   // Every sheet shows all machines; rows are narrowed by the filter bar.
   const allMachines = useMemo(() => [...MACHINE_NUMBERS] as MachineNo[], []);
@@ -1781,7 +1718,7 @@ export const ResortingModule: React.FC = () => {
     return { okQty, rejected, balance: Math.max(0, holdPacks - okQty - rejected) };
   };
 
-  /** Same pack-based clamp as the report rows, applied to UI-only child rows. */
+  /** Same pack-based clamp as the report rows, applied to continuation rows. */
   const childProgressFor = (uiId: string, holdPacks: number): ProgressSnapshot => {
     const saved = childProgressById[uiId];
     const okQty = Math.min(Math.max(0, saved?.okQty ?? 0), Math.max(0, holdPacks));
@@ -1790,6 +1727,25 @@ export const ResortingModule: React.FC = () => {
       Math.max(0, holdPacks - okQty)
     );
     return { okQty, rejected, balance: Math.max(0, holdPacks - okQty - rejected) };
+  };
+
+  /**
+   * Status is decided by the LAST continuation row, not just the parent: a
+   * source key is Completed only when its deepest visible balance reaches 0.
+   */
+  const finalBalanceFor = (row: ResortingDetailRow): number => {
+    if (row.packs <= 0) return 0;
+    const parent = reportProgressFor(row.sourceKey, row.packs);
+    let balance = parent.balance;
+    let progress = parent.okQty + parent.rejected;
+    let depth = 0;
+    while (balance > 0 && progress > 0) {
+      depth += 1;
+      const child = childProgressFor(`${row.sourceKey}#${depth}`, balance);
+      balance = child.balance;
+      progress = child.okQty + child.rejected;
+    }
+    return balance;
   };
 
   /**
@@ -1807,7 +1763,13 @@ export const ResortingModule: React.FC = () => {
 
     for (const base of baseRows) {
       const parentProgress = reportProgressFor(base.sourceKey, base.packs);
-      rows.push({ ...base, uiId: base.sourceKey, isChild: false, depth: 0 });
+      rows.push({
+        ...base,
+        uiId: base.sourceKey,
+        baseSourceKey: base.sourceKey,
+        isChild: false,
+        depth: 0,
+      });
       totals.qty += base.qty;
       totals.ok += parentProgress.okQty;
       totals.rejected += parentProgress.rejected;
@@ -1827,6 +1789,7 @@ export const ResortingModule: React.FC = () => {
           key: uiId,
           sourceKey: uiId,
           uiId,
+          baseSourceKey: base.sourceKey,
           isChild: true,
           depth,
           packs: childPacks,
@@ -1848,85 +1811,134 @@ export const ResortingModule: React.FC = () => {
     () => allDetailRows.filter((row) =>
       row.kind === 'sqc' &&
       (statusFilter !== 'completed' || matchesDateRange(row.productionDate, fromDate, toDate)) &&
-      matchesStatus(reportProgressFor(row.sourceKey, row.packs).balance, statusFilter)
+      matchesStatus(finalBalanceFor(row), statusFilter)
     ),
-    [allDetailRows, reportBatchBySourceKey, statusFilter, fromDate, toDate]
+    [allDetailRows, reportBatchBySourceKey, childProgressById, statusFilter, fromDate, toDate]
   );
   const qcReportRows = useMemo(
     () => allDetailRows.filter((row) =>
       row.kind === 'qc' &&
       (statusFilter !== 'completed' || matchesDateRange(row.productionDate, fromDate, toDate)) &&
-      matchesStatus(reportProgressFor(row.sourceKey, row.packs).balance, statusFilter)
+      matchesStatus(finalBalanceFor(row), statusFilter)
     ),
-    [allDetailRows, reportBatchBySourceKey, statusFilter, fromDate, toDate]
+    [allDetailRows, reportBatchBySourceKey, childProgressById, statusFilter, fromDate, toDate]
   );
   const numberingReportRows = useMemo(
     () => allDetailRows.filter((row) =>
       row.kind === 'numbering' &&
       (statusFilter !== 'completed' || matchesDateRange(row.productionDate, fromDate, toDate)) &&
-      matchesStatus(reportProgressFor(row.sourceKey, row.packs).balance, statusFilter)
+      matchesStatus(finalBalanceFor(row), statusFilter)
     ),
-    [allDetailRows, reportBatchBySourceKey, statusFilter, fromDate, toDate]
+    [allDetailRows, reportBatchBySourceKey, childProgressById, statusFilter, fromDate, toDate]
   );
 
   // The active tab's full report: every status-filtered merged row across all
-  // dates. These base arrays feed Export Excel; the grid adds UI-only children.
+  // dates. These base arrays feed the views below (and Export Excel).
   const sqcDetailRows = sqcReportRows;
   const qcDetailRows = qcReportRows;
   const numberingDetailRows = numberingReportRows;
 
-  /** Pack-based totals for every merged row shown in the active full report. */
-  const totalsForRows = (rows: ResortingDetailRow[]): KindTotals => {
-    const totals: KindTotals = { qty: 0, ok: 0, rejected: 0, balance: 0 };
-    for (const row of rows) {
-      totals.qty += row.qty;
-      if (row.packs <= 0) continue;
-      const progress = reportProgressFor(row.sourceKey, row.packs);
-      totals.ok += progress.okQty;
-      totals.rejected += progress.rejected;
-      totals.balance += progress.balance;
-    }
-    return totals;
-  };
-  const detailTotalsByKind = useMemo<Record<ResortingKind, KindTotals>>(() => ({
-    sqc: totalsForRows(sqcDetailRows),
-    qc: totalsForRows(qcDetailRows),
-    numbering: totalsForRows(numberingDetailRows),
-  }), [sqcDetailRows, qcDetailRows, numberingDetailRows, reportBatchBySourceKey]);
-
   // What the sheet actually renders: base rows plus their linked continuations.
+  // The view totals are authoritative: Qty counts once per base (depth 0),
+  // OK / Rejected sum every depth, and Balance uses only the final leaf.
   const sqcView = buildReportView(sqcDetailRows);
   const qcView = buildReportView(qcDetailRows);
   const numberingView = buildReportView(numberingDetailRows);
+
+  const detailTotalsByKind: Record<ResortingKind, KindTotals> = {
+    sqc: sqcView.totals,
+    qc: qcView.totals,
+    numbering: numberingView.totals,
+  };
 
   const displayProgressFor = (row: DisplayDetailRow, holdPacks: number): ProgressSnapshot =>
     row.isChild
       ? childProgressFor(row.uiId, holdPacks)
       : reportProgressFor(row.sourceKey, holdPacks);
 
+  /** Clamp one progress pair to its opening pack count (never negative). */
+  const clampPair = (okQty: number, rejected: number, holdPacks: number) => {
+    const ok = Math.min(Math.max(0, okQty), Math.max(0, holdPacks));
+    const rej = Math.min(Math.max(0, rejected), Math.max(0, holdPacks - ok));
+    return { okQty: ok, rejected: rej };
+  };
+
+  /**
+   * After a depth is edited its new balance becomes the next depth's opening
+   * packs. Clamp every later continuation row down the chain and drop rows that
+   * no longer fit, so ok_qty + rejected <= opening_packs always holds.
+   */
+  const cascadeChildProgress = (sourceKey: string, fromDepth: number, openingPacks: number) => {
+    setChildProgressById((prev) => {
+      const prefix = `${sourceKey}#`;
+      let maxDepth = fromDepth - 1;
+      for (const key of Object.keys(prev)) {
+        if (!key.startsWith(prefix)) continue;
+        const suffix = key.slice(prefix.length);
+        if (/^\d+$/.test(suffix)) maxDepth = Math.max(maxDepth, Number(suffix));
+      }
+      let next = prev;
+      let balance = Math.max(0, openingPacks);
+      for (let depth = fromDepth; depth <= maxDepth; depth += 1) {
+        if (next === prev) next = { ...prev };
+        const uiId = `${sourceKey}#${depth}`;
+        const clamped = clampPair(next[uiId]?.okQty ?? 0, next[uiId]?.rejected ?? 0, balance);
+        if (balance <= 0 || (clamped.okQty === 0 && clamped.rejected === 0)) {
+          // No valid continuation from here: drop this depth and every deeper one.
+          for (let deeper = depth; deeper <= maxDepth; deeper += 1) {
+            delete next[`${sourceKey}#${deeper}`];
+          }
+          break;
+        }
+        next[uiId] = clamped;
+        balance -= clamped.okQty + clamped.rejected;
+      }
+      return next;
+    });
+  };
+
   const handleDisplayProgressChange = (
     row: DisplayDetailRow,
     field: 'okQty' | 'rejected',
     value: string
   ) => {
+    if (!canEdit) return;
     if (row.isChild) {
-      if (!canEdit) return;
-      const current = childProgressById[row.uiId] ?? { okQty: 0, rejected: 0 };
-      const nextOk = field === 'okQty' ? Math.max(0, asNum(value)) : current.okQty;
-      const nextRejected = field === 'rejected' ? Math.max(0, asNum(value)) : current.rejected;
-      if (nextOk + nextRejected > row.packs) {
+      const current = childProgressFor(row.uiId, row.packs);
+      const requestedOk = field === 'okQty' ? Math.max(0, asNum(value)) : current.okQty;
+      const requestedRejected = field === 'rejected' ? Math.max(0, asNum(value)) : current.rejected;
+      const clamped = clampPair(requestedOk, requestedRejected, row.packs);
+      if (requestedOk !== clamped.okQty || requestedRejected !== clamped.rejected) {
         toast.error(`OK Qty + Rejected cannot exceed the pack count of ${row.packs}.`, { duration: 1800 });
-        return;
       }
       setChildProgressById((prev) => ({
         ...prev,
-        [row.uiId]: { okQty: nextOk, rejected: nextRejected },
+        [row.uiId]: { okQty: clamped.okQty, rejected: clamped.rejected },
       }));
+      markKindDirty(row.kind);
+      cascadeChildProgress(
+        row.baseSourceKey,
+        row.depth + 1,
+        row.packs - clamped.okQty - clamped.rejected
+      );
       return;
+    }
+    const current = reportProgressFor(row.sourceKey, row.packs);
+    const requestedOk = field === 'okQty' ? Math.max(0, asNum(value)) : current.okQty;
+    const requestedRejected = field === 'rejected' ? Math.max(0, asNum(value)) : current.rejected;
+    const clamped = clampPair(requestedOk, requestedRejected, row.packs);
+    if (requestedOk !== clamped.okQty || requestedRejected !== clamped.rejected) {
+      toast.error(`OK Qty + Rejected cannot exceed the pack count of ${row.packs}.`, { duration: 1800 });
     }
     updateReportProgress(
       row.kind, row.sourceKey, row.productionDate, row.bottleName,
-      row.lotNo, row.packs, field, value
+      row.lotNo, row.packs, field, String(clamped[field])
+    );
+    markKindDirty(row.kind);
+    cascadeChildProgress(
+      row.baseSourceKey,
+      1,
+      row.packs - clamped.okQty - clamped.rejected
     );
   };
 
@@ -1945,6 +1957,7 @@ export const ResortingModule: React.FC = () => {
       ...prev,
       [openDateUiId]: isoFromDraft(dateDraft),
     }));
+    markKindDirty(kindFromUiId(openDateUiId));
     setOpenDateUiId(null);
   };
 
@@ -1954,6 +1967,7 @@ export const ResortingModule: React.FC = () => {
       ...prev,
       [openDateUiId]: isoFromDraft({ ...dateDraft, day }),
     }));
+    markKindDirty(kindFromUiId(openDateUiId));
     setOpenDateUiId(null);
   };
 
@@ -1964,6 +1978,7 @@ export const ResortingModule: React.FC = () => {
       delete next[uiId];
       return next;
     });
+    markKindDirty(kindFromUiId(uiId));
     setOpenDateUiId((prev) => (prev === uiId ? null : prev));
   };
 
@@ -2037,23 +2052,109 @@ export const ResortingModule: React.FC = () => {
 
   const handleRefresh = () => {
     setOpenDateUiId(null);
+    setDirtyKinds(new Set());
     setRefreshKey((key) => key + 1);
   };
 
-  const handleSave = () => {
-    if (!canEdit) return;
+  /**
+   * Every depth row of one sheet that is either already saved or actively
+   * edited. This deliberately ignores the Pending / Completed status filter:
+   * changing the filter must never hide (and therefore drop) an unsaved edit.
+   * Parent rows default to their production date; continuation rows default to
+   * today until the user picks another date.
+   */
+  const buildSaveItems = (kind: ResortingKind): ResortingLogSaveItem[] => {
+    const view = buildReportView(allDetailRows.filter((row) => row.kind === kind));
+    const items: ResortingLogSaveItem[] = [];
+    for (const row of view.rows) {
+      const progress = row.isChild
+        ? childProgressFor(row.uiId, row.packs)
+        : reportProgressFor(row.sourceKey, row.packs);
+      const hasSavedRow = savedDepthKeys.has(`${kind}|${row.baseSourceKey}|${row.depth}`);
+      const hasDate = !!resortingDateByUiId[row.uiId];
+      const hasProgress = progress.okQty > 0 || progress.rejected > 0;
+      // Untouched depth-0 rows stay out of the payload; a row that already has
+      // a DB record must be sent so the backend can clean up its children.
+      if (!row.isChild && !hasSavedRow && !hasProgress && !hasDate) continue;
+      const fallbackDate = row.isChild ? todayIsoDate() : row.productionDate;
+      items.push({
+        source_key: row.baseSourceKey,
+        depth: row.depth,
+        resorting_date: resortingDateByUiId[row.uiId] || fallbackDate,
+        opening_packs: Math.max(0, row.packs),
+        ok_qty: progress.okQty,
+        rejected: progress.rejected,
+        remarks: row.notes || null,
+      });
+    }
+    return items;
+  };
+
+  const handleSave = async () => {
+    if (!canEdit || saving) return;
+    // Dirty sheets are all saved together; otherwise the active sheet is saved.
+    const kinds: ResortingKind[] = dirtyKinds.size > 0
+      ? (['sqc', 'qc', 'numbering'] as const).filter((kind) => dirtyKinds.has(kind))
+      : [selectedLog.kind];
+    setSaving(true);
     try {
-      localStorage.setItem(RESORTING_LOG_STORAGE_KEY, JSON.stringify(resortingBatches));
-      const sqcCount = resortingBatches.filter((batch) => batch.kind === 'sqc').length;
-      const qcCount = resortingBatches.filter((batch) => batch.kind === 'qc').length;
-      const numberingCount = resortingBatches.filter((batch) => batch.kind === 'numbering').length;
+      const savedKinds = new Set<ResortingKind>();
+      const savedRecords: ResortingLogRecord[] = [];
+      for (const kind of kinds) {
+        const records = await repackingRepository.saveResortingLogs(kind, buildSaveItems(kind));
+        savedKinds.add(kind);
+        savedRecords.push(...records);
+      }
+
+      setSavedResortingLogs((prev) => [
+        ...prev.filter((rec) => !savedKinds.has(rec.kind)),
+        ...savedRecords,
+      ]);
+      // Replace the local dates and child progress of every saved sheet with
+      // the exact rows PostgreSQL now stores.
+      setResortingDateByUiId((prev) => {
+        const next = { ...prev };
+        for (const key of Object.keys(next)) {
+          const kind = kindFromUiId(key);
+          if (kind && savedKinds.has(kind)) delete next[key];
+        }
+        for (const rec of savedRecords) {
+          const uiId = rec.depth === 0 ? rec.source_key : `${rec.source_key}#${rec.depth}`;
+          next[uiId] = rec.resorting_date;
+        }
+        return next;
+      });
+      setChildProgressById((prev) => {
+        const next = { ...prev };
+        for (const key of Object.keys(next)) {
+          const kind = kindFromUiId(key);
+          if (kind && savedKinds.has(kind)) delete next[key];
+        }
+        for (const rec of savedRecords) {
+          if (rec.depth === 0) continue;
+          next[`${rec.source_key}#${rec.depth}`] = { okQty: rec.ok_qty, rejected: rec.rejected };
+        }
+        return next;
+      });
+      setResortingBatches((prev) => prev.map((batch) => {
+        if (!savedKinds.has(batch.kind)) return batch;
+        const parent = savedRecords.find((rec) =>
+          rec.kind === batch.kind && rec.depth === 0 && rec.source_key === batch.sourceKey
+        );
+        return parent
+          ? setBatchProgress(batch, parent.opening_packs, parent.ok_qty, parent.rejected)
+          : batch;
+      }));
+      setDirtyKinds(new Set());
       toast.success(
-        `Resorting logs saved — ${sqcCount} SQC / ${qcCount} QC hold / ${numberingCount} numbering batch${sqcCount + qcCount + numberingCount === 1 ? '' : 'es'}.`,
+        `Resorting logs saved — ${savedRecords.length} row${savedRecords.length === 1 ? '' : 's'} across ${kinds.length} sheet${kinds.length === 1 ? '' : 's'}.`,
         { duration: 2500 }
       );
     } catch (err) {
-      console.error('Failed to save resorting log:', err);
-      toast.error('Could not save the resorting log. Please try again.');
+      console.error('Failed to save resorting logs:', err);
+      toast.error('Could not save the resorting logs. Please try again.');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -2103,30 +2204,34 @@ export const ResortingModule: React.FC = () => {
         sheet: string;
         title: string;
         file: string;
-        rows: ResortingDetailRow[];
+        rows: DisplayDetailRow[];
+        totals: KindTotals;
       }> = {
         sqc: {
           sheet: 'SQC',
           title: 'REPORT OF NON CONFORMING MATERIALS (SQC)',
           file: 'SQC',
-          rows: sqcDetailRows,
+          rows: sqcView.rows,
+          totals: sqcView.totals,
         },
         qc: {
           sheet: 'QC HOLD',
           title: 'REPORT OF QC HOLD MATERIALS (QC HOLD)',
           file: 'QC_HOLD',
-          rows: qcDetailRows,
+          rows: qcView.rows,
+          totals: qcView.totals,
         },
         numbering: {
           sheet: 'NUMBERING',
           title: 'REPORT OF NUMBERING MATERIALS (NUMBERING)',
           file: 'NUMBERING',
-          rows: numberingDetailRows,
+          rows: numberingView.rows,
+          totals: numberingView.totals,
         },
       };
       const meta = sheetMeta[activeKind];
       const rows = meta.rows;
-      const totals = detailTotalsByKind[activeKind];
+      const totals = meta.totals;
       const exportColumns = activeKind === 'numbering'
         ? NUMBERING_TABLE_COLUMNS
         : DETAIL_TABLE_COLUMNS;
@@ -2155,23 +2260,27 @@ export const ResortingModule: React.FC = () => {
         machineRows.forEach((row) => {
           const isActive = row.packs > 0;
           const progress = isActive
-            ? reportProgressFor(row.sourceKey, row.packs)
+            ? displayProgressFor(row, row.packs)
             : { okQty: 0, rejected: 0, balance: 0 };
+          const effectiveDate = resortingDateByUiId[row.uiId]
+            || (row.isChild ? todayIsoDate() : row.productionDate);
+          // Continuation rows mirror the screen: only their date, OK / Rejected
+          // and Balance are filled; the parent's static cells stay blank.
           const data: (string | number)[] = [
-            machineNo,
-            row.bottleName,
-            formatEntryDate(row.productionDate),
-            row.shift ? ROMAN_SHIFT[row.shift] || String(row.shift) : '',
+            row.isChild ? '' : machineNo,
+            row.isChild ? '' : row.bottleName,
+            row.isChild ? '' : formatEntryDate(row.productionDate),
+            !row.isChild && row.shift ? ROMAN_SHIFT[row.shift] || String(row.shift) : '',
           ];
-          if (showLot) data.push(excelText(row.lotNo));
+          if (showLot) data.push(row.isChild ? '' : excelText(row.lotNo));
           data.push(
-            row.pcsPerPack > 0 ? row.pcsPerPack : '',
-            excelText(row.packType),
-            row.packs > 0 ? row.packs : '',
-            excelNumber(row.qty),
-            row.reason,
-            row.cav,
-            formatEntryDate(resortingDateByUiId[row.sourceKey] || row.productionDate),
+            !row.isChild && row.pcsPerPack > 0 ? row.pcsPerPack : '',
+            row.isChild ? '' : excelText(row.packType),
+            !row.isChild && row.packs > 0 ? row.packs : '',
+            row.isChild ? '' : excelNumber(row.qty),
+            row.isChild ? '' : row.reason,
+            row.isChild ? '' : row.cav,
+            formatEntryDate(effectiveDate),
             isActive ? excelNumber(progress.okQty) : '',
             isActive ? excelNumber(progress.rejected) : '',
             isActive ? excelNumber(progress.balance) : '',
@@ -2278,9 +2387,9 @@ export const ResortingModule: React.FC = () => {
             className="prm-action-btn prm-action-btn--save"
             type="button"
             onClick={handleSave}
-            disabled={!canEdit}
+            disabled={!canEdit || saving}
           >
-            <Save /> Save
+            <Save className={saving ? 'animate-pulse' : ''} /> {saving ? 'Saving…' : 'Save'}
           </button>
           <button
             className="prm-action-btn prm-action-btn--outline"
