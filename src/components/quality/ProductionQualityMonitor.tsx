@@ -1556,18 +1556,18 @@ const activeJobEntryTime = (rows: Record<string, QualityHourlyEntry | undefined>
 };
 
 // ── Hourly Production bottle dropdown ───────────────────────────────────────
-// One selectable bottle per mapped child: each child is its own option, with
-// its own id as the saved `value` and its own name as the visible `label`. A
-// bottle with no mapped children keeps a single option showing its own id/name.
-// The configured parent id/name is kept on every child option so search still
-// matches the parent (and so the parent link is available wherever the bottle's
-// configuration needs resolving). The mapping itself is never altered here.
+// Every parent bottle is its own option, and every mapped child is also its own
+// independent option. Each option saves its own id as `value` and shows its own
+// name as `label`. The configured parent id/name is kept on every child option
+// so search still matches the parent (and so the parent link is available
+// wherever the bottle's configuration needs resolving). The mapping itself is
+// never altered here.
 interface BottleOption {
-  /** Unique option key — the option bottle's own id (child id when mapped). */
+  /** Unique option key — the option bottle's own id (parent or child). */
   key: string;
-  /** Bottle id saved into the hourly row (the selected child's own id when mapped). */
+  /** Bottle id saved into the hourly row (the selected parent/child's own id). */
   value: string;
-  /** Name shown in the dropdown and the hourly row (the selected child's own name). */
+  /** Name shown in the dropdown and hourly row (the selected parent/child's own name). */
   label: string;
   /** Configured/parent bottle id, retained so a child still resolves to its parent config. */
   parentBottleId: string;
@@ -1624,8 +1624,9 @@ const BottleSearchSelect: React.FC<{
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return options;
-    // Each option is one child bottle: match its own name/id AND its parent's
-    // name/id, so typing part of a parent still surfaces every child option.
+    // Each option is one parent or child bottle: match its own name/id AND its
+    // parent's name/id, so typing part of a parent surfaces the parent plus
+    // every child option mapped under it.
     return options.filter((o) =>
       o.label.toLowerCase().includes(q) ||
       o.value.toLowerCase().includes(q) ||
@@ -3063,13 +3064,14 @@ export const QualityControlModule: React.FC = () => {
     [getBottlesForMachine, sectionKey]
   );
 
-  // Dropdown options for the Hourly Production grid (all four machines). Every
-  // mapped child becomes its OWN option: selecting "Child bottle 1" saves that
-  // child's bottle_id and shows that child's name in the hourly row. A bottle
-  // with no mapped children keeps a single option with its own id/name. The
-  // parent id/name ride along on each child option for search (and for any
-  // configuration lookup that still needs the parent), so the parent-child
-  // mapping, group_id and parent configuration rules stay exactly as they are.
+  // Dropdown options for the Hourly Production grid (all four machines). The
+  // parent is ALWAYS its own option, and every mapped child is also its own
+  // independent option — so a parent with 1, 2 or more children yields all of
+  // them as separate choices. Selecting any option saves that bottle's own
+  // bottle_id and shows its own name in the hourly row. The parent id/name ride
+  // along on child options for search (and for any configuration lookup that
+  // still needs the parent); the parent-child mapping, group_id and parent
+  // configuration rules stay exactly as they are.
   const bottleOptions = useMemo<BottleOption[]>(() => {
     const opts: BottleOption[] = [];
     const usedIds = new Set<string>();
@@ -3079,26 +3081,27 @@ export const QualityControlModule: React.FC = () => {
       opts.push(option);
     };
     for (const bottle of machineBottles) {
-      const children = childrenByParent.get(bottle.id) ?? [];
-      if (children.length === 0) {
-        addOption({
-          key: bottle.id,
-          value: bottle.id,
-          label: bottle.name,
-          parentBottleId: bottle.id,
-          parentBottleName: bottle.name,
-        });
-        continue;
-      }
-      for (const child of children) {
+      const parentId = String(bottle.id ?? '').trim();
+      if (!parentId) continue;
+      const parentName = String(bottle.name ?? '').trim() || parentId;
+
+      // Parent option first, then each mapped child as a separate option.
+      addOption({
+        key: parentId,
+        value: parentId,
+        label: parentName,
+        parentBottleId: parentId,
+        parentBottleName: parentName,
+      });
+      for (const child of childrenByParent.get(bottle.id) ?? []) {
         const childId = String(child.id ?? '').trim();
         if (!childId) continue;
         addOption({
           key: childId,
           value: childId,
           label: String(child.name ?? '').trim() || childId,
-          parentBottleId: bottle.id,
-          parentBottleName: bottle.name,
+          parentBottleId: parentId,
+          parentBottleName: parentName,
         });
       }
     }
@@ -3840,23 +3843,17 @@ export const QualityControlModule: React.FC = () => {
   // Bottle name shown as plain text next to a picked bottle. Resolved from the
   // full Bottle Master list (a bottle id is machine independent), so an entry
   // whose bottle is no longer configured on this machine still shows its name.
-  // A picked child saves its own bottle_id, so every child id resolves to that
-  // child's own name. Rows saved before child-level selection stored the parent
-  // id; those keep showing the alphabetically-first child name, exactly as
-  // before, so existing saved data is unaffected.
+  // A parent id resolves to the parent's own name; a child id resolves to that
+  // child's own name. The parent is no longer overwritten with a child's name.
   const bottleNameById = useMemo(() => {
     const byId = new Map<string, string>();
     for (const b of bottles) byId.set(b.id, b.name);
-    for (const [parentId, children] of childrenByParent) {
+    for (const children of childrenByParent.values()) {
       for (const child of children) {
         const id = String(child.id ?? '').trim();
         const name = String(child.name ?? '').trim();
         if (id && name) byId.set(id, name);
       }
-      const first = [...children].sort((a, b) =>
-        String(a.name ?? '').localeCompare(String(b.name ?? ''), undefined, { sensitivity: 'base' })
-      )[0];
-      if (first) byId.set(parentId, first.name);
     }
     return byId;
   }, [bottles, childrenByParent]);
@@ -4621,7 +4618,7 @@ export const QualityControlModule: React.FC = () => {
 
       const store = await reportStoreForDate();
       const reports = buildReportsForAllMachines(store);
-      const bottleNameFor = (id: string) => bottles.find((b) => b.id === id)?.name ?? id;
+      const bottleNameFor = (id: string) => bottleNameById.get(id) ?? id;
 
       // Report heading — company name + selected date and day + machine.
       const [day, month, year] = dateLabel.split('-');
@@ -5061,8 +5058,7 @@ export const QualityControlModule: React.FC = () => {
       const store = await reportStoreForDate();
       const reports = buildReportsForAllMachines(store);
 
-      const bottleNameFor = (id: string) =>
-        bottles.find((b) => b.id === id)?.name ?? id;
+      const bottleNameFor = (id: string) => bottleNameById.get(id) ?? id;
 
       // Report header — company name + selected date and day, centred.
       const [day, month, year] = dateLabel.split('-');

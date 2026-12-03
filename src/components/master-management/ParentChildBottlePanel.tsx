@@ -277,7 +277,8 @@ export const ParentChildBottlePanel: React.FC<ParentChildBottlePanelProps> = ({
   }, [mappings, selectedParentId]);
 
   const addFormParentOptions = useMemo(() => {
-    let list = parentOptions;
+    const childIdSet = new Set(mappings.map((m) => m.childBottleId));
+    let list = parentOptions.filter((b) => !childIdSet.has(b.bottle_id));
     const editing = editingId ? mappings.find((m) => m.id === editingId) : null;
     if (editing && !list.some((b) => b.bottle_id === editing.parentBottleId)) {
       list = [
@@ -288,7 +289,9 @@ export const ParentChildBottlePanel: React.FC<ParentChildBottlePanelProps> = ({
         },
       ];
     }
-    return childIds.length > 0 ? list.filter((b) => !childIds.includes(b.bottle_id)) : list;
+    return sortBottles(
+      childIds.length > 0 ? list.filter((b) => !childIds.includes(b.bottle_id)) : list
+    );
   }, [parentOptions, mappings, editingId, childIds, resolveBottleName]);
 
   const addFormChildOptions = useMemo(() => {

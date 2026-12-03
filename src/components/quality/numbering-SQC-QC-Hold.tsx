@@ -1966,7 +1966,7 @@ const RePackingReport: React.FC<{
           // Bottle name comes from the bottle_id -> bottle_master JOIN.
           jobName: entry.bottle_name || nameById.get(String(entry.bottle_id)) || '',
           packType: entry.pack_type || '',
-          lotNo: entry.lot_no || '',
+          lotNo: String(entry.lot_no ?? '').trim() || DEFAULT_LOT_NO,
           shift: String(entry.shift || 1),
           time: entry.entry_time || '',
           pcsPack: entry.pcs_per_pack != null ? String(entry.pcs_per_pack) : '',
@@ -2583,6 +2583,7 @@ const RePackingReport: React.FC<{
       packType,
       pcsPack,
       time,
+      ...(target === 'sqc' ? { lotNo: DEFAULT_LOT_NO } : {}),
     });
   };
 
@@ -2803,7 +2804,8 @@ const RePackingReport: React.FC<{
           // column to write to.
           const effectiveRemarks = (currentVals.qaShiftEx ?? '').trim();
           const effectiveDefects = (currentVals.defects ?? '').trim();
-          const effectiveLotNo = !isNum ? (currentVals.lotNo ?? '').trim() || null : undefined;
+          const effectiveLotNo = !isNum ? (currentVals.lotNo ?? '').trim() || DEFAULT_LOT_NO : undefined;
+          const hasExplicitLotNo = !isNum && Boolean((currentVals.lotNo ?? '').trim());
 
           // ── Checker ─────────────────────────────────────────────────────
           // The dropdown only offers employees that hold the ACTIVE CHECKER
@@ -2949,7 +2951,7 @@ const RePackingReport: React.FC<{
               Boolean(effectiveSection) ||
               Boolean(effectiveCheckerName) ||
               Boolean(effectiveRemarks) ||
-              (!isNum && Boolean(effectiveLotNo));
+              hasExplicitLotNo;
 
             if (hasUserEnteredData) {
               if (!jobId) {
