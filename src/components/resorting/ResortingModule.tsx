@@ -30,7 +30,12 @@ import {
 const MACHINE_NUMBERS = [1, 2, 3, 4] as const;
 type MachineNo = (typeof MACHINE_NUMBERS)[number];
 type ResortingKind = 'sqc' | 'qc' | 'numbering';
-type CategoryKind = ResortingKind | 'pdi' | 'repacking' | 'rfc';
+type CategoryKind =
+  | ResortingKind
+  | 'pdi'
+  | 'packingConversion'
+  | 'repacking'
+  | 'rfc';
 const isResortingKind = (kind: CategoryKind): kind is ResortingKind =>
   kind === 'sqc' || kind === 'qc' || kind === 'numbering';
 type RepackingEntry = RepackingSqcQcHoldEntry | RepackingNumberingEntry;
@@ -131,7 +136,7 @@ const PDI_TABLE_COLUMNS: DetailColumn[] = [
   { label: 'Remarks', width: '160px' },
 ];
 
-const REPACKING_TABLE_COLUMNS: DetailColumn[] = [
+const PACKING_CONVERSION_TABLE_COLUMNS: DetailColumn[] = [
   { label: '', width: '40px' },
   { label: 'Date', width: '125px' },
   { label: 'Batch ID', width: '120px' },
@@ -149,6 +154,23 @@ const REPACKING_TABLE_COLUMNS: DetailColumn[] = [
 ];
 
 const RFC_TABLE_COLUMNS: DetailColumn[] = [
+  { label: '', width: '40px' },
+  { label: 'Date', width: '125px' },
+  { label: 'Batch ID', width: '120px' },
+  { label: 'Bottle Name', width: '180px' },
+  { label: 'Pack Size', width: '80px' },
+  { label: 'Pack Type', width: '80px' },
+  { label: 'Cartons', width: '80px' },
+  { label: 'Bottles', width: '85px' },
+  { label: 'Resorting Date', width: '135px' },
+  { label: 'OK Qty', width: '90px' },
+  { label: 'Rejected', width: '90px' },
+  { label: 'Balance', width: '85px' },
+  { label: 'Remarks', width: '160px' },
+];
+
+/** New Repacking tab uses the same editable column layout as PDI and RFC. */
+const REPACKING_TABLE_COLUMNS: DetailColumn[] = [
   { label: '', width: '40px' },
   { label: 'Date', width: '125px' },
   { label: 'Batch ID', width: '120px' },
@@ -700,7 +722,7 @@ const PRM_STYLES = `
   color: #000000;
 }
 
-/* ── PDI / Repacking / RFC input sheets ──────────────────────────────────── */
+/* ── PDI / Packing Conversion / Repacking / RFC input sheets ─────────────── */
 /* These sheets reuse .prm-grid / .prm-grid--sqc above, so their headers,
    borders, typography and padding are identical to SQC / QC HOLD / NUMBERING.
    Only compact input cells and the explicit <colgroup> widths are added here. */
@@ -1556,7 +1578,7 @@ const DetailTable: React.FC<{
 };
 
 /**
- * Shared column layout for the PDI / Repacking / RFC input sheets. The final
+ * Shared column layout for the PDI / Packing Conversion / Repacking / RFC input sheets. The final
  * column is left unsized so it absorbs spare width; every other column keeps
  * its exact pixel width from the table's column model.
  */
@@ -1607,7 +1629,7 @@ export const ResortingModule: React.FC = () => {
     }
   };
 
-  // PDI/Repacking UI state is initialized after data state declarations below.
+  // Input-tab UI state is initialized after data state declarations below.
   /** All saved SQC / QC HOLD / NUMBERING entries across every production date. */
   const [entries, setEntries] = useState<RepackingSqcQcHoldEntry[]>([]);
   const [numberingEntries, setNumberingEntries] = useState<RepackingNumberingEntry[]>([]);
@@ -1752,7 +1774,7 @@ export const ResortingModule: React.FC = () => {
     cartons: string; bottles: string; resortingDate: string; okQty: string; rejected: string; balance: string; remarks: string;
     checked: boolean; status: 'pending' | 'completed';
   }
-  interface RepackingRow {
+  interface PackingConversionRow {
     id: string; date: string; batchId: string; bottleName: string; packSize: string; packType: string;
     cartons: string; bottles: string; repackSize: string; repackType: string; repackCartons: string; okQty: string; rejected: string; remark: string;
     checked: boolean; status: 'pending' | 'completed';
@@ -1762,12 +1784,14 @@ export const ResortingModule: React.FC = () => {
     cartons: string; bottles: string; resortingDate: string; okQty: string; rejected: string; balance: string; remarks: string;
     checked: boolean; status: 'pending' | 'completed';
   }
+  /** New Repacking tab uses the same editable fields as PDI / RFC. */
+  type RepackingRow = RfcRow;
   const emptyPdiRow = (): PdiRow => ({
     id: logId('pdi'), date: todayIsoDate(), batchId: '', bottleName: '', packSize: '', packType: '',
     cartons: '', bottles: '', resortingDate: todayIsoDate(), okQty: '', rejected: '', balance: '', remarks: '',
     checked: false, status: 'pending',
   });
-  const emptyRepackingRow = (): RepackingRow => ({
+  const emptyPackingConversionRow = (): PackingConversionRow => ({
     id: logId('rpk'), date: todayIsoDate(), batchId: '', bottleName: '', packSize: '', packType: '',
     cartons: '', bottles: '', repackSize: '', repackType: '', repackCartons: '', okQty: '', rejected: '', remark: '',
     checked: false, status: 'pending',
@@ -1777,9 +1801,15 @@ export const ResortingModule: React.FC = () => {
     cartons: '', bottles: '', resortingDate: todayIsoDate(), okQty: '', rejected: '', balance: '', remarks: '',
     checked: false, status: 'pending',
   });
+  const emptyRepackingRow = (): RepackingRow => ({
+    id: logId('rep'), date: todayIsoDate(), batchId: '', bottleName: '', packSize: '', packType: '',
+    cartons: '', bottles: '', resortingDate: todayIsoDate(), okQty: '', rejected: '', balance: '', remarks: '',
+    checked: false, status: 'pending',
+  });
   const [pdiRows, setPdiRows] = useState<PdiRow[]>([emptyPdiRow()]);
-  const [repackingRows, setRepackingRows] = useState<RepackingRow[]>([emptyRepackingRow()]);
+  const [packingConversionRows, setPackingConversionRows] = useState<PackingConversionRow[]>([emptyPackingConversionRow()]);
   const [rfcRows, setRfcRows] = useState<RfcRow[]>([emptyRfcRow()]);
+  const [repackingRows, setRepackingRows] = useState<RepackingRow[]>([emptyRepackingRow()]);
 
   const batchLookup = useMemo(() => {
     const map = new Map<string, { bottleName: string; packSize: string; packType: string; bottles: string }>();
@@ -1822,6 +1852,22 @@ export const ResortingModule: React.FC = () => {
       return next;
     }));
   };
+  const updatePackingConversionRow = (id: string, patch: Partial<PackingConversionRow>) => {
+    setPackingConversionRows((prev) => prev.map((r) => {
+      if (r.id !== id) return r;
+      const next = { ...r, ...patch };
+      if (patch.batchId !== undefined) {
+        const hit = batchLookup.get(patch.batchId.trim().toLowerCase());
+        if (hit) {
+          next.bottleName = hit.bottleName || next.bottleName;
+          next.packSize = hit.packSize || next.packSize;
+          next.packType = hit.packType || next.packType;
+          next.bottles = hit.bottles || next.bottles;
+        }
+      }
+      return next;
+    }));
+  };
   const updateRepackingRow = (id: string, patch: Partial<RepackingRow>) => {
     setRepackingRows((prev) => prev.map((r) => {
       if (r.id !== id) return r;
@@ -1834,6 +1880,14 @@ export const ResortingModule: React.FC = () => {
           next.packType = hit.packType || next.packType;
           next.bottles = hit.bottles || next.bottles;
         }
+      }
+      const cartons = asNum(next.cartons);
+      const packSize = asNum(next.packSize);
+      const total = cartons * packSize;
+      const ok = asNum(next.okQty);
+      const rej = asNum(next.rejected);
+      if (patch.okQty !== undefined || patch.rejected !== undefined || patch.cartons !== undefined || patch.packSize !== undefined || patch.batchId !== undefined) {
+        if (total > 0) next.balance = String(Math.max(0, total - ok - rej));
       }
       return next;
     }));
@@ -2385,6 +2439,8 @@ export const ResortingModule: React.FC = () => {
     if (!showResortingReport) {
       if (selectedLog.kind === 'pdi') {
         setPdiRows((prev) => prev.map((r) => r.checked ? { ...r, status: 'completed', checked: false } : r));
+      } else if (selectedLog.kind === 'packingConversion') {
+        setPackingConversionRows((prev) => prev.map((r) => r.checked ? { ...r, status: 'completed', checked: false } : r));
       } else if (selectedLog.kind === 'repacking') {
         setRepackingRows((prev) => prev.map((r) => r.checked ? { ...r, status: 'completed', checked: false } : r));
       } else if (selectedLog.kind === 'rfc') {
@@ -2464,8 +2520,13 @@ export const ResortingModule: React.FC = () => {
         const exceljsModule: any = await import('exceljs');
         const ExcelJS = exceljsModule.Workbook ? exceljsModule : exceljsModule.default;
         const workbook = new ExcelJS.Workbook();
-        const kind = selectedLog.kind as 'pdi' | 'repacking' | 'rfc';
-        const titleMap = { pdi: 'PDI - Resorting Log', repacking: 'Repacking - Resorting Log', rfc: 'RFC - Return from Cust. - Resorting Log' };
+        const kind = selectedLog.kind as 'pdi' | 'packingConversion' | 'repacking' | 'rfc';
+        const titleMap = {
+          pdi: 'PDI - Resorting Log',
+          packingConversion: 'Packing Conversion - Resorting Log',
+          repacking: 'Repacking - Resorting Log',
+          rfc: 'RFC - Return from Cust. - Resorting Log',
+        };
         const statusLabel = statusFilter === 'completed' ? 'Completed' : 'Pending';
         const exportedOn = `${todayDisplayDate()} ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}`;
         let columns: string[] = [];
@@ -2474,10 +2535,14 @@ export const ResortingModule: React.FC = () => {
           columns = ['Date','Batch ID','Bottle Name','Pack Size','Pack Type','Cartons','Bottles','Resorting Date','OK Qty','Rejected','Balance','Remarks'];
           rows = pdiRows.filter((r) => r.status === statusFilter).filter((r) => statusFilter !== 'completed' || matchesDateRange(r.date, fromDate, toDate))
             .map((r) => [formatEntryDate(r.date), r.batchId, r.bottleName, r.packSize, r.packType, r.cartons, r.bottles, formatEntryDate(r.resortingDate), r.okQty, r.rejected, r.balance, r.remarks]);
-        } else if (kind === 'repacking') {
+        } else if (kind === 'packingConversion') {
           columns = ['Date','Batch ID','Bottle Name','Pack Size','Pack Type','Cartons','Bottles','Repack Size','Repack Type','Cartons','OK Qty','Rejected','Remark'];
-          rows = repackingRows.filter((r) => r.status === statusFilter).filter((r) => statusFilter !== 'completed' || matchesDateRange(r.date, fromDate, toDate))
+          rows = packingConversionRows.filter((r) => r.status === statusFilter).filter((r) => statusFilter !== 'completed' || matchesDateRange(r.date, fromDate, toDate))
             .map((r) => [formatEntryDate(r.date), r.batchId, r.bottleName, r.packSize, r.packType, r.cartons, r.bottles, r.repackSize, r.repackType, r.repackCartons, r.okQty, r.rejected, r.remark]);
+        } else if (kind === 'repacking') {
+          columns = ['Date','Batch ID','Bottle Name','Pack Size','Pack Type','Cartons','Bottles','Resorting Date','OK Qty','Rejected','Balance','Remarks'];
+          rows = repackingRows.filter((r) => r.status === statusFilter).filter((r) => statusFilter !== 'completed' || matchesDateRange(r.date, fromDate, toDate))
+            .map((r) => [formatEntryDate(r.date), r.batchId, r.bottleName, r.packSize, r.packType, r.cartons, r.bottles, formatEntryDate(r.resortingDate), r.okQty, r.rejected, r.balance, r.remarks]);
         } else {
           columns = ['Date','Batch ID','Bottle Name','Pack Size','Pack Type','Cartons','Bottles','Resorting Date','OK Qty','Rejected','Balance','Remarks'];
           rows = rfcRows.filter((r) => r.status === statusFilter).filter((r) => statusFilter !== 'completed' || matchesDateRange(r.date, fromDate, toDate))
@@ -2776,6 +2841,7 @@ export const ResortingModule: React.FC = () => {
             ['qc', 'QC - HOLD'],
             ['numbering', 'Numbering'],
             ['pdi', 'PDI'],
+            ['packingConversion', 'Packing Conversion'],
             ['repacking', 'Repacking'],
             ['rfc', 'RFC - Return from Cust.'],
           ] as const).map(([kind, label]) => {
@@ -2828,7 +2894,7 @@ export const ResortingModule: React.FC = () => {
 
       {/* ── Full-width report/input sheet ────────────── */}
       <div className="prm-sheet">
-        {(showResortingReport || selectedLog.kind === 'pdi' || selectedLog.kind === 'repacking' || selectedLog.kind === 'rfc') && (
+        {(showResortingReport || selectedLog.kind === 'pdi' || selectedLog.kind === 'packingConversion' || selectedLog.kind === 'repacking' || selectedLog.kind === 'rfc') && (
         <>
         {/* ── Interactive report filters; hidden in print / PDF ─────────────── */}
         <div className="prm-filter-bar print:hidden mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 shadow-sm">
@@ -2940,6 +3006,7 @@ export const ResortingModule: React.FC = () => {
                   qc: 'QC Hold - Resorting Log',
                   numbering: 'Numbering - Resorting Log',
                   pdi: 'PDI - Resorting Log',
+                  packingConversion: 'Packing Conversion - Resorting Log',
                   repacking: 'Repacking - Resorting Log',
                   rfc: 'RFC - Return from Cust. - Resorting Log',
                 };
@@ -3094,6 +3161,43 @@ export const ResortingModule: React.FC = () => {
                 </div>
               )}
 
+              {selectedLog?.kind === 'packingConversion' && (
+                <div className="prm-report-left w-full min-w-0 overflow-x-auto">
+                  <div className="mb-2 flex items-center justify-between">
+                    <div className="text-sm font-bold text-slate-800">Packing Conversion</div>
+                    <button type="button" className="prm-action-btn prm-action-btn--outline" onClick={() => setPackingConversionRows((p) => [...p, emptyPackingConversionRow()])} disabled={!canEdit}>
+                      <Plus size={14} /> Add Row
+                    </button>
+                  </div>
+                  <table
+                    className="prm-grid prm-grid--sqc prm-input-sheet table-fixed w-full text-xs"
+                    style={{ minWidth: inputSheetMinWidth(PACKING_CONVERSION_TABLE_COLUMNS) }}
+                  >
+                    <InputTableLayout prefix="packingConversion" columns={PACKING_CONVERSION_TABLE_COLUMNS} />
+                    <tbody>
+                      {packingConversionRows.filter((r) => r.status === statusFilter).filter((r) => statusFilter !== 'completed' || matchesDateRange(r.date, fromDate, toDate)).map((row) => (
+                        <tr key={row.id}>
+                          <td className="prm-input-cell prm-input-check-cell"><input type="checkbox" checked={row.checked} onChange={(e) => updatePackingConversionRow(row.id, { checked: e.target.checked })} disabled={!canEdit || row.status === 'completed'} /></td>
+                          <td className="prm-input-cell"><input type="date" className="prm-grid-progress-input" value={row.date} onChange={(e) => updatePackingConversionRow(row.id, { date: e.target.value })} /></td>
+                          <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.batchId} onChange={(e) => updatePackingConversionRow(row.id, { batchId: e.target.value })} placeholder="Batch ID" /></td>
+                          <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.bottleName} onChange={(e) => updatePackingConversionRow(row.id, { bottleName: e.target.value })} /></td>
+                          <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.packSize} onChange={(e) => updatePackingConversionRow(row.id, { packSize: e.target.value })} /></td>
+                          <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.packType} onChange={(e) => updatePackingConversionRow(row.id, { packType: e.target.value })} /></td>
+                          <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.cartons} onChange={(e) => updatePackingConversionRow(row.id, { cartons: e.target.value })} /></td>
+                          <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.bottles} onChange={(e) => updatePackingConversionRow(row.id, { bottles: e.target.value })} /></td>
+                          <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.repackSize} onChange={(e) => updatePackingConversionRow(row.id, { repackSize: e.target.value })} /></td>
+                          <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.repackType} onChange={(e) => updatePackingConversionRow(row.id, { repackType: e.target.value })} /></td>
+                          <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.repackCartons} onChange={(e) => updatePackingConversionRow(row.id, { repackCartons: e.target.value })} /></td>
+                          <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.okQty} onChange={(e) => updatePackingConversionRow(row.id, { okQty: e.target.value })} /></td>
+                          <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.rejected} onChange={(e) => updatePackingConversionRow(row.id, { rejected: e.target.value })} /></td>
+                          <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.remark} onChange={(e) => updatePackingConversionRow(row.id, { remark: e.target.value })} /></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
               {selectedLog?.kind === 'repacking' && (
                 <div className="prm-report-left w-full min-w-0 overflow-x-auto">
                   <div className="mb-2 flex items-center justify-between">
@@ -3118,12 +3222,11 @@ export const ResortingModule: React.FC = () => {
                           <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.packType} onChange={(e) => updateRepackingRow(row.id, { packType: e.target.value })} /></td>
                           <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.cartons} onChange={(e) => updateRepackingRow(row.id, { cartons: e.target.value })} /></td>
                           <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.bottles} onChange={(e) => updateRepackingRow(row.id, { bottles: e.target.value })} /></td>
-                          <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.repackSize} onChange={(e) => updateRepackingRow(row.id, { repackSize: e.target.value })} /></td>
-                          <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.repackType} onChange={(e) => updateRepackingRow(row.id, { repackType: e.target.value })} /></td>
-                          <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.repackCartons} onChange={(e) => updateRepackingRow(row.id, { repackCartons: e.target.value })} /></td>
+                          <td className="prm-input-cell"><input type="date" className="prm-grid-progress-input" value={row.resortingDate} onChange={(e) => updateRepackingRow(row.id, { resortingDate: e.target.value })} /></td>
                           <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.okQty} onChange={(e) => updateRepackingRow(row.id, { okQty: e.target.value })} /></td>
                           <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.rejected} onChange={(e) => updateRepackingRow(row.id, { rejected: e.target.value })} /></td>
-                          <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.remark} onChange={(e) => updateRepackingRow(row.id, { remark: e.target.value })} /></td>
+                          <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.balance} onChange={(e) => updateRepackingRow(row.id, { balance: e.target.value })} /></td>
+                          <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.remarks} onChange={(e) => updateRepackingRow(row.id, { remarks: e.target.value })} /></td>
                         </tr>
                       ))}
                     </tbody>
