@@ -38,6 +38,8 @@ type CategoryKind =
   | 'rfc';
 const isResortingKind = (kind: CategoryKind): kind is ResortingKind =>
   kind === 'sqc' || kind === 'qc' || kind === 'numbering';
+/** Local input sheets that keep a working copy until the user clicks Save. */
+type InputSheetKind = 'pdi' | 'packingConversion' | 'repacking' | 'rfc';
 type RepackingEntry = RepackingSqcQcHoldEntry | RepackingNumberingEntry;
 
 const ROMAN_SHIFT: Record<number, string> = { 1: 'I', 2: 'II', 3: 'III' };
@@ -46,6 +48,8 @@ const ROMAN_SHIFT: Record<number, string> = { 1: 'I', 2: 'II', 3: 'III' };
 type StatusFilter = 'pending' | 'completed' | 'all';
 /** Independent screen pagination for the three left-hand resorting logs. */
 const PAGE_SIZE = 20;
+/** Completed tables page by parent record so child sessions stay grouped. */
+const COMPLETED_PAGE_SIZE = 50;
 type PageKey = 'sqcLog' | 'qcLog' | 'numberingLog' | 'sqc' | 'qc' | 'numbering';
 type PageState = Record<PageKey, number>;
 const INITIAL_PAGE_STATE: PageState = {
@@ -224,12 +228,71 @@ const isoDateDaysAgo = (days: number): string => {
   date.setDate(date.getDate() - days);
   return localIsoDate(date);
 };
-/** Inclusive ISO date range; blank bounds leave that side unfiltered. */
-const matchesDateRange = (iso: string, from: string, to: string): boolean => {
+/** Parsed calendar day, kept as parts so local time can be applied later. */
+interface LocalDayParts {
+  year: number;
+  month: number;
+  day: number;
+}
+
+/**
+ * Accepts every date format this module deals with:
+ *   YYYY-MM-DD (date inputs / DB values), DD.MM.YYYY (printed Resorting Date)
+ *   and DD-MM-YYYY (From / To picker values). Returns null when unusable.
+ */
+const parseLocalDayParts = (value: string): LocalDayParts | null => {
+  const raw = asText(value);
+  if (!raw) return null;
+  let year = 0;
+  let month = 0;
+  let day = 0;
+  const iso = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/.exec(raw);
+  if (iso) {
+    year = Number(iso[1]);
+    month = Number(iso[2]);
+    day = Number(iso[3]);
+  } else {
+    const dayFirst = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/.exec(raw);
+    if (!dayFirst) return null;
+    day = Number(dayFirst[1]);
+    month = Number(dayFirst[2]);
+    year = Number(dayFirst[3]);
+  }
+  // Reject impossible calendar days such as 31.02 instead of silently rolling.
+  const probe = new Date(year, month - 1, day, 0, 0, 0, 0);
+  if (
+    probe.getFullYear() !== year ||
+    probe.getMonth() !== month - 1 ||
+    probe.getDate() !== day
+  ) {
+    return null;
+  }
+  return { year, month, day };
+};
+
+/** Local 00:00:00.000 for the day (the From boundary). */
+const localDayStart = (parts: LocalDayParts): number =>
+  new Date(parts.year, parts.month - 1, parts.day, 0, 0, 0, 0).getTime();
+
+/** Local 23:59:59.999 for the day, so every entry on the To date matches. */
+const localDayEnd = (parts: LocalDayParts): number =>
+  new Date(parts.year, parts.month - 1, parts.day, 23, 59, 59, 999).getTime();
+
+/**
+ * Inclusive day-range comparison. The entry date is normalized to local
+ * midnight regardless of its display format; From is the start of its day and
+ * To is the very end of its day, so a row on the To date always matches.
+ * Blank bounds leave that side unfiltered.
+ */
+const matchesDateRange = (value: string, from: string, to: string): boolean => {
   if (!from && !to) return true;
-  const day = asText(iso).slice(0, 10);
-  if (from && day < from) return false;
-  if (to && day > to) return false;
+  const entry = parseLocalDayParts(value);
+  if (!entry) return false;
+  const entryTs = localDayStart(entry);
+  const fromParts = parseLocalDayParts(from);
+  if (from && fromParts && entryTs < localDayStart(fromParts)) return false;
+  const toParts = parseLocalDayParts(to);
+  if (to && toParts && entryTs > localDayEnd(toParts)) return false;
   return true;
 };
 const dedupe = (values: string[]): string => {
@@ -593,6 +656,15 @@ const PRM_STYLES = `
   border: 1px solid #e2e8f0;
 }
 .prm-status--error { color: #b91c1c; background: #fef2f2; border-color: #fecaca; }
+/* Subtle amber warning shown beside the search field while edits are pending. */
+.prm-unsaved-badge {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 9px; border-radius: 999px;
+  border: 1px solid #fcd34d; background: #fffbeb;
+  color: #92400e; font-size: 11px; font-weight: 700;
+  line-height: 1.2; white-space: nowrap;
+}
+.prm-unsaved-dot { color: #f59e0b; font-size: 9px; line-height: 1; }
 
 /* ── Classic bordered grid ───────────────────────────────────────────────── */
 .prm-grid { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 11px; line-height: 1.25; color: #000000; }
@@ -1366,6 +1438,8 @@ const DetailTable: React.FC<{
   onCommitResortingDate: () => void;
   onCloseDatePicker: () => void;
   emptyMessage: string;
+  /** Completed sheets omit the summary footer. */
+  showTotal?: boolean;
   note?: string;
 }> = ({
   kind, matrixLabel, rows, totals, allMachines,
@@ -1373,7 +1447,7 @@ const DetailTable: React.FC<{
   resortingDateFor, datePickerOpenFor, onToggleDatePicker,
   onClearResortingDate, dateDraft, onDateDraftChange,
   onPickResortingDate, onCommitResortingDate, onCloseDatePicker,
-  emptyMessage, note,
+  emptyMessage, showTotal = true, note,
 }) => {
   const columns = kind === 'numbering' ? NUMBERING_TABLE_COLUMNS : DETAIL_TABLE_COLUMNS;
   const columnCount = columns.length;
@@ -1551,20 +1625,22 @@ const DetailTable: React.FC<{
             )}
           </React.Fragment>
         ))}
-      <tr className="prm-total-row">
-        <td className="prm-name-cell" colSpan={4}>Total</td>
-        {showLot ? (
-          <><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></>
-        ) : (
-          <><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></>
-        )}
-        <td>{totals.qty > 0 ? totals.qty : ''}</td>
-        <td colSpan={3}>&nbsp;</td>
-        <td>{totals.ok > 0 ? totals.ok : ''}</td>
-        <td>{totals.rejected > 0 ? totals.rejected : ''}</td>
-        <td>{totals.balance > 0 ? totals.balance : ''}</td>
-        <td />
-      </tr>
+      {showTotal && (
+        <tr className="prm-total-row">
+          <td className="prm-name-cell" colSpan={4}>Total</td>
+          {showLot ? (
+            <><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></>
+          ) : (
+            <><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></>
+          )}
+          <td>{totals.qty > 0 ? totals.qty : ''}</td>
+          <td colSpan={3}>&nbsp;</td>
+          <td>{totals.ok > 0 ? totals.ok : ''}</td>
+          <td>{totals.rejected > 0 ? totals.rejected : ''}</td>
+          <td>{totals.balance > 0 ? totals.balance : ''}</td>
+          <td />
+        </tr>
+      )}
       {note && (
         <tr className="prm-note-row border border-t-0 border-black">
           <td colSpan={columnCount} className="border border-t-0 border-black px-3 py-2 font-bold text-black">
@@ -1616,8 +1692,11 @@ export const ResortingModule: React.FC = () => {
   /** Blank by default so all pending dates remain visible on first load. */
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
-  const [pendingSearch, setPendingSearch] = useState('');
-  /** Completed mode always starts with the last 30 days; Pending ignores dates. */
+  /** Shared search text for the Pending and Completed report/input tables. */
+  const [searchQuery, setSearchQuery] = useState('');
+  /** Completed tables show 50 parent records per page. */
+  const [completedPage, setCompletedPage] = useState(1);
+  /** Completed mode always starts with yesterday + today; Pending ignores dates. */
   const handleStatusFilterChange = (value: StatusFilter) => {
     setStatusFilter(value);
     if (value === 'completed') {
@@ -1648,12 +1727,18 @@ export const ResortingModule: React.FC = () => {
   /** Bumps whenever a fetch completes so the hydration effect reseeds state. */
   const [resortingHydrationToken, setResortingHydrationToken] = useState(0);
   const hydratedTokenRef = useRef(0);
+  /** Token whose saved state has actually landed in the editable state. */
+  const [hydratedReportToken, setHydratedReportToken] = useState(-1);
   /** Tabs with progress/date edits that have not been saved yet. */
   const [dirtyKinds, setDirtyKinds] = useState<Set<ResortingKind>>(new Set());
   /** Active header tab; also tells Export Excel which matrix is active. */
   const [selectedLog, setSelectedLog] = useState<ResortingSelection>({
     kind: 'sqc', date: '', bottleName: '',
   });
+  // Any filter or tab change returns the Completed table to its first page.
+  useEffect(() => {
+    setCompletedPage(1);
+  }, [fromDate, searchQuery, selectedLog.kind, statusFilter, toDate]);
   /** Defect master is still used to colour the inline Reason badges. */
   const [defectGroups, setDefectGroups] = useState<DefectGroup[]>([]);
 
@@ -1810,6 +1895,95 @@ export const ResortingModule: React.FC = () => {
   const [packingConversionRows, setPackingConversionRows] = useState<PackingConversionRow[]>([emptyPackingConversionRow()]);
   const [rfcRows, setRfcRows] = useState<RfcRow[]>([emptyRfcRow()]);
   const [repackingRows, setRepackingRows] = useState<RepackingRow[]>([emptyRepackingRow()]);
+  /**
+   * Snapshot of each input sheet as it stood at the last Save / Refresh. The
+   * amber badge is derived from these, so undoing an edit (revert) also clears
+   * it without an explicit "discard" action.
+   */
+  const [inputBaselines, setInputBaselines] = useState<Record<InputSheetKind, string>>(() => ({
+    pdi: JSON.stringify(pdiRows),
+    packingConversion: JSON.stringify(packingConversionRows),
+    repacking: JSON.stringify(repackingRows),
+    rfc: JSON.stringify(rfcRows),
+  }));
+  const dirtyInputKinds = useMemo(() => {
+    const next = new Set<InputSheetKind>();
+    if (JSON.stringify(pdiRows) !== inputBaselines.pdi) next.add('pdi');
+    if (JSON.stringify(packingConversionRows) !== inputBaselines.packingConversion) {
+      next.add('packingConversion');
+    }
+    if (JSON.stringify(repackingRows) !== inputBaselines.repacking) next.add('repacking');
+    if (JSON.stringify(rfcRows) !== inputBaselines.rfc) next.add('rfc');
+    return next;
+  }, [inputBaselines, packingConversionRows, pdiRows, repackingRows, rfcRows]);
+  /**
+   * Report sheets compare current dates/progress with the last saved records,
+   * so undoing a main-row or `↳` child-row edit also clears the warning.
+   */
+  const kindHasUnsavedChanges = (kind: ResortingKind): boolean => {
+    const savedByUiId = new Map<string, ResortingLogRecord>();
+    for (const rec of savedResortingLogs) {
+      if (rec.kind !== kind) continue;
+      const uiId = rec.depth === 0 ? rec.source_key : `${rec.source_key}#${rec.depth}`;
+      savedByUiId.set(uiId, rec);
+    }
+    for (const [uiId, date] of Object.entries(resortingDateByUiId)) {
+      if (kindFromUiId(uiId) !== kind) continue;
+      const saved = savedByUiId.get(uiId);
+      if (!saved || (saved.resorting_date || '') !== date) return true;
+    }
+    for (const [uiId, rec] of savedByUiId) {
+      if (rec.resorting_date && !(uiId in resortingDateByUiId)) return true;
+    }
+    for (const batch of resortingBatches) {
+      if (batch.kind !== kind) continue;
+      const entry = batch.entries[0];
+      const saved = savedByUiId.get(batch.sourceKey);
+      const okQty = entry?.okQty ?? 0;
+      const rejected = entry?.rejected ?? 0;
+      if (!saved) {
+        if (okQty !== 0 || rejected !== 0) return true;
+        continue;
+      }
+      if (okQty !== saved.ok_qty || rejected !== saved.rejected) return true;
+    }
+    for (const [uiId, progress] of Object.entries(childProgressById)) {
+      if (kindFromUiId(uiId) !== kind) continue;
+      const saved = savedByUiId.get(uiId);
+      if (!saved || saved.ok_qty !== progress.okQty || saved.rejected !== progress.rejected) {
+        return true;
+      }
+    }
+    for (const [uiId, rec] of savedByUiId) {
+      if (rec.depth === 0) continue;
+      const progress = childProgressById[uiId];
+      if (!progress && (rec.ok_qty !== 0 || rec.rejected !== 0)) return true;
+    }
+    return false;
+  };
+  const reportKindsWithChanges = useMemo(() => {
+    const next = new Set<ResortingKind>();
+    // Before the saved rows have been hydrated the editable state is still
+    // empty, which would otherwise look like local edits.
+    if (loading || !allDataLoaded || hydratedReportToken !== resortingHydrationToken) {
+      return next;
+    }
+    for (const kind of ['sqc', 'qc', 'numbering'] as const) {
+      if (kindHasUnsavedChanges(kind)) next.add(kind);
+    }
+    return next;
+  }, [
+    allDataLoaded,
+    childProgressById,
+    hydratedReportToken,
+    loading,
+    resortingBatches,
+    resortingDateByUiId,
+    resortingHydrationToken,
+    savedResortingLogs,
+  ]);
+  /** Report-sheet edits and input-sheet edits share the one amber warning. */
+  const hasUnsavedChanges = reportKindsWithChanges.size > 0 || dirtyInputKinds.size > 0;
 
   const batchLookup = useMemo(() => {
     const map = new Map<string, { bottleName: string; packSize: string; packType: string; bottles: string }>();
@@ -1995,6 +2169,7 @@ export const ResortingModule: React.FC = () => {
       return makeDetailBatch(detail, saved?.ok_qty ?? 0, saved?.rejected ?? 0);
     });
     setResortingBatches(batches);
+    setHydratedReportToken(resortingHydrationToken);
   }, [
     allDataLoaded,
     allDetailRows,
@@ -2079,6 +2254,44 @@ export const ResortingModule: React.FC = () => {
   };
 
   /**
+   * Every resorting-session date belonging to one base record: the primary row
+   * plus every linked continuation (`↳`) row. Child sessions without an
+   * explicit date use the same today fallback the table renders for them.
+   */
+  const resortingSessionDatesBySourceKey = useMemo(() => {
+    const map = new Map<string, string[]>();
+    const add = (uiId: string, date: string | undefined) => {
+      const child = /^(.*)#(\d+)$/.exec(uiId);
+      const baseKey = child ? child[1] : uiId;
+      const value = date || (child ? todayIsoDate() : '');
+      if (!value) return;
+      const list = map.get(baseKey) ?? [];
+      list.push(value);
+      map.set(baseKey, list);
+    };
+    for (const [uiId, date] of Object.entries(resortingDateByUiId)) add(uiId, date);
+    for (const uiId of Object.keys(childProgressById)) {
+      if (uiId in resortingDateByUiId) continue;
+      add(uiId, undefined);
+    }
+    return map;
+  }, [childProgressById, resortingDateByUiId]);
+
+  /**
+   * Completed rows match when ANY resorting session date — the primary row or
+   * a `↳` continuation — falls inside the From/To range. The whole record is
+   * then kept so the parent and all of its child sessions render intact.
+   */
+  const reportMatchesResortingRange = (row: ResortingDetailRow): boolean => {
+    if (!fromDate && !toDate) return true;
+    const parentDate = resortingDateByUiId[row.sourceKey] || row.productionDate;
+    if (matchesDateRange(parentDate, fromDate, toDate)) return true;
+    const sessionDates = resortingSessionDatesBySourceKey.get(row.sourceKey);
+    if (!sessionDates) return false;
+    return sessionDates.some((date) => matchesDateRange(date, fromDate, toDate));
+  };
+
+  /**
    * Builds the visible rows for one matrix. A row with partial progress and a
    * positive Balance spawns one linked continuation row for the remainder; the
    * same rule repeats recursively for each child. Totals sum original Qty once
@@ -2136,13 +2349,11 @@ export const ResortingModule: React.FC = () => {
     return { rows, totals };
   };
 
-  const matchesPendingSearch = (row: ResortingDetailRow): boolean => {
-    if (statusFilter !== 'pending') return true;
-    const q = pendingSearch.trim().toLowerCase();
+  /** Case-insensitive Bottle Name / Job ID substring match for both tabs. */
+  const matchesRowSearch = (bottleName: string, jobId: string): boolean => {
+    const q = searchQuery.trim().toLowerCase();
     if (!q) return true;
-    const bottle = row.bottleName.toLowerCase();
-    const jobId = asText(row.jobId).toLowerCase();
-    return bottle.includes(q) || jobId.includes(q);
+    return bottleName.toLowerCase().includes(q) || asText(jobId).toLowerCase().includes(q);
   };
 
   /** Excel exports the same merged detail rows as the sheet, status-filtered.
@@ -2151,36 +2362,109 @@ export const ResortingModule: React.FC = () => {
   const sqcReportRows = useMemo(
     () => allDetailRows.filter((row) =>
       row.kind === 'sqc' &&
-      (statusFilter !== 'completed' || matchesDateRange(row.productionDate, fromDate, toDate)) &&
+      (statusFilter !== 'completed' || reportMatchesResortingRange(row)) &&
       matchesStatus(savedFinalBalanceFor(row), statusFilter) &&
-      matchesPendingSearch(row)
+      matchesRowSearch(row.bottleName, row.jobId)
     ),
-    [allDetailRows, savedResortingLogs, statusFilter, fromDate, toDate, pendingSearch]
+    [allDetailRows, savedResortingLogs, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, searchQuery]
   );
   const qcReportRows = useMemo(
     () => allDetailRows.filter((row) =>
       row.kind === 'qc' &&
-      (statusFilter !== 'completed' || matchesDateRange(row.productionDate, fromDate, toDate)) &&
+      (statusFilter !== 'completed' || reportMatchesResortingRange(row)) &&
       matchesStatus(savedFinalBalanceFor(row), statusFilter) &&
-      matchesPendingSearch(row)
+      matchesRowSearch(row.bottleName, row.jobId)
     ),
-    [allDetailRows, savedResortingLogs, statusFilter, fromDate, toDate, pendingSearch]
+    [allDetailRows, savedResortingLogs, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, searchQuery]
   );
   const numberingReportRows = useMemo(
     () => allDetailRows.filter((row) =>
       row.kind === 'numbering' &&
-      (statusFilter !== 'completed' || matchesDateRange(row.productionDate, fromDate, toDate)) &&
+      (statusFilter !== 'completed' || reportMatchesResortingRange(row)) &&
       matchesStatus(savedFinalBalanceFor(row), statusFilter) &&
-      matchesPendingSearch(row)
+      matchesRowSearch(row.bottleName, row.jobId)
     ),
-    [allDetailRows, savedResortingLogs, statusFilter, fromDate, toDate, pendingSearch]
+    [allDetailRows, savedResortingLogs, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, searchQuery]
   );
 
-  // The active tab's full report: every status-filtered merged row across all
-  // dates. These base arrays feed the views below (and Export Excel).
-  const sqcDetailRows = sqcReportRows;
-  const qcDetailRows = qcReportRows;
-  const numberingDetailRows = numberingReportRows;
+  // ── Completed pagination (50 parent entries per page) ───────────────────
+  // Input sheets are flat, but they must follow the same completed search,
+  // date range and 50-row page limit as the report sheets.
+  const pdiVisibleRows = pdiRows.filter((r) =>
+    r.status === statusFilter &&
+    (statusFilter !== 'completed' ||
+      (matchesDateRange(r.resortingDate, fromDate, toDate) && matchesRowSearch(r.bottleName, r.batchId)))
+  );
+  const packingConversionVisibleRows = packingConversionRows.filter((r) =>
+    r.status === statusFilter &&
+    (statusFilter !== 'completed' ||
+      (matchesDateRange(r.date, fromDate, toDate) && matchesRowSearch(r.bottleName, r.batchId)))
+  );
+  const repackingVisibleRows = repackingRows.filter((r) =>
+    r.status === statusFilter &&
+    (statusFilter !== 'completed' ||
+      (matchesDateRange(r.resortingDate, fromDate, toDate) && matchesRowSearch(r.bottleName, r.batchId)))
+  );
+  const rfcVisibleRows = rfcRows.filter((r) =>
+    r.status === statusFilter &&
+    (statusFilter !== 'completed' ||
+      (matchesDateRange(r.resortingDate, fromDate, toDate) && matchesRowSearch(r.bottleName, r.batchId)))
+  );
+
+  const activeEntryCount = selectedLog.kind === 'sqc'
+    ? sqcReportRows.length
+    : selectedLog.kind === 'qc'
+      ? qcReportRows.length
+      : selectedLog.kind === 'numbering'
+        ? numberingReportRows.length
+        : selectedLog.kind === 'pdi'
+          ? pdiVisibleRows.length
+          : selectedLog.kind === 'packingConversion'
+            ? packingConversionVisibleRows.length
+            : selectedLog.kind === 'repacking'
+              ? repackingVisibleRows.length
+              : rfcVisibleRows.length;
+  const completedTotalPages = Math.max(1, Math.ceil(activeEntryCount / COMPLETED_PAGE_SIZE));
+  const activeCompletedPage = Math.min(Math.max(1, completedPage), completedTotalPages);
+  const completedPageStart = (activeCompletedPage - 1) * COMPLETED_PAGE_SIZE;
+  const completedPageEnd = Math.min(completedPageStart + COMPLETED_PAGE_SIZE, activeEntryCount);
+  /** Slice before rendering so only 50 parent records mount at a time. */
+  const pageRows = <T,>(rows: T[]): T[] =>
+    statusFilter === 'completed'
+      ? rows.slice(completedPageStart, completedPageStart + COMPLETED_PAGE_SIZE)
+      : rows;
+  const completedPageNumbers = useMemo(() => {
+    if (completedTotalPages <= 7) {
+      return Array.from({ length: completedTotalPages }, (_, i) => i + 1) as (number | 'ellipsis')[];
+    }
+    const candidates = new Set<number>([
+      1,
+      completedTotalPages,
+      activeCompletedPage,
+      activeCompletedPage - 1,
+      activeCompletedPage + 1,
+    ]);
+    const sorted = [...candidates]
+      .filter((page) => page >= 1 && page <= completedTotalPages)
+      .sort((a, b) => a - b);
+    const items: (number | 'ellipsis')[] = [];
+    sorted.forEach((page, index) => {
+      if (index > 0 && page - sorted[index - 1] > 1) items.push('ellipsis');
+      items.push(page);
+    });
+    return items;
+  }, [activeCompletedPage, completedTotalPages]);
+
+  const pdiPageRows = pageRows(pdiVisibleRows);
+  const packingConversionPageRows = pageRows(packingConversionVisibleRows);
+  const repackingPageRows = pageRows(repackingVisibleRows);
+  const rfcPageRows = pageRows(rfcVisibleRows);
+
+  // The active tab's filtered base rows. Pending keeps all rows; Completed
+  // renders only the current 50 parents (children are built per parent).
+  const sqcDetailRows = pageRows(sqcReportRows);
+  const qcDetailRows = pageRows(qcReportRows);
+  const numberingDetailRows = pageRows(numberingReportRows);
 
   // What the sheet actually renders: base rows plus their linked continuations.
   // The view totals are authoritative: Qty counts once per base (depth 0),
@@ -2397,6 +2681,14 @@ export const ResortingModule: React.FC = () => {
   const handleRefresh = () => {
     setOpenDateUiId(null);
     setDirtyKinds(new Set());
+    // Refresh adopts the current input-sheet values as the clean baseline, so
+    // the unsaved badge clears without discarding any locally entered rows.
+    setInputBaselines({
+      pdi: JSON.stringify(pdiRows),
+      packingConversion: JSON.stringify(packingConversionRows),
+      repacking: JSON.stringify(repackingRows),
+      rfc: JSON.stringify(rfcRows),
+    });
     setRefreshKey((key) => key + 1);
   };
 
@@ -2437,14 +2729,23 @@ export const ResortingModule: React.FC = () => {
   const handleSave = async () => {
     if (!canEdit || saving) return;
     if (!showResortingReport) {
-      if (selectedLog.kind === 'pdi') {
-        setPdiRows((prev) => prev.map((r) => r.checked ? { ...r, status: 'completed', checked: false } : r));
-      } else if (selectedLog.kind === 'packingConversion') {
-        setPackingConversionRows((prev) => prev.map((r) => r.checked ? { ...r, status: 'completed', checked: false } : r));
-      } else if (selectedLog.kind === 'repacking') {
-        setRepackingRows((prev) => prev.map((r) => r.checked ? { ...r, status: 'completed', checked: false } : r));
-      } else if (selectedLog.kind === 'rfc') {
-        setRfcRows((prev) => prev.map((r) => r.checked ? { ...r, status: 'completed', checked: false } : r));
+      const kind = selectedLog.kind;
+      if (kind === 'pdi') {
+        const next = pdiRows.map((r) => r.checked ? { ...r, status: 'completed' as const, checked: false } : r);
+        setPdiRows(next);
+        setInputBaselines((prev) => ({ ...prev, pdi: JSON.stringify(next) }));
+      } else if (kind === 'packingConversion') {
+        const next = packingConversionRows.map((r) => r.checked ? { ...r, status: 'completed' as const, checked: false } : r);
+        setPackingConversionRows(next);
+        setInputBaselines((prev) => ({ ...prev, packingConversion: JSON.stringify(next) }));
+      } else if (kind === 'repacking') {
+        const next = repackingRows.map((r) => r.checked ? { ...r, status: 'completed' as const, checked: false } : r);
+        setRepackingRows(next);
+        setInputBaselines((prev) => ({ ...prev, repacking: JSON.stringify(next) }));
+      } else if (kind === 'rfc') {
+        const next = rfcRows.map((r) => r.checked ? { ...r, status: 'completed' as const, checked: false } : r);
+        setRfcRows(next);
+        setInputBaselines((prev) => ({ ...prev, rfc: JSON.stringify(next) }));
       }
       toast.success('Changes saved successfully!', { duration: 2500 });
       return;
@@ -2533,7 +2834,7 @@ export const ResortingModule: React.FC = () => {
         let rows: any[][] = [];
         if (kind === 'pdi') {
           columns = ['Date','Batch ID','Bottle Name','Pack Size','Pack Type','Cartons','Bottles','Resorting Date','OK Qty','Rejected','Balance','Remarks'];
-          rows = pdiRows.filter((r) => r.status === statusFilter).filter((r) => statusFilter !== 'completed' || matchesDateRange(r.date, fromDate, toDate))
+          rows = pdiRows.filter((r) => r.status === statusFilter).filter((r) => statusFilter !== 'completed' || matchesDateRange(r.resortingDate, fromDate, toDate))
             .map((r) => [formatEntryDate(r.date), r.batchId, r.bottleName, r.packSize, r.packType, r.cartons, r.bottles, formatEntryDate(r.resortingDate), r.okQty, r.rejected, r.balance, r.remarks]);
         } else if (kind === 'packingConversion') {
           columns = ['Date','Batch ID','Bottle Name','Pack Size','Pack Type','Cartons','Bottles','Repack Size','Repack Type','Cartons','OK Qty','Rejected','Remark'];
@@ -2541,11 +2842,11 @@ export const ResortingModule: React.FC = () => {
             .map((r) => [formatEntryDate(r.date), r.batchId, r.bottleName, r.packSize, r.packType, r.cartons, r.bottles, r.repackSize, r.repackType, r.repackCartons, r.okQty, r.rejected, r.remark]);
         } else if (kind === 'repacking') {
           columns = ['Date','Batch ID','Bottle Name','Pack Size','Pack Type','Cartons','Bottles','Resorting Date','OK Qty','Rejected','Balance','Remarks'];
-          rows = repackingRows.filter((r) => r.status === statusFilter).filter((r) => statusFilter !== 'completed' || matchesDateRange(r.date, fromDate, toDate))
+          rows = repackingRows.filter((r) => r.status === statusFilter).filter((r) => statusFilter !== 'completed' || matchesDateRange(r.resortingDate, fromDate, toDate))
             .map((r) => [formatEntryDate(r.date), r.batchId, r.bottleName, r.packSize, r.packType, r.cartons, r.bottles, formatEntryDate(r.resortingDate), r.okQty, r.rejected, r.balance, r.remarks]);
         } else {
           columns = ['Date','Batch ID','Bottle Name','Pack Size','Pack Type','Cartons','Bottles','Resorting Date','OK Qty','Rejected','Balance','Remarks'];
-          rows = rfcRows.filter((r) => r.status === statusFilter).filter((r) => statusFilter !== 'completed' || matchesDateRange(r.date, fromDate, toDate))
+          rows = rfcRows.filter((r) => r.status === statusFilter).filter((r) => statusFilter !== 'completed' || matchesDateRange(r.resortingDate, fromDate, toDate))
             .map((r) => [formatEntryDate(r.date), r.batchId, r.bottleName, r.packSize, r.packType, r.cartons, r.bottles, formatEntryDate(r.resortingDate), r.okQty, r.rejected, r.balance, r.remarks]);
         }
         const sheet = workbook.addWorksheet(kind.toUpperCase());
@@ -2641,7 +2942,7 @@ export const ResortingModule: React.FC = () => {
         ? buildReportView(allDetailRows.filter((row) =>
             row.kind === 'numbering'
             && savedFinalBalanceFor(row) === 0
-            && matchesDateRange(row.productionDate, fromDate, toDate)
+            && reportMatchesResortingRange(row)
           ))
         : null;
 
@@ -2841,8 +3142,8 @@ export const ResortingModule: React.FC = () => {
             ['qc', 'QC - HOLD'],
             ['numbering', 'Numbering'],
             ['pdi', 'PDI'],
-            ['packingConversion', 'Packing Conversion'],
             ['repacking', 'Repacking'],
+            ['packingConversion', 'Packing Conversion'],
             ['rfc', 'RFC - Return from Cust.'],
           ] as const).map(([kind, label]) => {
             const active = selectedLog?.kind === kind;
@@ -2922,29 +3223,36 @@ export const ResortingModule: React.FC = () => {
             })}
           </div>
 
-          {statusFilter === 'pending' && showResortingReport && (
+          {(showResortingReport || statusFilter === 'completed') && (
             <div className="relative ml-1 min-w-65 max-w-sm flex-1">
               <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
-                value={pendingSearch}
-                onChange={(e) => setPendingSearch(e.target.value)}
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search by Bottle Name or Job ID..."
-                aria-label="Search pending rows by Bottle Name or Job ID"
+                aria-label="Search rows by Bottle Name or Job ID"
                 className="h-8 w-full rounded-md border border-slate-300 bg-white py-1 pl-8 pr-8 text-xs text-slate-800 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
               />
-              {pendingSearch && (
+              {searchQuery && (
                 <button
                   type="button"
                   aria-label="Clear search"
                   title="Clear search"
-                  onClick={() => setPendingSearch('')}
+                  onClick={() => setSearchQuery('')}
                   className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
                 >
                   <X size={14} />
                 </button>
               )}
             </div>
+          )}
+
+          {hasUnsavedChanges && (
+            <span className="prm-unsaved-badge" role="status" aria-live="polite">
+              <span className="prm-unsaved-dot" aria-hidden="true">●</span>
+              Unsaved changes — click Save to apply
+            </span>
           )}
 
           {statusFilter === 'completed' && (
@@ -3041,6 +3349,7 @@ export const ResortingModule: React.FC = () => {
                   onProgressChange={handleDisplayProgressChange}
                   {...datePickerProps}
                   emptyMessage="No SQC records match the selected filters."
+                  showTotal={statusFilter !== 'completed'}
                 />
               )}
               {selectedLog?.kind === 'qc' && (
@@ -3057,6 +3366,7 @@ export const ResortingModule: React.FC = () => {
                   {...datePickerProps}
                   emptyMessage="No QC HOLD records match the selected filters."
                   note="Note : Amber colour of the bottle is within specification."
+                  showTotal={statusFilter !== 'completed'}
                 />
               )}
               {selectedLog?.kind === 'numbering' && (
@@ -3074,6 +3384,7 @@ export const ResortingModule: React.FC = () => {
                       onProgressChange={handleDisplayProgressChange}
                       {...datePickerProps}
                       emptyMessage="No NUMBERING records match the selected filters."
+                      showTotal={statusFilter !== 'completed'}
                     />
                   </div>
                   <div className="hidden print:block">
@@ -3085,7 +3396,7 @@ export const ResortingModule: React.FC = () => {
                         allDetailRows.filter((row) =>
                           row.kind === 'numbering'
                           && savedFinalBalanceFor(row) === 0
-                          && matchesDateRange(row.productionDate, fromDate, toDate)
+                          && reportMatchesResortingRange(row)
                         )
                       );
                       return (
@@ -3117,6 +3428,7 @@ export const ResortingModule: React.FC = () => {
                             onProgressChange={handleDisplayProgressChange}
                             {...datePickerProps}
                             emptyMessage="No completed NUMBERING records match the selected date range."
+                            showTotal={false}
                           />
                         </>
                       );
@@ -3129,9 +3441,11 @@ export const ResortingModule: React.FC = () => {
                 <div className="prm-report-left w-full min-w-0 overflow-x-auto">
                   <div className="mb-2 flex items-center justify-between">
                     <div className="text-sm font-bold text-slate-800">PDI</div>
-                    <button type="button" className="prm-action-btn prm-action-btn--outline" onClick={() => setPdiRows((p) => [...p, emptyPdiRow()])} disabled={!canEdit}>
-                      <Plus size={14} /> Add Row
-                    </button>
+                    {statusFilter !== 'completed' && (
+                      <button type="button" className="prm-action-btn prm-action-btn--outline" onClick={() => setPdiRows((p) => [...p, emptyPdiRow()])} disabled={!canEdit}>
+                        <Plus size={14} /> Add Row
+                      </button>
+                    )}
                   </div>
                   <table
                     className="prm-grid prm-grid--sqc prm-input-sheet table-fixed w-full text-xs"
@@ -3139,7 +3453,7 @@ export const ResortingModule: React.FC = () => {
                   >
                     <InputTableLayout prefix="pdi" columns={PDI_TABLE_COLUMNS} />
                     <tbody>
-                      {pdiRows.filter((r) => r.status === statusFilter).filter((r) => statusFilter !== 'completed' || matchesDateRange(r.date, fromDate, toDate)).map((row) => (
+                      {pdiPageRows.map((row) => (
                         <tr key={row.id}>
                           <td className="prm-input-cell prm-input-check-cell"><input type="checkbox" checked={row.checked} onChange={(e) => updatePdiRow(row.id, { checked: e.target.checked })} disabled={!canEdit || row.status === 'completed'} /></td>
                           <td className="prm-input-cell"><input type="date" className="prm-grid-progress-input" value={row.date} onChange={(e) => updatePdiRow(row.id, { date: e.target.value })} /></td>
@@ -3165,9 +3479,11 @@ export const ResortingModule: React.FC = () => {
                 <div className="prm-report-left w-full min-w-0 overflow-x-auto">
                   <div className="mb-2 flex items-center justify-between">
                     <div className="text-sm font-bold text-slate-800">Packing Conversion</div>
-                    <button type="button" className="prm-action-btn prm-action-btn--outline" onClick={() => setPackingConversionRows((p) => [...p, emptyPackingConversionRow()])} disabled={!canEdit}>
-                      <Plus size={14} /> Add Row
-                    </button>
+                    {statusFilter !== 'completed' && (
+                      <button type="button" className="prm-action-btn prm-action-btn--outline" onClick={() => setPackingConversionRows((p) => [...p, emptyPackingConversionRow()])} disabled={!canEdit}>
+                        <Plus size={14} /> Add Row
+                      </button>
+                    )}
                   </div>
                   <table
                     className="prm-grid prm-grid--sqc prm-input-sheet table-fixed w-full text-xs"
@@ -3175,7 +3491,7 @@ export const ResortingModule: React.FC = () => {
                   >
                     <InputTableLayout prefix="packingConversion" columns={PACKING_CONVERSION_TABLE_COLUMNS} />
                     <tbody>
-                      {packingConversionRows.filter((r) => r.status === statusFilter).filter((r) => statusFilter !== 'completed' || matchesDateRange(r.date, fromDate, toDate)).map((row) => (
+                      {packingConversionPageRows.map((row) => (
                         <tr key={row.id}>
                           <td className="prm-input-cell prm-input-check-cell"><input type="checkbox" checked={row.checked} onChange={(e) => updatePackingConversionRow(row.id, { checked: e.target.checked })} disabled={!canEdit || row.status === 'completed'} /></td>
                           <td className="prm-input-cell"><input type="date" className="prm-grid-progress-input" value={row.date} onChange={(e) => updatePackingConversionRow(row.id, { date: e.target.value })} /></td>
@@ -3202,9 +3518,11 @@ export const ResortingModule: React.FC = () => {
                 <div className="prm-report-left w-full min-w-0 overflow-x-auto">
                   <div className="mb-2 flex items-center justify-between">
                     <div className="text-sm font-bold text-slate-800">Repacking</div>
-                    <button type="button" className="prm-action-btn prm-action-btn--outline" onClick={() => setRepackingRows((p) => [...p, emptyRepackingRow()])} disabled={!canEdit}>
-                      <Plus size={14} /> Add Row
-                    </button>
+                    {statusFilter !== 'completed' && (
+                      <button type="button" className="prm-action-btn prm-action-btn--outline" onClick={() => setRepackingRows((p) => [...p, emptyRepackingRow()])} disabled={!canEdit}>
+                        <Plus size={14} /> Add Row
+                      </button>
+                    )}
                   </div>
                   <table
                     className="prm-grid prm-grid--sqc prm-input-sheet table-fixed w-full text-xs"
@@ -3212,7 +3530,7 @@ export const ResortingModule: React.FC = () => {
                   >
                     <InputTableLayout prefix="repacking" columns={REPACKING_TABLE_COLUMNS} />
                     <tbody>
-                      {repackingRows.filter((r) => r.status === statusFilter).filter((r) => statusFilter !== 'completed' || matchesDateRange(r.date, fromDate, toDate)).map((row) => (
+                      {repackingPageRows.map((row) => (
                         <tr key={row.id}>
                           <td className="prm-input-cell prm-input-check-cell"><input type="checkbox" checked={row.checked} onChange={(e) => updateRepackingRow(row.id, { checked: e.target.checked })} disabled={!canEdit || row.status === 'completed'} /></td>
                           <td className="prm-input-cell"><input type="date" className="prm-grid-progress-input" value={row.date} onChange={(e) => updateRepackingRow(row.id, { date: e.target.value })} /></td>
@@ -3238,9 +3556,11 @@ export const ResortingModule: React.FC = () => {
                 <div className="prm-report-left w-full min-w-0 overflow-x-auto">
                   <div className="mb-2 flex items-center justify-between">
                     <div className="text-sm font-bold text-slate-800">RFC - Return from Cust.</div>
-                    <button type="button" className="prm-action-btn prm-action-btn--outline" onClick={() => setRfcRows((p) => [...p, emptyRfcRow()])} disabled={!canEdit}>
-                      <Plus size={14} /> Add Row
-                    </button>
+                    {statusFilter !== 'completed' && (
+                      <button type="button" className="prm-action-btn prm-action-btn--outline" onClick={() => setRfcRows((p) => [...p, emptyRfcRow()])} disabled={!canEdit}>
+                        <Plus size={14} /> Add Row
+                      </button>
+                    )}
                   </div>
                   <table
                     className="prm-grid prm-grid--sqc prm-input-sheet table-fixed w-full text-xs"
@@ -3248,7 +3568,7 @@ export const ResortingModule: React.FC = () => {
                   >
                     <InputTableLayout prefix="rfc" columns={RFC_TABLE_COLUMNS} />
                     <tbody>
-                      {rfcRows.filter((r) => r.status === statusFilter).filter((r) => statusFilter !== 'completed' || matchesDateRange(r.date, fromDate, toDate)).map((row) => (
+                      {rfcPageRows.map((row) => (
                         <tr key={row.id}>
                           <td className="prm-input-cell prm-input-check-cell"><input type="checkbox" checked={row.checked} onChange={(e) => updateRfcRow(row.id, { checked: e.target.checked })} disabled={!canEdit || row.status === 'completed'} /></td>
                           <td className="prm-input-cell"><input type="date" className="prm-grid-progress-input" value={row.date} onChange={(e) => updateRfcRow(row.id, { date: e.target.value })} /></td>
@@ -3267,6 +3587,53 @@ export const ResortingModule: React.FC = () => {
                       ))}
                     </tbody>
                   </table>
+                </div>
+              )}
+
+              {statusFilter === 'completed' && !loading && !loadError && (
+                <div className="prm-pagination print:hidden mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3">
+                  <span className="text-xs font-medium text-slate-600">
+                    Showing {activeEntryCount === 0 ? 0 : completedPageStart + 1}–{completedPageEnd} of {activeEntryCount} entries
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setCompletedPage((page) => Math.max(1, page - 1))}
+                      disabled={activeCompletedPage <= 1}
+                      className="inline-flex h-8 items-center rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      Previous
+                    </button>
+                    {completedPageNumbers.map((page, index) =>
+                      page === 'ellipsis' ? (
+                        <span key={`ellipsis-${index}`} className="px-1.5 text-xs text-slate-400" aria-hidden="true">
+                          …
+                        </span>
+                      ) : (
+                        <button
+                          key={page}
+                          type="button"
+                          aria-current={page === activeCompletedPage ? 'page' : undefined}
+                          onClick={() => setCompletedPage(page)}
+                          className={`inline-flex h-8 min-w-8 items-center justify-center rounded-md border px-2 text-xs font-semibold transition-colors ${
+                            page === activeCompletedPage
+                              ? 'border-blue-600 bg-blue-600 text-white'
+                              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          {page}
+                        </button>
+                      )
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setCompletedPage((page) => Math.min(completedTotalPages, page + 1))}
+                      disabled={activeCompletedPage >= completedTotalPages}
+                      className="inline-flex h-8 items-center rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      Next
+                    </button>
+                  </div>
                 </div>
               )}
         </div>
