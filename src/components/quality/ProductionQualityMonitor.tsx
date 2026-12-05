@@ -4,7 +4,8 @@ import { toast, Toaster } from 'sonner';
 import { useERP } from '../../context/ERPContext';
 import { useAuth, MODULES } from '../../context/AuthContext';
 import { planningRepository } from '../../services/planningRepository';
-import { qualityRepository, QualityHourlyEntry, QualityHourlyStore, QualityShiftMap, QualityDayLoad, QualityDayHourly, hasMeaningfulData } from '../../services/qualityRepository';
+import { qualityRepository, QualityHourlyStore, QualityShiftMap, QualityDayLoad, QualityDayHourly, hasMeaningfulData } from '../../services/qualityRepository';
+import type { QualityHourlyEntry as RepositoryQualityHourlyEntry } from '../../services/qualityRepository';
 import { COMPANY_NAME, getReportHeaderLines } from '../../utils/reportHeader';
 import { calculateTheoreticalBottles } from '../../utils/calculations';
 import {
@@ -16,6 +17,15 @@ import QualityReport from './QualityReport';
 import AllMachineReport from './AllMachineReport';
 import DailyMcSpeedWeightReport from './DailyMcSpeedWeightReport';
 import RePackingReport, { type RePackingExportData } from './numbering-SQC-QC-Hold';
+
+// TYPE 3 packaging is a UI-only extension of the hourly row. Keeping the extra
+// fields local means the shared qualityRepository request/response contract is
+// left exactly as-is.
+type QualityHourlyEntry = RepositoryQualityHourlyEntry & {
+  packing_category_3?: string[];
+  packing_size_3?: string;
+  cartons_3?: string;
+};
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Shift master — mirrors the production.shift_master table
@@ -1251,7 +1261,10 @@ const hasMonitorData = (e?: QualityHourlyEntry | null): boolean =>
   hasMeaningfulData(e)
   || (e?.packing_category_2?.length ?? 0) > 0
   || !!e?.packing_size_2
-  || !!e?.cartons_2;
+  || !!e?.cartons_2
+  || (e?.packing_category_3?.length ?? 0) > 0
+  || !!e?.packing_size_3
+  || !!e?.cartons_3;
 
 /**
  * Bottles produced by one packaging group. Returns null when that group has no
@@ -1271,21 +1284,22 @@ const packagingBottles = (packSizeRaw?: string, cartonsRaw?: string): number | n
 };
 
 /**
- * Combined production for the row: TYPE 1 + TYPE 2. An empty group contributes
- * zero; when neither group has a usable entry the row has no calculated total
- * yet (null), preserving the previous blank-cell behaviour.
+ * Combined production for the row: TYPE 1 + TYPE 2 + TYPE 3. An empty group
+ * contributes zero; when no group has a usable entry the row has no calculated
+ * total yet (null), preserving the previous blank-cell behaviour.
  */
 const calcTotalBottlesInNos = (e?: QualityHourlyEntry): number | null => {
   const type1 = packagingBottles(e?.packing_size, e?.cartons);
   const type2 = packagingBottles(e?.packing_size_2, e?.cartons_2);
-  if (type1 === null && type2 === null) {
+  const type3 = packagingBottles(e?.packing_size_3, e?.cartons_3);
+  if (type1 === null && type2 === null && type3 === null) {
     if (e?.bottles_in_nos !== undefined && e?.bottles_in_nos !== '') {
       const bn = parseInt(e.bottles_in_nos, 10);
       if (Number.isFinite(bn)) return bn;
     }
     return null;
   }
-  return (type1 ?? 0) + (type2 ?? 0);
+  return (type1 ?? 0) + (type2 ?? 0) + (type3 ?? 0);
 };
 
 const calcBottlesInNos = (e?: QualityHourlyEntry): string => {
@@ -1294,8 +1308,8 @@ const calcBottlesInNos = (e?: QualityHourlyEntry): string => {
 };
 
 /**
- * Efficiency % of an hourly row = combined actual bottles (TYPE 1 + TYPE 2)
- * ÷ that row's theoretical "As Per Speed" bottles × 100, where the theoretical
+ * Efficiency % of an hourly row = combined actual bottles (TYPE 1 + TYPE 2 +
+ * TYPE 3) ÷ that row's theoretical "As Per Speed" bottles × 100, where the theoretical
  * quantity uses the machine's own Gob count (see calculateTheoreticalBottles)
  * scaled by the row's actual period duration. Hourly rows keep duration 1
  * (unchanged result); split-affected rows use (period_end − period_start).
@@ -2042,6 +2056,8 @@ const QualityTimeRow = React.memo<{
   columnLocked?: boolean;
   /** True when the Production Timeline column is visible (shared by all four machine tabs). */
   showProductionTime?: boolean;
+  /** True when the third Pack Type / Pack Size / Cartons group is visible. */
+  showThirdPacking?: boolean;
   /** Layer Out Time (min) for this shift, shown once in the merged shift cell. */
   layerOutValue?: string;
   /** Validation message for an invalid Layer Out Time entry. */
@@ -2085,6 +2101,7 @@ const QualityTimeRow = React.memo<{
   toggleRowLock,
   columnLocked = false,
   showProductionTime = false,
+  showThirdPacking = false,
   layerOutValue,
   layerOutError,
   onLayerOutChange,
@@ -2576,6 +2593,27 @@ const QualityTimeRow = React.memo<{
         <NumInput value={entry?.cartons_2 ?? ''} disabled={fieldsDisabled} onChange={(v) => patchEntry(time, { cartons_2: v })} />
       </td>
 
+      {/* TYPE 3 packaging entry — independent fields, shown on demand. */}
+      {showThirdPacking && (
+        <>
+          <td style={{ ...tdCenter, padding: '4px 2px' }}>
+            <PackingMultiSelect
+              selected={entry?.packing_category_3 ?? []}
+              disabled={fieldsDisabled}
+              onChange={(v) => patchEntry(time, { packing_category_3: v })}
+            />
+          </td>
+
+          <td style={{ ...tdCenter, padding: '4px 4px' }}>
+            <NumInput value={entry?.packing_size_3 ?? ''} disabled={fieldsDisabled} onChange={(v) => patchEntry(time, { packing_size_3: v })} />
+          </td>
+
+          <td style={{ ...tdCenter, padding: '4px 4px' }}>
+            <NumInput value={entry?.cartons_3 ?? ''} disabled={fieldsDisabled} onChange={(v) => patchEntry(time, { cartons_3: v })} />
+          </td>
+        </>
+      )}
+
       <td style={{ ...tdCenter, fontWeight: 500 }}>
         {calcBottlesInNos(entry)}
       </td>
@@ -2606,6 +2644,12 @@ export const QualityControlModule: React.FC = () => {
   // Production Timeline column visibility — UI-only, shared by all four
   // machine tabs for the whole session (default hidden). No data is changed.
   const [showProductionTimeline, setShowProductionTimeline] = useState(false);
+  // Third packaging group visibility — UI-only, toggled from the Remarks header
+  // and shared by all four machine tabs (default hidden).
+  const [showThirdPacking, setShowThirdPacking] = useState(false);
+  // Floating label for the Remarks-header eye button, shown only while the
+  // cursor is directly over that button.
+  const [thirdPackingToggleHovered, setThirdPackingToggleHovered] = useState(false);
   // Re-Packing Report layout (SQC/QC HOLD ↔ NUMBERING). Shared by the top-right
   // report selector and the navigation-bar report tabs so both views stay in
   // sync — purely UI navigation state, no data logic affected.
@@ -2947,6 +2991,9 @@ export const QualityControlModule: React.FC = () => {
     packing_category_2: [],
     packing_size_2: '',
     cartons_2: '',
+    packing_category_3: [],
+    packing_size_3: '',
+    cartons_3: '',
     bottles_in_nos: '',
     efficiency_percentage: '',
     weight_efficiency: '',
@@ -3607,6 +3654,7 @@ export const QualityControlModule: React.FC = () => {
       ...base,
       packing_category: [...(base.packing_category ?? [])],
       packing_category_2: [...(base.packing_category_2 ?? [])],
+      packing_category_3: [...(base.packing_category_3 ?? [])],
       defect_ids: [...(base.defect_ids ?? [])],
       entry_id: '',
       report_id: dateKey,
@@ -3986,6 +4034,7 @@ export const QualityControlModule: React.FC = () => {
               ...source,
               packing_category: [...(source.packing_category ?? [])],
               packing_category_2: [...(source.packing_category_2 ?? [])],
+              packing_category_3: [...(source.packing_category_3 ?? [])],
               defect_ids: [...(source.defect_ids ?? [])],
               production_time: nextTime,
               entry_id: target?.entry_id ?? '',
@@ -4032,6 +4081,7 @@ export const QualityControlModule: React.FC = () => {
             ...source,
             packing_category: [...(source.packing_category ?? [])],
             packing_category_2: [...(source.packing_category_2 ?? [])],
+            packing_category_3: [...(source.packing_category_3 ?? [])],
             defect_ids: [...(source.defect_ids ?? [])],
             production_time: firstTime,
             report_id: nextDateKey,
@@ -4208,6 +4258,7 @@ export const QualityControlModule: React.FC = () => {
   const stats = useMemo(() => {
     let totalCartons = 0;
     let totalCartonsType2 = 0;
+    let totalCartonsType3 = 0;
     let totalBottles = 0;
     let totalActualUnits = 0;
     let totalTargetUnits = 0;
@@ -4231,6 +4282,8 @@ export const QualityControlModule: React.FC = () => {
       if (!isNaN(ct)) totalCartons += ct;
       const ct2 = parseInt(e?.cartons_2 ?? '');
       if (!isNaN(ct2)) totalCartonsType2 += ct2;
+      const ct3 = parseInt(e?.cartons_3 ?? '');
+      if (!isNaN(ct3)) totalCartonsType3 += ct3;
       const pieces = calcTotalBottlesInNos(e);
       if (pieces !== null) totalBottles += pieces;
       // Day Avg / Summary is total actual production units ÷ total
@@ -4254,6 +4307,7 @@ export const QualityControlModule: React.FC = () => {
     return {
       totalCartons,
       totalCartonsType2,
+      totalCartonsType3,
       totalBottles,
       avgEff: totalTargetUnits > 0 ? ((totalActualUnits / totalTargetUnits) * 100).toFixed(1) : '—',
       totalSqc: sumNumericField('sqc'),
@@ -5868,7 +5922,7 @@ export const QualityControlModule: React.FC = () => {
       <div className="qm-content-scroll" style={{ flex: 1, minHeight: 0, minWidth: 0, width: '100%', maxWidth: '100%', boxSizing: 'border-box', overflow: 'auto', marginTop: '12px', display: 'flex', flexDirection: 'column', gap: '12px', paddingBottom: '4px' }}>
 
         {activeMachine >= 1 && activeMachine <= 4 && (
-        <div className="qm-table-card qm-production-print-target qm-active-view" style={{ backgroundColor: C.white, border: `1px solid ${C.border}`, borderRadius: '10px', boxShadow: '0 1px 4px rgba(0,0,0,0.05)', overflow: 'clip', flexShrink: 0, minWidth: hasM ? '1278px' : '1218px', width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}>
+        <div className="qm-table-card qm-production-print-target qm-active-view" style={{ backgroundColor: C.white, border: `1px solid ${C.border}`, borderRadius: '10px', boxShadow: '0 1px 4px rgba(0,0,0,0.05)', overflow: 'clip', flexShrink: 0, minWidth: `${(hasM ? 1278 : 1218) + (showThirdPacking ? 114 : 0)}px`, width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}>
         {/* Table — no scroll container in this chain: the sticky header must
             resolve against .qm-content-scroll (the module's single scrollport),
             so it stays pinned for the whole 24-hour table and only disappears
@@ -5882,7 +5936,7 @@ export const QualityControlModule: React.FC = () => {
     maxWidth: '100%',
     boxSizing: 'border-box'
   }}
->          <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: hasM ? '1276px' : '1216px' }}>
+>          <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: `${(hasM ? 1276 : 1216) + (showThirdPacking ? 114 : 0)}px` }}>
             <thead className="qm-sticky-head">
               <tr style={{ backgroundColor: C.headerBg, height: QM_HEAD_ROW1_H }}>
                 <th rowSpan={2} style={{ ...stickyThStyle(0), width: '48px', borderBottom: `2px solid ${C.border}`, padding: '9px 4px' }}>Shift</th>
@@ -5923,15 +5977,80 @@ export const QualityControlModule: React.FC = () => {
                 <th colSpan={hasM ? 3 : 2} style={{ ...stickyThStyle(0), borderBottom: `1px solid ${C.border}` }}>Weight (gms)</th>
                 <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', borderBottom: `2px solid ${C.border}`, color: '#475569' }}>Avg</th>
                 <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', borderBottom: `2px solid ${C.border}` }}>{'Speed\n/Min'}</th>
-                <th rowSpan={2} style={{ ...stickyThStyle(0), width: '34px', backgroundColor: '#f8fbff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nType'}</th>
-                <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fbff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nSize'}</th>
-                <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fbff', borderBottom: `2px solid ${C.border}` }}>Cartons</th>
                 <th rowSpan={2} style={{ ...stickyThStyle(0), width: '34px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nType'}</th>
                 <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nSize'}</th>
                 <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>Cartons</th>
+                <th rowSpan={2} style={{ ...stickyThStyle(0), width: '34px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nType'}</th>
+                <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nSize'}</th>
+                <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>Cartons</th>
+                {showThirdPacking && (
+                  <>
+                    <th rowSpan={2} style={{ ...stickyThStyle(0), width: '34px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nType'}</th>
+                    <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nSize'}</th>
+                    <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>Cartons</th>
+                  </>
+                )}
                 <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', borderBottom: `2px solid ${C.border}` }}>{'Bottles\nin Pieces'}</th>
                 <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', borderBottom: `2px solid ${C.border}` }}>Pieces EFF%</th>
-                <th rowSpan={2} style={{ ...stickyThStyle(0), width: '160px', textAlign: 'left', borderBottom: `2px solid ${C.border}` }}>Remarks</th>
+                <th rowSpan={2} style={{ ...stickyThStyle(0), width: '160px', textAlign: 'left', borderBottom: `2px solid ${C.border}` }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <span>Remarks</span>
+                    <span style={{ position: 'relative', display: 'inline-flex' }}>
+                      <button
+                        type="button"
+                        onClick={() => setShowThirdPacking((v) => !v)}
+                        aria-label={showThirdPacking ? 'Hide third packing columns' : 'Show third packing columns'}
+                        aria-pressed={showThirdPacking}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          width: '20px',
+                          height: '20px',
+                          padding: 0,
+                          backgroundColor: 'transparent',
+                          border: 'none',
+                          borderRadius: '4px',
+                          color: '#64748b',
+                          cursor: 'pointer',
+                          lineHeight: 1,
+                        }}
+                        onMouseEnter={(e) => {
+                          e.currentTarget.style.backgroundColor = '#e2e8f0';
+                          setThirdPackingToggleHovered(true);
+                        }}
+                        onMouseLeave={(e) => {
+                          e.currentTarget.style.backgroundColor = 'transparent';
+                          setThirdPackingToggleHovered(false);
+                        }}
+                      >
+                        {showThirdPacking ? <EyeOff size={14} strokeWidth={2} /> : <Eye size={14} strokeWidth={2} />}
+                      </button>
+                      {thirdPackingToggleHovered && (
+                        <span
+                          style={{
+                            position: 'absolute',
+                            top: '100%',
+                            right: 0,
+                            marginTop: '4px',
+                            padding: '2px 6px',
+                            backgroundColor: '#1e293b',
+                            color: '#ffffff',
+                            fontSize: '10px',
+                            fontWeight: 500,
+                            lineHeight: 1.4,
+                            borderRadius: '4px',
+                            whiteSpace: 'nowrap',
+                            pointerEvents: 'none',
+                            zIndex: 10,
+                          }}
+                        >
+                          {showThirdPacking ? 'hide 3rd packing' : 'show third packing'}
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                </th>
               </tr>
               <tr style={{ backgroundColor: C.headerBg }}>
                 <th style={{ ...stickyThStyle(QM_HEAD_ROW2_TOP), width: '50px', fontSize: '10px', borderBottom: `2px solid ${C.border}`, color: '#475569' }}>F</th>
@@ -5986,6 +6105,7 @@ export const QualityControlModule: React.FC = () => {
                       displayTime={displayTime}
                       productionTime={productionTime}
                       showProductionTime={showProductionTimeline}
+                      showThirdPacking={showThirdPacking}
                       isSplitRow={split}
                       // Same dynamic check for EVERY row — including the first
                       // row. The interval comes from the Lehr-Out-adjusted
@@ -6060,6 +6180,15 @@ export const QualityControlModule: React.FC = () => {
                 <td style={{ padding: '8px 10px', textAlign: 'center', fontWeight: 700, color: '#1e293b', fontSize: '13px', borderRight: `1px solid ${C.border}` }}>
                   {stats.totalCartonsType2.toLocaleString()}
                 </td>
+                {showThirdPacking && (
+                  <>
+                    <td style={{ padding: '8px 6px', borderRight: `1px solid ${C.border}` }} />
+                    <td style={{ padding: '8px 6px', borderRight: `1px solid ${C.border}` }} />
+                    <td style={{ padding: '8px 10px', textAlign: 'center', fontWeight: 700, color: '#1e293b', fontSize: '13px', borderRight: `1px solid ${C.border}` }}>
+                      {stats.totalCartonsType3.toLocaleString()}
+                    </td>
+                  </>
+                )}
                 <td style={{ padding: '8px 10px', textAlign: 'center', fontWeight: 700, color: '#1e293b', fontSize: '13px', borderRight: `1px solid ${C.border}` }}>
                   {stats.totalBottles.toLocaleString()}
                 </td>
@@ -6092,7 +6221,7 @@ export const QualityControlModule: React.FC = () => {
                     Lock
                   </div>
                 </td>
-                <td colSpan={(hasM ? 17 : 16) - (showProductionTimeline ? 0 : 1)} style={{ padding: '8px 10px', fontSize: '11.5px', fontWeight: columnLocked ? 600 : 400, color: columnLocked ? '#b91c1c' : '#94a3b8' }}>
+                <td colSpan={(hasM ? 17 : 16) - (showProductionTimeline ? 0 : 1) + (showThirdPacking ? 3 : 0)} style={{ padding: '8px 10px', fontSize: '11.5px', fontWeight: columnLocked ? 600 : 400, color: columnLocked ? '#b91c1c' : '#94a3b8' }}>
                   {columnLocked ? 'Column locked — row checkboxes cannot be changed.' : ''}
                 </td>
               </tr>
