@@ -1388,6 +1388,7 @@ interface MachineReportModel {
   stats: {
     totalCartons: number;
     totalCartonsType2: number;
+    totalCartonsType3: number;
     totalBottles: number;
     avgEff: string;
   };
@@ -1474,6 +1475,7 @@ const buildMachineReportModel = (
 
   let totalCartons = 0;
   let totalCartonsType2 = 0;
+  let totalCartonsType3 = 0;
   let totalBottles = 0;
   let totalActualUnits = 0;
   let totalTargetUnits = 0;
@@ -1483,6 +1485,8 @@ const buildMachineReportModel = (
     if (!isNaN(ct)) totalCartons += ct;
     const ct2 = parseInt(e?.cartons_2 ?? '');
     if (!isNaN(ct2)) totalCartonsType2 += ct2;
+    const ct3 = parseInt(e?.cartons_3 ?? '');
+    if (!isNaN(ct3)) totalCartonsType3 += ct3;
     const pieces = calcTotalBottlesInNos(e);
     if (pieces !== null) totalBottles += pieces;
     // Day Avg / Summary is total actual production units ÷ total As-Per-Speed
@@ -1518,6 +1522,7 @@ const buildMachineReportModel = (
     stats: {
       totalCartons,
       totalCartonsType2,
+      totalCartonsType3,
       totalBottles,
       avgEff: totalTargetUnits > 0 ? ((totalActualUnits / totalTargetUnits) * 100).toFixed(1) : '—',
     },
@@ -4364,6 +4369,29 @@ export const QualityControlModule: React.FC = () => {
       // at a layer-out boundary, split segments = their real span).
       const { orderedKeys: ordered, slots: timeline } =
         buildLayerOutTimelineForDateMachine(date, mStr, store, layerOutInputsRef.current);
+      const shiftMap: Record<string, number> = {};
+      const hourlyShift = new Map<string, number>(PRODUCTION_TIMES.map((pt) => [pt.time, pt.shift_id - 1]));
+      for (const k of ordered) {
+        if (hourlyShift.has(k)) {
+          shiftMap[k] = hourlyShift.get(k) ?? 0;
+        } else {
+          const tOwn = toTimelineMinutes(k);
+          let s = 0;
+          for (const pt of PRODUCTION_TIMES) {
+            const tPt = toTimelineMinutes(pt.time);
+            if (tPt !== null && tOwn !== null && tPt <= tOwn) s = pt.shift_id - 1;
+            else break;
+          }
+          const storedShift = timeMap[k]?.shift_id;
+          shiftMap[k] = storedShift ? Math.max(0, Math.min(2, storedShift - 1)) : s;
+        }
+      }
+      const prodTimeline = buildProductionTimeline(
+        ordered,
+        timeline,
+        shiftMap,
+        layerOutValuesForDateMachine(layerOutInputsRef.current, date, mStr),
+      );
       // Split-group inheritance: the hourly row immediately following a split
       // is that split's second segment, so it carries the split's group when
       // it has none of its own (e.g. it was created after the split). The
@@ -4405,9 +4433,12 @@ export const QualityControlModule: React.FC = () => {
         // a key cannot be parsed).
         const idx = ordered.indexOf(time);
         const slot = timeline[time];
+        const prodSlot = prodTimeline[time];
         const periodStart = slot?.start ?? (idx > 0 ? ordered[idx - 1] : time);
         const periodEnd = slot?.end ?? time;
-        const durationHours = slot ? slot.durationMinutes / 60 : 0;
+        const durationHours = prodSlot?.durationMinutes
+          ? prodSlot.durationMinutes / 60
+          : (slot ? slot.durationMinutes / 60 : 0);
         (out[mStr] ??= {})[time] = {
           ...entry,
           report_id: date,
@@ -4703,9 +4734,11 @@ export const QualityControlModule: React.FC = () => {
 
       // One shared set of widths for every machine worksheet. Machines 2/3
       // omit Weight M (17 columns) while machines 1/4 use all 18; these widths
-      // stay readable in both layouts (col 17 is Pieces EFF% or Remarks, col 18
-      // is Remarks).
-      const colWidths = [6.5, 9.5, 9.5, 24, 7.5, 7.5, 8, 8.5, 9, 10, 9.5, 8.5, 10, 9.5, 8.5, 8.5, 14, 20];
+      // stay readable in both layouts. When third packing is shown, the three
+      // TYPE 3 columns are appended after the TYPE 2 Cartons column.
+      const colWidths = showThirdPacking
+        ? [6.5, 9.5, 9.5, 24, 7.5, 7.5, 8, 8.5, 9, 10, 9.5, 8.5, 10, 9.5, 8.5, 10, 9.5, 8.5, 8.5, 14, 20]
+        : [6.5, 9.5, 9.5, 24, 7.5, 7.5, 8, 8.5, 9, 10, 9.5, 8.5, 10, 9.5, 8.5, 8.5, 14, 20];
 
       const tableHeaderFor = (hasM: boolean) => [
         'Shift',
@@ -4721,6 +4754,7 @@ export const QualityControlModule: React.FC = () => {
         'Pack Type',
         'Pack Size',
         'Cartons',
+        ...(showThirdPacking ? ['Pack Type', 'Pack Size', 'Cartons'] : []),
         'Bottles',
         'Pieces EFF%',
         'Remarks',
@@ -4817,8 +4851,19 @@ export const QualityControlModule: React.FC = () => {
             (e?.packing_category_2 ?? []).join(' / '),
             numeric(e?.packing_size_2 ?? ''),
             numeric(e?.cartons_2 ?? ''),
+            ...(showThirdPacking ? [
+              (e?.packing_category_3 ?? []).join(' / '),
+              numeric(e?.packing_size_3 ?? ''),
+              numeric(e?.cartons_3 ?? ''),
+            ] : []),
             numeric(calcBottlesInNos(e) || e?.bottles_in_nos || ''),
-            numeric(calcEffForEntry(e, report.gobCount, report.durationByKey[key] ?? 1)),
+            numeric(calcEffForEntry(
+              e,
+              report.gobCount,
+              report.productionTimeSlots[key]?.durationMinutes
+                ? report.productionTimeSlots[key].durationMinutes / 60
+                : report.durationByKey[key] ?? 1,
+            )),
             e?.remarks ?? '',
           ];
           rowNumber++;
@@ -4839,6 +4884,11 @@ export const QualityControlModule: React.FC = () => {
         wIdx++; // TYPE 2 Pack Type
         wIdx++; // TYPE 2 Pack Size
         summaryValues[wIdx++] = report.stats.totalCartonsType2;
+        if (showThirdPacking) {
+          wIdx++; // TYPE 3 Pack Type
+          wIdx++; // TYPE 3 Pack Size
+          summaryValues[wIdx++] = report.stats.totalCartonsType3;
+        }
         summaryValues[wIdx++] = report.stats.totalBottles;
         summaryValues[wIdx++] = `${report.stats.avgEff}%`;
         const summaryRowNumber = rowNumber;
@@ -5143,6 +5193,7 @@ export const QualityControlModule: React.FC = () => {
           'Pack Type',
           'Pack Size',
           'Cartons',
+          ...(showThirdPacking ? ['Pack Type', 'Pack Size', 'Cartons'] : []),
           'Bottles',
           'Pieces EFF%',
           'Remarks',
@@ -5180,14 +5231,25 @@ export const QualityControlModule: React.FC = () => {
             (e?.packing_category_2 ?? []).join(' / '),
             e?.packing_size_2 ?? '',
             e?.cartons_2 ?? '',
+            ...(showThirdPacking ? [
+              (e?.packing_category_3 ?? []).join(' / '),
+              e?.packing_size_3 ?? '',
+              e?.cartons_3 ?? '',
+            ] : []),
             calcBottlesInNos(e) || e?.bottles_in_nos || '',
-            calcEffForEntry(e, report.gobCount, report.durationByKey[key] ?? 1),
+            calcEffForEntry(
+              e,
+              report.gobCount,
+              report.productionTimeSlots[key]?.durationMinutes
+                ? report.productionTimeSlots[key].durationMinutes / 60
+                : report.durationByKey[key] ?? 1,
+            ),
             e?.remarks ?? '',
           ]);
         }
 
         // Day Avg / Summary row — this machine's own totals only.
-        const colCount = report.hasM ? 18 : 17;
+        const colCount = (report.hasM ? 18 : 17) + (showThirdPacking ? 3 : 0);
         const summary: any[] = new Array(colCount).fill('');
         summary[0] = {
           content: 'Day Avg / Summary',
@@ -5206,6 +5268,11 @@ export const QualityControlModule: React.FC = () => {
         wIdx++; // TYPE 2 Pack Type
         wIdx++; // TYPE 2 Pack Size
         summary[wIdx++] = report.stats.totalCartonsType2.toLocaleString();
+        if (showThirdPacking) {
+          wIdx++; // TYPE 3 Pack Type
+          wIdx++; // TYPE 3 Pack Size
+          summary[wIdx++] = report.stats.totalCartonsType3.toLocaleString();
+        }
         summary[wIdx++] = report.stats.totalBottles.toLocaleString();
         summary[wIdx++] = `${report.stats.avgEff}%`;
         body.push(summary);
@@ -5215,9 +5282,13 @@ export const QualityControlModule: React.FC = () => {
         // A4 landscape is 297mm wide; with 7.5mm side margins the available
         // width is 282mm. Both width lists sum to exactly 282mm so the header
         // and every data column stay aligned across the full page width.
-        const colWidths = report.hasM
-          ? [12, 17, 17, 37, 12, 12, 12, 14, 13, 15, 14, 13, 15, 14, 13, 13, 13, 26]
-          : [12, 17, 17, 43, 12, 12, 14, 13, 15, 14, 13, 15, 14, 13, 13, 13, 32];
+        const colWidths = showThirdPacking
+          ? (report.hasM
+            ? [12, 17, 13, 27, 12, 12, 12, 14, 13, 15, 14, 13, 15, 14, 13, 10, 9, 9, 13, 13, 12]
+            : [12, 17, 13, 31, 12, 12, 14, 13, 15, 14, 13, 15, 14, 13, 10, 9, 9, 13, 13, 20])
+          : (report.hasM
+            ? [12, 17, 17, 37, 12, 12, 12, 14, 13, 15, 14, 13, 15, 14, 13, 13, 13, 26]
+            : [12, 17, 17, 43, 12, 12, 14, 13, 15, 14, 13, 15, 14, 13, 13, 13, 32]);
 
         const columnStyles: Record<number, any> = {};
         colWidths.forEach((w, i) => {
@@ -6112,7 +6183,11 @@ export const QualityControlModule: React.FC = () => {
                       // timeline slot, so no time/key/index is special-cased.
                       canSplit={(slot?.durationMinutes ?? 0) > 0}
                       rowSpan={shiftBlockCounts[shiftIdx] ?? 8}
-                      durationHours={durationByKey[time] ?? 1}
+                      durationHours={
+                        productionSlot?.durationMinutes
+                          ? productionSlot.durationMinutes / 60
+                          : durationByKey[time] ?? 1
+                      }
                       periodStart={slot?.start ?? entry?.period_start ?? prevKey}
                       periodEnd={slot?.end ?? entry?.period_end ?? time}
                       onSplit={openSplitDialog}

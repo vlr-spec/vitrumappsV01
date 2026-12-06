@@ -51,11 +51,27 @@ const parseNum = (v?: string | null): number => {
   return Number.isFinite(n) ? n : 0;
 };
 
+const packagingBottles = (
+  packSizeRaw?: string | null,
+  cartonsRaw?: string | null
+): number | null => {
+  const cartons = parseInt(cartonsRaw ?? '', 10);
+  if (Number.isFinite(cartons) && cartons === 0) return 0;
+  const packSize = parseInt(packSizeRaw ?? '', 10);
+  if (Number.isFinite(packSize) && packSize > 0 && Number.isFinite(cartons) && cartons >= 0) {
+    return packSize * cartons;
+  }
+  return null;
+};
+
 const hourlyUnits = (e?: QualityHourlyEntry | null): number => {
   if (!e) return 0;
-  const ps = parseInt(e.packing_size ?? '', 10);
-  const ct = parseInt(e.cartons ?? '', 10);
-  if (ps > 0 && ct > 0) return ps * ct;
+  const type1 = packagingBottles(e.packing_size, e.cartons);
+  const type2 = packagingBottles(e.packing_size_2, e.cartons_2);
+  const type3 = packagingBottles(e.packing_size_3, e.cartons_3);
+  if (type1 !== null || type2 !== null || type3 !== null) {
+    return (type1 ?? 0) + (type2 ?? 0) + (type3 ?? 0);
+  }
   const stored = parseInt(e.bottles_in_nos ?? '', 10);
   return Number.isFinite(stored) && stored > 0 ? stored : 0;
 };

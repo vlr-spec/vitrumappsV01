@@ -60,6 +60,414 @@ interface InputContinuationState {
   remarks: string;
 }
 
+/**
+ * Defect picker popover, matching the SQC / QC HOLD sheet interaction.
+ * Category styles and grouping come from the shared defect master so `Other`
+ * and future database categories render without hardcoded item lists.
+ */
+const DefectDropdown: React.FC<{
+  isOpen: boolean;
+  onToggle: (open: boolean) => void;
+  selected: string[];
+  onChange: (v: string[]) => void;
+  defectGroups: DefectGroup[];
+  isLoading?: boolean;
+  disabled?: boolean;
+}> = ({ isOpen, onToggle, selected, onChange, defectGroups, isLoading = false, disabled = false }) => {
+  const [search, setSearch] = useState('');
+  const triggerRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const [coords, setCoords] = useState<{
+    top?: number;
+    bottom?: number;
+    left: number;
+    width: number;
+    maxHeight: number;
+    flip: boolean;
+  }>({ left: 0, width: 280, maxHeight: 320, flip: false });
+
+  const updatePosition = useCallback(() => {
+    if (!triggerRef.current) return;
+    const rect = triggerRef.current.getBoundingClientRect();
+    if (rect.bottom < 0 || rect.top > window.innerHeight) {
+      onToggle(false);
+      return;
+    }
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const spaceAbove = rect.top;
+    const flip = spaceBelow < 330 && spaceAbove > spaceBelow;
+    const popoverWidth = 280;
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - popoverWidth - 8));
+    const maxHeight = Math.min(320, Math.max(160, flip ? spaceAbove - 16 : spaceBelow - 16));
+
+    setCoords({
+      top: flip ? undefined : rect.bottom + 4,
+      bottom: flip ? window.innerHeight - rect.top + 4 : undefined,
+      left,
+      width: popoverWidth,
+      maxHeight,
+      flip,
+    });
+  }, [onToggle]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setSearch('');
+      return;
+    }
+    updatePosition();
+    const handleScroll = (e: Event) => {
+      if (popoverRef.current && popoverRef.current.contains(e.target as Node)) {
+        return;
+      }
+      updatePosition();
+    };
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', handleScroll, true);
+    return () => {
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', handleScroll, true);
+    };
+  }, [isOpen, updatePosition]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (triggerRef.current && triggerRef.current.contains(target)) return;
+      if (popoverRef.current && popoverRef.current.contains(target)) return;
+      onToggle(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onToggle(false);
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isOpen, onToggle]);
+
+  const toggleItem = (item: string) => {
+    if (disabled) return;
+    onChange(selected.includes(item) ? selected.filter((x) => x !== item) : [...selected, item]);
+  };
+
+  const q = search.toLowerCase();
+  const filtered = defectGroups
+    .map((g) => ({
+      ...g,
+      items: g.items.filter((d) => d.toLowerCase().includes(q)),
+    }))
+    .filter((g) => g.items.length > 0);
+
+  const MAX_TAGS = 2;
+  const visible = selected.slice(0, MAX_TAGS);
+  const extra = selected.length - MAX_TAGS;
+
+  return (
+    <div style={{ position: 'relative', width: '100%', minWidth: 0 }}>
+      <div
+        ref={triggerRef}
+        onClick={() => {
+          if (!disabled) onToggle(!isOpen);
+        }}
+        title={selected.length > 0 ? selected.join(', ') : (isLoading ? 'Loading defects...' : 'Click to select defects')}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '3px',
+          height: '24px',
+          minHeight: '24px',
+          maxHeight: '24px',
+          padding: '1px 5px',
+          border: `1px solid ${isOpen ? '#2563eb' : '#cbd5e1'}`,
+          borderRadius: '4px',
+          cursor: disabled ? 'not-allowed' : 'pointer',
+          opacity: disabled ? 0.6 : 1,
+          backgroundColor: '#ffffff',
+          boxShadow: isOpen ? '0 0 0 2px #dbeafe' : 'none',
+          transition: 'border-color 0.15s',
+          boxSizing: 'border-box',
+          overflow: 'hidden',
+          whiteSpace: 'nowrap',
+        }}
+      >
+        {selected.length === 0 ? (
+          <span style={{ fontSize: '11px', color: '#94a3b8', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {isLoading ? 'Loading defects...' : 'Select defects'}
+          </span>
+        ) : (
+          <>
+            {visible.map((d) => {
+              const grp = defectGroups.find((g) => g.items.includes(d))?.group;
+              const s = styleForDefectCategory(grp);
+              return (
+                <span
+                  key={d}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '2px',
+                    backgroundColor: s.bg,
+                    color: s.color,
+                    border: `1px solid ${s.border}`,
+                    borderRadius: '3px',
+                    padding: '0 4px',
+                    fontSize: '10px',
+                    fontWeight: 500,
+                    lineHeight: '18px',
+                    height: '18px',
+                    maxWidth: '75px',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                  }}
+                  title={d}
+                >
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{d}</span>
+                  <span
+                    onMouseDown={(e) => {
+                      e.stopPropagation();
+                      toggleItem(d);
+                    }}
+                    style={{ cursor: 'pointer', lineHeight: 1, opacity: 0.7, fontSize: '11px', marginLeft: '1px' }}
+                  >
+                    ×
+                  </span>
+                </span>
+              );
+            })}
+            {extra > 0 && (
+              <span
+                style={{
+                  fontSize: '9.5px',
+                  color: '#2563eb',
+                  fontWeight: 600,
+                  backgroundColor: '#eff6ff',
+                  border: '1px solid #bfdbfe',
+                  borderRadius: '3px',
+                  padding: '0 4px',
+                  lineHeight: '18px',
+                  height: '18px',
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
+                }}
+              >
+                +{extra} more
+              </span>
+            )}
+          </>
+        )}
+        <span style={{ marginLeft: 'auto', color: '#94a3b8', fontSize: '10px', paddingLeft: '4px', flexShrink: 0 }}>▾</span>
+      </div>
+
+      {isOpen &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            style={{
+              position: 'fixed',
+              top: coords.top !== undefined ? `${coords.top}px` : 'auto',
+              bottom: coords.bottom !== undefined ? `${coords.bottom}px` : 'auto',
+              left: `${coords.left}px`,
+              width: `${coords.width}px`,
+              maxHeight: `${coords.maxHeight}px`,
+              zIndex: 99999,
+              backgroundColor: '#ffffff',
+              border: '1px solid #cbd5e1',
+              borderRadius: '7px',
+              boxShadow: '0 12px 32px rgba(15, 23, 42, 0.2), 0 2px 6px rgba(0, 0, 0, 0.08)',
+              display: 'flex',
+              flexDirection: 'column',
+              boxSizing: 'border-box',
+              overflow: 'hidden',
+            }}
+          >
+            <div style={{ padding: '8px 10px', borderBottom: '1px solid #f1f5f9', flexShrink: 0 }}>
+              <input
+                autoFocus
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search defects..."
+                disabled={disabled}
+                style={{
+                  width: '100%',
+                  padding: '5px 8px',
+                  fontSize: '12px',
+                  border: '1px solid #e2e8f0',
+                  borderRadius: '5px',
+                  outline: 'none',
+                  color: '#1e293b',
+                  boxSizing: 'border-box',
+                }}
+              />
+            </div>
+            <div style={{ overflowY: 'auto', flex: 1 }}>
+              {filtered.length === 0 && (
+                <div style={{ padding: '14px', textAlign: 'center', fontSize: '12px', color: '#94a3b8' }}>
+                  {isLoading ? 'Loading defects...' : 'No defects found'}
+                </div>
+              )}
+              {filtered.map((g) => {
+                const s = styleForDefectCategory(g.group);
+                return (
+                  <div key={g.group}>
+                    <div
+                      style={{
+                        padding: '5px 10px 3px',
+                        fontSize: '10px',
+                        fontWeight: 700,
+                        letterSpacing: '0.08em',
+                        textTransform: 'uppercase',
+                        color: s.color,
+                        backgroundColor: s.bg,
+                        borderTop: `1px solid ${s.border}`,
+                        position: 'sticky',
+                        top: 0,
+                        zIndex: 1,
+                      }}
+                    >
+                      {g.group} · {g.items.length}
+                    </div>
+                    {g.items.map((item) => {
+                      const checked = selected.includes(item);
+                      return (
+                        <label
+                          key={item}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '8px',
+                            padding: '5px 12px',
+                            cursor: 'pointer',
+                            fontSize: '12px',
+                            color: '#1e293b',
+                            backgroundColor: checked ? '#f8faff' : 'transparent',
+                            transition: 'background-color 0.1s',
+                          }}
+                          onMouseEnter={(e) => {
+                            if (!checked) e.currentTarget.style.backgroundColor = '#f8fafc';
+                          }}
+                          onMouseLeave={(e) => {
+                            e.currentTarget.style.backgroundColor = checked ? '#f8faff' : 'transparent';
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleItem(item)}
+                            style={{ accentColor: '#2563eb', width: '13px', height: '13px', flexShrink: 0 }}
+                          />
+                          {item}
+                        </label>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </div>
+            <div
+              style={{
+                padding: '6px 10px',
+                borderTop: '1px solid #f1f5f9',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexShrink: 0,
+                backgroundColor: '#ffffff',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <span style={{ fontSize: '11px', color: '#64748b' }}>
+                  {selected.length} {selected.length === 1 ? 'defect' : 'defects'} selected
+                </span>
+                {selected.length > 0 && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      onChange([]);
+                    }}
+                    style={{
+                      fontSize: '11px',
+                      color: '#dc2626',
+                      background: 'none',
+                      border: 'none',
+                      cursor: 'pointer',
+                      padding: '0',
+                      fontWeight: 500,
+                    }}
+                  >
+                    Clear all
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => onToggle(false)}
+                style={{
+                  fontSize: '11px',
+                  color: '#ffffff',
+                  backgroundColor: '#2563eb',
+                  border: 'none',
+                  borderRadius: '4px',
+                  padding: '3px 10px',
+                  cursor: 'pointer',
+                  fontWeight: 600,
+                }}
+              >
+                Done
+              </button>
+            </div>
+          </div>,
+          document.body
+        )}
+    </div>
+  );
+};
+
+/** Cell wrapper for the multi-select DefectDropdown popover. */
+const CellDefectsDropdown: React.FC<{
+  cellKey: string;
+  activeOpenKey: string | null;
+  onToggleOpen: (k: string | null) => void;
+  value: string;
+  onChange: (v: string) => void;
+  defectGroups: DefectGroup[];
+  isLoading?: boolean;
+  disabled?: boolean;
+}> = ({ cellKey, activeOpenKey, onToggleOpen, value, onChange, defectGroups, isLoading, disabled = false }) => {
+  const isOpen = activeOpenKey === cellKey;
+  const selected = useMemo(() => {
+    return value ? value.split(',').map((s) => s.trim()).filter(Boolean) : [];
+  }, [value]);
+
+  const handleChange = (items: string[]) => {
+    if (disabled) return;
+    onChange(items.join(', '));
+  };
+
+  const handleToggle = (open: boolean) => {
+    if (disabled) return;
+    onToggleOpen(open ? cellKey : null);
+  };
+
+  return (
+    <DefectDropdown
+      isOpen={isOpen}
+      onToggle={handleToggle}
+      selected={selected}
+      onChange={handleChange}
+      defectGroups={defectGroups}
+      isLoading={isLoading}
+      disabled={disabled}
+    />
+  );
+};
+
 /** A rendered continuation row plus its derived opening and leaf balance. */
 interface InputContinuationRow extends InputContinuationState {
   key: string;
@@ -191,6 +599,7 @@ const PDI_TABLE_COLUMNS: DetailColumn[] = [
   { label: 'Pack Type', width: '80px' },
   { label: 'Cartons', width: '80px' },
   { label: 'Bottles', width: '85px' },
+  { label: 'Defects', width: '150px' },
   { label: 'Resorting Date', width: '135px' },
   { label: 'OK Qty (Cartons)', width: '95px' },
   { label: 'Rejected (Cartons)', width: '95px' },
@@ -2239,7 +2648,7 @@ export const ResortingModule: React.FC = () => {
 
   interface PdiRow {
     id: string; date: string; batchId: string; bottleName: string; packSize: string; packType: string;
-    cartons: string; bottles: string; resortingDate: string; shift: string; okQty: string; rejected: string; balance: string; remarks: string;
+    cartons: string; bottles: string; defect: string; resortingDate: string; shift: string; okQty: string; rejected: string; balance: string; remarks: string;
     checked: boolean; status: 'pending' | 'completed';
   }
   interface PackingConversionRow {
@@ -2256,7 +2665,7 @@ export const ResortingModule: React.FC = () => {
   type RepackingRow = RfcRow;
   const emptyPdiRow = (): PdiRow => ({
     id: logId('pdi'), date: todayIsoDate(), batchId: '', bottleName: '', packSize: '', packType: '',
-    cartons: '', bottles: '', resortingDate: todayIsoDate(), shift: '', okQty: '', rejected: '', balance: '', remarks: '',
+    cartons: '', bottles: '', defect: '', resortingDate: todayIsoDate(), shift: '', okQty: '', rejected: '', balance: '', remarks: '',
     checked: false, status: 'pending',
   });
   const emptyPackingConversionRow = (): PackingConversionRow => ({
@@ -2280,6 +2689,8 @@ export const ResortingModule: React.FC = () => {
   const [repackingRows, setRepackingRows] = useState<RepackingRow[]>([emptyRepackingRow()]);
   /** Linked balance-continuation rows for the local input sheets. */
   const [inputContinuationById, setInputContinuationById] = useState<Record<string, InputContinuationState>>({});
+  /** Which PDI defect cell has its popover open (one at a time). */
+  const [activeDefectCellKey, setActiveDefectCellKey] = useState<string | null>(null);
   /**
    * Snapshot of each input sheet as it stood at the last Save / Refresh. The
    * amber badge is derived from these, so undoing an edit (revert) also clears
@@ -2512,6 +2923,14 @@ export const ResortingModule: React.FC = () => {
       return [...options, row.packType];
     }
     return options;
+  };
+
+  /** Repack Type always offers the full Packing Master list (never batch-filtered). */
+  const repackTypeOptionsFor = (row: { repackType: string }): string[] => {
+    if (row.repackType && !packingMasterPackTypes.some((type) => type.toLowerCase() === row.repackType.toLowerCase())) {
+      return [...packingMasterPackTypes, row.repackType];
+    }
+    return packingMasterPackTypes;
   };
 
   /** Batch ID fills Bottle / Pack Size and chooses from the batch's pack types. */
@@ -3600,12 +4019,12 @@ export const ResortingModule: React.FC = () => {
           .filter((r) => r.status === statusFilter)
           .filter((r) => statusFilter !== 'completed' || matchesDateRange(r.resortingDate, fromDate, toDate));
         if (kind === 'pdi') {
-          columns = ['Date','Batch ID','Bottle Name','Pack Size','Pack Type','Cartons','Bottles','Resorting Date','OK Qty (Cartons)','Rejected (Cartons)','Balance (Cartons)','Remarks'];
+          columns = ['Date','Batch ID','Bottle Name','Pack Size','Pack Type','Cartons','Bottles','Defects','Resorting Date','OK Qty (Cartons)','Rejected (Cartons)','Balance (Cartons)','Remarks'];
           rows = expandInputRows(
             pdiExportList,
-            (r) => [formatEntryDate(r.date), r.batchId, r.bottleName, r.packSize, r.packType, r.cartons, r.bottles, formatEntryDate(r.resortingDate), r.okQty, r.rejected, r.balance, r.remarks],
+            (r) => [formatEntryDate(r.date), r.batchId, r.bottleName, r.packSize, r.packType, r.cartons, r.bottles, r.defect, formatEntryDate(r.resortingDate), r.okQty, r.rejected, r.balance, r.remarks],
             (r) => buildInputContinuationChain(r.id, asNum(r.cartons), r.okQty, r.rejected),
-            (c) => ['', '', '', '', '', '', '', formatEntryDate(c.date), c.okQty > 0 ? c.okQty : '', c.rejected > 0 ? c.rejected : '', c.balance, c.remarks]
+            (c) => ['', '', '', '', '', '', '', '', formatEntryDate(c.date), c.okQty > 0 ? c.okQty : '', c.rejected > 0 ? c.rejected : '', c.balance, c.remarks]
           );
         } else if (kind === 'packingConversion') {
           columns = ['Date','Batch ID','Bottle Name','Pack Size','Pack Type','Cartons','Bottles','Repack Size','Repack Type','Repack Cartons','OK Qty (Cartons)','Rejected (Cartons)','Balance (Cartons)','Remark'];
@@ -4270,6 +4689,17 @@ export const ResortingModule: React.FC = () => {
                               </td>
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.cartons} onChange={(e) => updatePdiRow(row.id, { cartons: e.target.value })} /></td>
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.bottles} readOnly tabIndex={-1} title="Calculated: Pack Size × Cartons" aria-label="PDI bottles" /></td>
+                              <td className="prm-input-cell">
+                                <CellDefectsDropdown
+                                  cellKey={`pdi:${row.id}`}
+                                  activeOpenKey={activeDefectCellKey}
+                                  onToggleOpen={setActiveDefectCellKey}
+                                  value={row.defect}
+                                  onChange={(defect) => updatePdiRow(row.id, { defect })}
+                                  defectGroups={defectGroups}
+                                  disabled={!canEdit || row.status === 'completed'}
+                                />
+                              </td>
                               <td className="prm-input-cell"><input type="date" className="prm-grid-progress-input" value={row.resortingDate} onChange={(e) => updatePdiRow(row.id, { resortingDate: e.target.value })} /></td>
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.okQty} onChange={(e) => commitCartonField('okQty', e.target.value, row.rejected, row.cartons, (patch) => updatePdiRow(row.id, patch))} title="OK Qty in cartons" aria-label="PDI OK Qty in cartons" /></td>
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.rejected} onChange={(e) => commitCartonField('rejected', e.target.value, row.okQty, row.cartons, (patch) => updatePdiRow(row.id, patch))} title="Rejected in cartons" aria-label="PDI rejected in cartons" /></td>
@@ -4279,6 +4709,7 @@ export const ResortingModule: React.FC = () => {
                             {chain.map((child) => (
                               <tr key={child.key} className={['prm-continuation-row', inputContinuationIsEdited('pdi', child.key) ? 'prm-row-edited' : ''].filter(Boolean).join(' ')}>
                                 <td className="prm-input-cell prm-input-check-cell" />
+                                <td className="prm-input-cell" />
                                 <td className="prm-input-cell" />
                                 <td className="prm-input-cell" />
                                 <td className="prm-input-cell" />
@@ -4351,7 +4782,12 @@ export const ResortingModule: React.FC = () => {
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.cartons} onChange={(e) => updatePackingConversionRow(row.id, { cartons: e.target.value })} /></td>
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.bottles} readOnly tabIndex={-1} title="Calculated: Pack Size × Cartons" aria-label="Packing Conversion bottles" /></td>
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.repackSize} onChange={(e) => updatePackingConversionRow(row.id, { repackSize: e.target.value })} /></td>
-                              <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.repackType} onChange={(e) => updatePackingConversionRow(row.id, { repackType: e.target.value })} /></td>
+                              <td className="prm-input-cell">
+                                <select className="prm-grid-progress-input" value={row.repackType} disabled={!canEdit || row.status === 'completed'} aria-label="Packing Conversion repack type" onChange={(e) => updatePackingConversionRow(row.id, { repackType: e.target.value })}>
+                                  <option value="">—</option>
+                                  {repackTypeOptionsFor(row).map((type) => <option key={type} value={type}>{type}</option>)}
+                                </select>
+                              </td>
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.repackCartons} onChange={(e) => updatePackingConversionRow(row.id, { repackCartons: e.target.value })} /></td>
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.okQty} onChange={(e) => commitCartonField('okQty', e.target.value, row.rejected, row.repackCartons, (patch) => updatePackingConversionRow(row.id, patch))} title="OK Qty in cartons" aria-label="Packing Conversion OK Qty in cartons" /></td>
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.rejected} onChange={(e) => commitCartonField('rejected', e.target.value, row.okQty, row.repackCartons, (patch) => updatePackingConversionRow(row.id, patch))} title="Rejected in cartons" aria-label="Packing Conversion rejected in cartons" /></td>

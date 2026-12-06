@@ -171,11 +171,11 @@ const parseNum = (v?: string | null): number => {
 };
 
 /**
- * Bottles of one packaging group (TYPE 1 or TYPE 2). null means the group was
- * never filled in; an empty/null pack size or carton count contributes 0 when
- * the other field of the group is present. This mirrors the Quality Monitor's
- * "Bottles in Nos." cell, where Pack Type 2 (e.g. SB, 448 × 85 = 38,080) is
- * added to Pack Type 1 rather than omitted.
+ * Bottles of one packaging group (TYPE 1, TYPE 2, or TYPE 3). null means the
+ * group was never filled in; an empty/null pack size or carton count
+ * contributes 0 when the other field of the group is present. This mirrors the
+ * Quality Monitor's "Bottles in Nos." cell, where Pack Type 2 and Pack Type 3
+ * are added to Pack Type 1 rather than omitted.
  */
 const packagingBottles = (
   packSizeRaw?: string | null,
@@ -196,9 +196,10 @@ const packagingBottles = (
  * "Bottles in Nos." value the Quality Module shows:
  *
  *   total bottles = (packing_size × cartons) + (packing_size_2 × cartons_2)
+ *                 + (packing_size_3 × cartons_3)
  *
- * with missing/empty Pack Type 2 fields treated as 0. The stored
- * bottles_in_nos column is used only when neither packaging group has a
+ * with missing/empty Pack Type 2/3 fields treated as 0. The stored
+ * bottles_in_nos column is used only when no packaging group has a
  * usable entry (legacy rows). Both the Machine Wise report and the
  * Shift Efficiency % table use this one helper, so their actual production
  * and every efficiency derived from it stay in sync without overrides.
@@ -207,7 +208,10 @@ const hourlyUnits = (e?: QualityHourlyEntry | null): number => {
   if (!e) return 0;
   const type1 = packagingBottles(e.packing_size, e.cartons);
   const type2 = packagingBottles(e.packing_size_2, e.cartons_2);
-  if (type1 !== null || type2 !== null) return (type1 ?? 0) + (type2 ?? 0);
+  const type3 = packagingBottles(e.packing_size_3, e.cartons_3);
+  if (type1 !== null || type2 !== null || type3 !== null) {
+    return (type1 ?? 0) + (type2 ?? 0) + (type3 ?? 0);
+  }
   const stored = parseInt(e.bottles_in_nos ?? '', 10);
   return Number.isFinite(stored) && stored > 0 ? stored : 0;
 };
@@ -215,10 +219,10 @@ const hourlyUnits = (e?: QualityHourlyEntry | null): number => {
 /**
  * ACTUAL produced bottles of one entry for the Job-wise Production Summary —
  * mirrors the backend's _entry_units(): the stored combined "Bottles in Nos."
- * (TYPE 1 + TYPE 2), falling back to the same combined pack-size × cartons
- * calculation. Never the packed-carton quantity. Used by the local fallback
- * when the jobs endpoint is unavailable, so it stays consistent with the
- * endpoint.
+ * (TYPE 1 + TYPE 2 + TYPE 3), falling back to the same combined pack-size ×
+ * cartons calculation. Never the packed-carton quantity. Used by the local
+ * fallback when the jobs endpoint is unavailable, so it stays consistent with
+ * the endpoint.
  */
 const jobEntryUnits = (e?: QualityHourlyEntry | null): number => {
   const stored = parseInt(e?.bottles_in_nos ?? '', 10);
@@ -1016,6 +1020,7 @@ const accumulatePackLinesFromEntry = (lines: JobPackLine[], entry: QualityHourly
   };
   addGroup(entry.packing_category, entry.packing_size, entry.cartons);
   addGroup(entry.packing_category_2, entry.packing_size_2, entry.cartons_2);
+  addGroup(entry.packing_category_3, entry.packing_size_3, entry.cartons_3);
 };
 
 // ─── Shift-Wise Efficiency Report ─────────────────────────────
@@ -1076,9 +1081,10 @@ const averageActiveEff = (values: (number | null)[]): number | null => {
  * their parent hour's shift), then per machine + shift:
  *
  *   • Actual Production — the ACTUAL bottles produced (TYPE 1 packing size ×
- *     cartons + TYPE 2 packing size_2 × cartons_2, falling back to
- *     bottles_in_nos — the same "Bottles in Nos." basis the Quality Module
- *     shows). Never theoretical/As-Per-Speed units and never draw in tons.
+ *     cartons + TYPE 2 packing size_2 × cartons_2 + TYPE 3 packing size_3 ×
+ *     cartons_3, falling back to bottles_in_nos — the same "Bottles in Nos."
+ *     basis the Quality Module shows). Never theoretical/As-Per-Speed units and
+ *     never draw in tons.
  *
  *   • Shift Efficiency % — the shift's summed actual bottles ÷ the shift's
  *     summed As-Per-Speed target bottles × 100. Targets use Speed/min × Gob ×

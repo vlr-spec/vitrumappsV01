@@ -52,6 +52,10 @@ class QualityHourlyEntrySchema(BaseModel):
     packing_category_2: Union[List[str], str, None] = None
     packing_size_2: Optional[int] = None
     cartons_2: Optional[int] = None
+    # TYPE 3 packaging entry — independent of the TYPE 1/2 fields above.
+    packing_category_3: Union[List[str], str, None] = None
+    packing_size_3: Optional[int] = None
+    cartons_3: Optional[int] = None
     bottles_in_nos: Optional[int] = None
     efficiency_percentage: Optional[float] = None
     weight_efficiency: Optional[float] = None
@@ -80,12 +84,28 @@ class QualityHourlyEntrySchema(BaseModel):
     period_start: Optional[str] = None
     period_end: Optional[str] = None
 
+    @field_validator("packing_category", "packing_category_2", "packing_category_3")
+    @classmethod
+    def _validate_packing_category_length(cls, value):
+        """Ensure joined packing categories fit VARCHAR(100)."""
+        if value is None:
+            return None
+        if isinstance(value, list):
+            joined = ", ".join(str(x).strip() for x in value if str(x).strip())
+        else:
+            joined = str(value).strip()
+        if len(joined) > 100:
+            raise ValueError("packing_category must be at most 100 characters")
+        return value
+
     @field_validator(
         "bottle_id",
         "packing_size",
         "cartons",
         "packing_size_2",
         "cartons_2",
+        "packing_size_3",
+        "cartons_3",
         "bottles_in_nos",
         "sqc",
         "qc_hold",

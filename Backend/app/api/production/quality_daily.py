@@ -165,6 +165,8 @@ def _locked_payload_differs(entry: HourlyProduction, data: QualityHourlyEntrySch
         (entry.cartons, data.cartons, False),
         (entry.packing_size_2, data.packing_size_2, False),
         (entry.cartons_2, data.cartons_2, False),
+        (entry.packing_size_3, data.packing_size_3, False),
+        (entry.cartons_3, data.cartons_3, False),
         (entry.sqc, data.sqc, False),
         (entry.qc_hold, data.qc_hold, True),
         (entry.num, data.num, False),
@@ -177,6 +179,8 @@ def _locked_payload_differs(entry: HourlyProduction, data: QualityHourlyEntrySch
     if _norm_lock_parts(entry.packing_category) != _norm_lock_parts(data.packing_category):
         return True
     if _norm_lock_parts(entry.packing_category_2) != _norm_lock_parts(data.packing_category_2):
+        return True
+    if _norm_lock_parts(entry.packing_category_3) != _norm_lock_parts(data.packing_category_3):
         return True
     if _norm_lock_value(entry.job_id) != _norm_lock_value(data.job_id):
         return True
@@ -553,6 +557,9 @@ def get_default_shape(date_str: str) -> QualityDailyResponse:
                 packing_category_2=[],
                 packing_size_2=None,
                 cartons_2=None,
+                packing_category_3=[],
+                packing_size_3=None,
+                cartons_3=None,
                 bottles_in_nos=None,
                 efficiency_percentage=None,
                 weight_efficiency=None,
@@ -659,6 +666,9 @@ def get_daily_quality(date: str, db: Session = Depends(get_db), _user: AuthUser 
         pc2 = getattr(entry, "packing_category_2", None)
         pc2 = pc2.split(",") if pc2 else []
         pc2 = [x.strip() for x in pc2 if x.strip()]
+        pc3 = getattr(entry, "packing_category_3", None)
+        pc3 = pc3.split(",") if pc3 else []
+        pc3 = [x.strip() for x in pc3 if x.strip()]
 
         period_start, period_end = period_slots.get((entry.machine_no, slot), (None, None))
 
@@ -680,6 +690,9 @@ def get_daily_quality(date: str, db: Session = Depends(get_db), _user: AuthUser 
             packing_category_2=pc2,
             packing_size_2=getattr(entry, "packing_size_2", None),
             cartons_2=getattr(entry, "cartons_2", None),
+            packing_category_3=pc3,
+            packing_size_3=getattr(entry, "packing_size_3", None),
+            cartons_3=getattr(entry, "cartons_3", None),
             bottles_in_nos=entry.bottles_in_nos,
             efficiency_percentage=float(entry.efficiency_percent) if entry.efficiency_percent is not None else None,
             weight_efficiency=float(entry.weight_efficiency) if getattr(entry, 'weight_efficiency', None) is not None else None,
@@ -718,6 +731,8 @@ def _has_meaningful_data(entry_data: QualityHourlyEntrySchema) -> bool:
         entry_data.cartons,
         entry_data.packing_size_2,
         entry_data.cartons_2,
+        entry_data.packing_size_3,
+        entry_data.cartons_3,
         entry_data.bottles_in_nos,
         entry_data.efficiency_percentage,
         entry_data.sqc,
@@ -732,6 +747,8 @@ def _has_meaningful_data(entry_data: QualityHourlyEntrySchema) -> bool:
     if entry_data.packing_category and any(str(x).strip() for x in entry_data.packing_category if x):
         return True
     if entry_data.packing_category_2 and any(str(x).strip() for x in entry_data.packing_category_2 if x):
+        return True
+    if entry_data.packing_category_3 and any(str(x).strip() for x in entry_data.packing_category_3 if x):
         return True
     if entry_data.defect_ids and any(str(d).strip() for d in entry_data.defect_ids if d):
         return True
@@ -755,8 +772,9 @@ def get_daily_jobs(
     ``job_start_time`` is the start of the first entry of that same job key
     across its whole history up to the selected date. ``production_units`` is
     the carton-basis sum of every row of that job key through the selected
-    date: ``(packing_size * cartons) + (packing_size_2 * cartons_2)``, with
-    ``bottles_in_nos`` used only when both carton fields are empty/zero.
+    date: ``(packing_size * cartons) + (packing_size_2 * cartons_2) +
+    (packing_size_3 * cartons_3)``, with ``bottles_in_nos`` used only when all
+    carton fields are empty/zero.
 
     Start/end, item, status and remarks are display/reference values read from
     the same HPR hourly rows and HPR job table the Quality Module already
@@ -795,16 +813,20 @@ def get_daily_jobs(
         return []
 
     def _units_carton_first(e: HourlyProduction) -> int:
-        """(packing_size*cartons) + (packing_size_2*cartons_2); fallback to bottles_in_nos."""
+        """(packing_size*cartons) + (packing_size_2*cartons_2) + (packing_size_3*cartons_3); fallback to bottles_in_nos."""
         p1 = int(e.packing_size or 0)
         c1 = int(e.cartons or 0)
         p2 = int(e.packing_size_2 or 0)
         c2 = int(e.cartons_2 or 0)
+        p3 = int(getattr(e, "packing_size_3", None) or 0)
+        c3 = int(getattr(e, "cartons_3", None) or 0)
         total = 0
         if p1 > 0 and c1 > 0:
             total += p1 * c1
         if p2 > 0 and c2 > 0:
             total += p2 * c2
+        if p3 > 0 and c3 > 0:
+            total += p3 * c3
         if total > 0:
             return total
         return int(e.bottles_in_nos or 0)
@@ -1193,6 +1215,9 @@ def save_daily_quality(
                 p_c2 = (", ".join(entry_data.packing_category_2) if entry_data.packing_category_2 else None) if isinstance(entry_data.packing_category_2, list) else (entry_data.packing_category_2 or None)
                 p_s2 = entry_data.packing_size_2
                 ctns2 = entry_data.cartons_2
+                p_c3 = (", ".join(entry_data.packing_category_3) if entry_data.packing_category_3 else None) if isinstance(entry_data.packing_category_3, list) else (entry_data.packing_category_3 or None)
+                p_s3 = entry_data.packing_size_3
+                ctns3 = entry_data.cartons_3
                 binos = entry_data.bottles_in_nos
                 eff = entry_data.efficiency_percentage
                 if eff is not None:
@@ -1221,7 +1246,8 @@ def save_daily_quality(
                         weight_front=w_f, weight_middle=w_m, weight_rear=w_r, weight_avg=w_a,
                         speed_per_min=s_p_m, packing_category=p_c, packing_size=p_s,
                         cartons=ctns, packing_category_2=p_c2, packing_size_2=p_s2,
-                        cartons_2=ctns2, bottles_in_nos=binos, efficiency_percent=eff,
+                        cartons_2=ctns2, packing_category_3=p_c3, packing_size_3=p_s3,
+                        cartons_3=ctns3, bottles_in_nos=binos, efficiency_percent=eff,
                         weight_efficiency=weff,
                         sqc=sq, qc_hold=qch, num=n_val, remarks=rmk,
                         # hourly_production.job_id is a NOT NULL column. A row that
@@ -1255,6 +1281,9 @@ def save_daily_quality(
                     entry.packing_category_2 = p_c2
                     entry.packing_size_2 = p_s2
                     entry.cartons_2 = ctns2
+                    entry.packing_category_3 = p_c3
+                    entry.packing_size_3 = p_s3
+                    entry.cartons_3 = ctns3
                     entry.bottles_in_nos = binos
                     entry.efficiency_percent = eff
                     if getattr(entry, 'weight_efficiency', None) is not None or weff is not None:
@@ -1600,6 +1629,9 @@ def save_daily_quality(
                         packing_category_2=getattr(entry_8am, "packing_category_2", None),
                         packing_size_2=getattr(entry_8am, "packing_size_2", None),
                         cartons_2=getattr(entry_8am, "cartons_2", None),
+                        packing_category_3=getattr(entry_8am, "packing_category_3", None),
+                        packing_size_3=getattr(entry_8am, "packing_size_3", None),
+                        cartons_3=getattr(entry_8am, "cartons_3", None),
                         bottles_in_nos=entry_8am.bottles_in_nos,
                         efficiency_percent=entry_8am.efficiency_percent,
                         weight_efficiency=getattr(entry_8am, 'weight_efficiency', None),
@@ -1624,6 +1656,9 @@ def save_daily_quality(
                 pc2 = getattr(entry, "packing_category_2", None)
                 pc2 = pc2.split(",") if pc2 else []
                 pc2 = [x.strip() for x in pc2 if x.strip()]
+                pc3 = getattr(entry, "packing_category_3", None)
+                pc3 = pc3.split(",") if pc3 else []
+                pc3 = [x.strip() for x in pc3 if x.strip()]
                 continuation_data[m][pt_time] = QualityHourlyEntrySchema(
                     entry_id=str(entry.entry_id),
                     report_id=str(next_date),
@@ -1642,6 +1677,9 @@ def save_daily_quality(
                     packing_category_2=pc2,
                     packing_size_2=getattr(entry, "packing_size_2", None),
                     cartons_2=getattr(entry, "cartons_2", None),
+                    packing_category_3=pc3,
+                    packing_size_3=getattr(entry, "packing_size_3", None),
+                    cartons_3=getattr(entry, "cartons_3", None),
                     bottles_in_nos=entry.bottles_in_nos,
                     efficiency_percentage=float(entry.efficiency_percent) if entry.efficiency_percent is not None else None,
                     weight_efficiency=float(getattr(entry, 'weight_efficiency', None)) if getattr(entry, 'weight_efficiency', None) is not None else None,

@@ -1,6 +1,6 @@
 # pyrefly: ignore [missing-import]
 from pydantic import BaseModel, Field, field_validator
-from typing import List, Optional, Union
+from typing import List, Literal, Optional, Union
 from datetime import date, time, datetime
 
 
@@ -415,3 +415,133 @@ class RepackingDataResponse(BaseModel):
     numbering: List[NumberingEntryResponse] = []
     sqc_qc_hold: List[SqcQcHoldEntryResponse] = []
     bottle_names: List[BottleNameItem] = []
+
+
+# --- Repacking Entries Schemas (sqc.repacking_entries) ---
+#
+# ``bottles`` and ``balance`` are PostgreSQL generated columns: they are never
+# accepted on write (not present on the request models) and always come back
+# from the database in the response.
+
+RepackingEntryStatus = Literal["pending", "completed"]
+
+
+def _parse_optional_repacking_date(v):
+    if v is None or v == "":
+        return None
+    if isinstance(v, datetime):
+        return v.date()
+    if isinstance(v, date):
+        return v
+    return datetime.strptime(str(v).strip(), "%Y-%m-%d").date()
+
+
+def _coerce_strict_optional_int(v):
+    if v is None:
+        return None
+    if isinstance(v, bool):
+        raise ValueError("must be an integer")
+    if isinstance(v, float):
+        if not v.is_integer():
+            raise ValueError("must be an integer")
+        return int(v)
+    if isinstance(v, str):
+        stripped = v.strip()
+        if not stripped:
+            return None
+        return int(stripped)
+    return v
+
+
+class RepackingEntryBase(BaseModel):
+    entry_date: Optional[Union[date, str]] = None
+    batch_id: Optional[str] = None
+    bottle_id: Optional[int] = None
+    pack_size: Optional[int] = Field(None, ge=0)
+    pack_type: Optional[str] = None
+    cartons: Optional[int] = Field(None, ge=0)
+    resorting_date: Optional[Union[date, str]] = None
+    ok_qty: int = Field(0, ge=0)
+    rejected: int = Field(0, ge=0)
+    remarks: Optional[str] = None
+    status: RepackingEntryStatus = "pending"
+
+    @field_validator("entry_date", "resorting_date", mode="before")
+    @classmethod
+    def validate_optional_date(cls, v):
+        return _parse_optional_repacking_date(v)
+
+    @field_validator("bottle_id", "pack_size", "cartons", mode="before")
+    @classmethod
+    def coerce_int(cls, v):
+        return _coerce_strict_optional_int(v)
+
+    @field_validator("ok_qty", "rejected", mode="before")
+    @classmethod
+    def default_zero_int(cls, v):
+        parsed = _coerce_strict_optional_int(v)
+        return 0 if parsed is None else parsed
+
+
+class RepackingEntryCreate(RepackingEntryBase):
+    # Optional: the API generates a UUID hex id when none is supplied.
+    id: Optional[str] = None
+
+
+class RepackingEntryUpdate(BaseModel):
+    entry_date: Optional[Union[date, str]] = None
+    batch_id: Optional[str] = None
+    bottle_id: Optional[int] = None
+    pack_size: Optional[int] = Field(None, ge=0)
+    pack_type: Optional[str] = None
+    cartons: Optional[int] = Field(None, ge=0)
+    resorting_date: Optional[Union[date, str]] = None
+    ok_qty: Optional[int] = Field(None, ge=0)
+    rejected: Optional[int] = Field(None, ge=0)
+    remarks: Optional[str] = None
+    status: Optional[RepackingEntryStatus] = None
+
+    @field_validator("entry_date", "resorting_date", mode="before")
+    @classmethod
+    def validate_optional_date(cls, v):
+        return _parse_optional_repacking_date(v)
+
+    @field_validator("bottle_id", "pack_size", "cartons", mode="before")
+    @classmethod
+    def coerce_int(cls, v):
+        return _coerce_strict_optional_int(v)
+
+    @field_validator("ok_qty", "rejected", mode="before")
+    @classmethod
+    def validate_non_null_int(cls, v, info):
+        parsed = _coerce_strict_optional_int(v)
+        if parsed is None:
+            raise ValueError(f"{info.field_name} cannot be null or empty")
+        return parsed
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def validate_status_not_null(cls, v):
+        if v is None or (isinstance(v, str) and not v.strip()):
+            raise ValueError("status must be 'pending' or 'completed'")
+        return v
+
+
+class RepackingEntryResponse(BaseModel):
+    id: str
+    entry_date: Optional[str] = None
+    batch_id: Optional[str] = None
+    bottle_id: Optional[int] = None
+    bottle_name: Optional[str] = None
+    pack_size: Optional[int] = None
+    pack_type: Optional[str] = None
+    cartons: Optional[int] = None
+    bottles: Optional[int] = None
+    resorting_date: Optional[str] = None
+    ok_qty: Optional[int] = None
+    rejected: Optional[int] = None
+    balance: Optional[int] = None
+    remarks: Optional[str] = None
+    status: str = "pending"
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None

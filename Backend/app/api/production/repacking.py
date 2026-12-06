@@ -1,5 +1,6 @@
 # pyrefly: ignore [missing-import]
 import logging
+import uuid
 from typing import List, Optional, Union
 from datetime import date, time as dtime, datetime, timezone
 
@@ -20,6 +21,9 @@ from app.schemas.repacking import (
     NumberingEntryResponse,
     NumberingSaveRequest,
     RepackingDataResponse,
+    RepackingEntryCreate,
+    RepackingEntryResponse,
+    RepackingEntryUpdate,
     SqcQcHoldEntryCreate,
     SqcQcHoldEntryUpdate,
     SqcQcHoldEntryResponse,
@@ -644,7 +648,7 @@ def _sqc_select(where_clause: str = "") -> str:
 # Aliases used by the two SELECT builders above. The alias is an SQL identifier,
 # so it cannot be a bind parameter; callers pass it explicitly and it is checked
 # against this whitelist instead of rewriting entire SQL strings.
-_SELECT_ALIASES = frozenset({"n", "s"})
+_SELECT_ALIASES = frozenset({"n", "s", "e"})
 
 
 def _where_clause(conditions: List[str], alias: str) -> str:
@@ -657,7 +661,7 @@ def _where_clause(conditions: List[str], alias: str) -> str:
     ``text(...)`` parameters as before.
     """
     if alias not in _SELECT_ALIASES:
-        raise ValueError(f"Unknown SELECT alias {alias!r}; expected 'n' or 's'")
+        raise ValueError(f"Unknown SELECT alias {alias!r}; expected one of 'n', 's' or 'e'")
     rendered = [condition.format(alias=alias) for condition in conditions]
     return f"WHERE {' AND '.join(rendered)}" if rendered else ""
 
@@ -1368,3 +1372,368 @@ def _fetch_sqc_by_ids(db: Session, entry_ids: List[int]) -> List[SqcQcHoldEntryR
     )
     results = db.execute(query, {"entry_ids": unique_ids}).mappings().all()
     return _group_sqc_rows(results)
+
+
+# ---------------------------------------------------------------------------
+# REPACKING ENTRY APIs (sqc.repacking_entries)
+#
+# ``bottles`` (pack_size * cartons) and ``balance`` (cartons - ok_qty -
+# rejected) are PostgreSQL generated columns: they are never part of an INSERT
+# or an UPDATE here. The values are read back from the database (RETURNING /
+# joined SELECT) so the response always carries the stored result.
+# ---------------------------------------------------------------------------
+
+_REPACKING_ENTRY_COLUMNS = [
+    "entry_date", "batch_id", "bottle_id", "pack_size", "pack_type",
+    "cartons", "resorting_date", "ok_qty", "rejected", "remarks", "status",
+]
+
+_REPACKING_ENTRY_STATUSES = ("pending", "completed")
+
+
+def _iso_value(value) -> Optional[str]:
+    if value is None:
+        return None
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    return str(value)
+
+
+def _sanitize_repacking_entry_fields(data: dict) -> dict:
+    """Trim the free-text columns; blank text becomes NULL."""
+    for field in ("batch_id", "pack_type", "remarks"):
+        if field in data:
+            data[field] = _clean_optional_str(data[field])
+    return data
+
+
+def _parse_entry_date_param(raw: str, param_name: str) -> date:
+    try:
+        return datetime.strptime(raw.strip(), "%Y-%m-%d").date()
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid {param_name} format, use YYYY-MM-DD",
+        )
+
+
+def _validate_repacking_entry_amounts(cartons, ok_qty, rejected) -> None:
+    """ok_qty + rejected may never exceed cartons.
+
+    The merged values are checked on PATCH/partial updates (stored value for
+    every column the request does not send). When cartons is unset, non-zero
+    ok_qty/rejected cannot exceed it.
+    """
+    ok = int(ok_qty or 0)
+    rej = int(rejected or 0)
+    if cartons is None:
+        if ok + rej > 0:
+            raise HTTPException(
+                status_code=400,
+                detail=f"ok_qty + rejected ({ok} + {rej}) cannot exceed cartons (0).",
+            )
+        return
+    if ok + rej > int(cartons):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"ok_qty + rejected ({ok} + {rej}) cannot exceed cartons "
+                f"({int(cartons)})."
+            ),
+        )
+
+
+def _repacking_entry_select(where_clause: str = "", pagination_clause: str = "") -> str:
+    entry_table = _sqc_table("repacking_entries")
+    bottle_table = _production_table("bottle_master")
+    return f"""
+        SELECT
+            e.id, e.entry_date, e.batch_id, e.bottle_id, b.bottle_name,
+            e.pack_size, e.pack_type, e.cartons, e.bottles,
+            e.resorting_date, e.ok_qty, e.rejected, e.balance,
+            e.remarks, e.status, e.created_at, e.updated_at
+        FROM {entry_table} e
+        LEFT JOIN {bottle_table} b ON b.bottle_id = e.bottle_id
+        {where_clause}
+        ORDER BY e.entry_date ASC, e.batch_id ASC, e.id ASC
+        {pagination_clause}
+    """
+
+
+def _row_to_repacking_entry_response(r) -> RepackingEntryResponse:
+    return RepackingEntryResponse(
+        id=str(r["id"]),
+        entry_date=_iso_value(r["entry_date"]),
+        batch_id=r["batch_id"],
+        bottle_id=int(r["bottle_id"]) if r["bottle_id"] is not None else None,
+        bottle_name=r.get("bottle_name"),
+        pack_size=int(r["pack_size"]) if r["pack_size"] is not None else None,
+        pack_type=r["pack_type"],
+        cartons=int(r["cartons"]) if r["cartons"] is not None else None,
+        bottles=int(r["bottles"]) if r["bottles"] is not None else None,
+        resorting_date=_iso_value(r["resorting_date"]),
+        ok_qty=int(r["ok_qty"]) if r["ok_qty"] is not None else None,
+        rejected=int(r["rejected"]) if r["rejected"] is not None else None,
+        balance=int(r["balance"]) if r["balance"] is not None else None,
+        remarks=r["remarks"],
+        status=str(r["status"] or "pending"),
+        created_at=_iso_value(r["created_at"]),
+        updated_at=_iso_value(r["updated_at"]),
+    )
+
+
+def _fetch_repacking_entry_by_id(db: Session, entry_id: str) -> RepackingEntryResponse:
+    results = db.execute(
+        text(_repacking_entry_select("WHERE e.id = :id")),
+        {"id": entry_id},
+    ).mappings().first()
+    if not results:
+        raise HTTPException(status_code=404, detail="Repacking entry not found")
+    return _row_to_repacking_entry_response(results)
+
+
+@router.get("/entries", response_model=List[RepackingEntryResponse])
+def get_repacking_entries(
+    entry_date: Optional[str] = None,
+    from_date: Optional[str] = None,
+    to_date: Optional[str] = None,
+    batch_id: Optional[str] = None,
+    bottle_id: Optional[int] = None,
+    status_filter: Optional[str] = Query(None, alias="status"),
+    limit: Optional[int] = Query(None, ge=1),
+    offset: Optional[int] = Query(None, ge=0),
+    db: Session = Depends(get_db),
+    _user: AuthUser = Depends(require_module_read(MODULE_QUALITY_CONTROL)),
+):
+    """Fetch sqc.repacking_entries rows with optional filters and pagination."""
+    conditions: List[str] = []
+    params: dict = {}
+
+    if entry_date:
+        parsed_date = _parse_entry_date_param(entry_date, "entry_date")
+        conditions.append("{alias}.entry_date = :entry_date")
+        params["entry_date"] = parsed_date
+
+    parsed_from = _parse_entry_date_param(from_date, "from_date") if from_date else None
+    parsed_to = _parse_entry_date_param(to_date, "to_date") if to_date else None
+    if parsed_from and parsed_to and parsed_from > parsed_to:
+        raise HTTPException(
+            status_code=400,
+            detail="from_date must be less than or equal to to_date",
+        )
+    if parsed_from:
+        conditions.append("{alias}.entry_date >= :from_date")
+        params["from_date"] = parsed_from
+    if parsed_to:
+        conditions.append("{alias}.entry_date <= :to_date")
+        params["to_date"] = parsed_to
+
+    if batch_id and batch_id.strip():
+        conditions.append("{alias}.batch_id = :batch_id")
+        params["batch_id"] = batch_id.strip()
+
+    if bottle_id is not None:
+        conditions.append("{alias}.bottle_id = :bottle_id")
+        params["bottle_id"] = bottle_id
+
+    if status_filter:
+        normalized_status = status_filter.strip().lower()
+        if normalized_status not in _REPACKING_ENTRY_STATUSES:
+            raise HTTPException(
+                status_code=400,
+                detail="status must be 'pending' or 'completed'.",
+            )
+        conditions.append("{alias}.status = :status")
+        params["status"] = normalized_status
+
+    pagination_parts: List[str] = []
+    if limit is not None:
+        pagination_parts.append("LIMIT :limit")
+        params["limit"] = limit
+    elif offset is not None:
+        bind = db.get_bind()
+        if bind is not None and bind.dialect.name == "sqlite":
+            pagination_parts.append("LIMIT -1")
+    if offset is not None:
+        pagination_parts.append("OFFSET :offset")
+        params["offset"] = offset
+    pagination_clause = " ".join(pagination_parts)
+
+    results = db.execute(
+        text(_repacking_entry_select(_where_clause(conditions, "e"), pagination_clause)),
+        params,
+    ).mappings().all()
+    return [_row_to_repacking_entry_response(r) for r in results]
+
+
+@router.get("/entries/{entry_id}", response_model=RepackingEntryResponse)
+def get_repacking_entry(
+    entry_id: str,
+    db: Session = Depends(get_db),
+    _user: AuthUser = Depends(require_module_read(MODULE_QUALITY_CONTROL)),
+):
+    """Fetch one sqc.repacking_entries row by id."""
+    return _fetch_repacking_entry_by_id(db, entry_id)
+
+
+@router.post("/entries", response_model=RepackingEntryResponse, status_code=status.HTTP_201_CREATED)
+def create_repacking_entry(
+    payload: RepackingEntryCreate,
+    db: Session = Depends(get_db),
+    current_user: AuthUser = Depends(require_module_edit(MODULE_QUALITY_CONTROL)),
+):
+    """Insert a new sqc.repacking_entries row.
+
+    ``id`` is optional in the payload: when absent the API generates a UUID hex
+    id. ``bottles`` and ``balance`` are never written — the database computes
+    them — and the stored values are returned.
+    """
+    entry_table = _sqc_table("repacking_entries")
+    now_dt = datetime.now(timezone.utc)
+
+    data = payload.model_dump()
+    entry_id = str(data.pop("id", None) or "").strip() or uuid.uuid4().hex
+    data = _sanitize_repacking_entry_fields(data)
+    if data.get("ok_qty") is None:
+        data["ok_qty"] = 0
+    if data.get("rejected") is None:
+        data["rejected"] = 0
+    if data.get("status") not in _REPACKING_ENTRY_STATUSES:
+        raise HTTPException(status_code=422, detail="status must be 'pending' or 'completed'.")
+
+    _validate_references(db, bottle_id=data.get("bottle_id"))
+    _validate_repacking_entry_amounts(
+        data.get("cartons"), data.get("ok_qty"), data.get("rejected")
+    )
+
+    params = {f: data.get(f) for f in _REPACKING_ENTRY_COLUMNS}
+    params["id"] = entry_id
+    params["created_at"] = now_dt
+    params["updated_at"] = now_dt
+
+    columns = ", ".join(["id"] + _REPACKING_ENTRY_COLUMNS + ["created_at", "updated_at"])
+    values = ", ".join([":id"] + [f":{f}" for f in _REPACKING_ENTRY_COLUMNS] + [":created_at", ":updated_at"])
+    insert_query = text(
+        f"INSERT INTO {entry_table} ({columns}) VALUES ({values}) RETURNING id"
+    )
+
+    try:
+        db.execute(insert_query, params)
+        db.add(AuditLog(
+            user_id=current_user.employee_id,
+            action="CREATE_REPACKING_ENTRY",
+            details=f"Created repacking entry {entry_id}",
+        ))
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        logger.error(f"Failed to create repacking entry: {exc}")
+        raise HTTPException(status_code=400, detail=f"Failed to save repacking entry: {exc}")
+
+    return _fetch_repacking_entry_by_id(db, entry_id)
+
+
+@router.put("/entries/{entry_id}", response_model=RepackingEntryResponse)
+@router.patch("/entries/{entry_id}", response_model=RepackingEntryResponse)
+def update_repacking_entry(
+    entry_id: str,
+    payload: RepackingEntryUpdate,
+    db: Session = Depends(get_db),
+    current_user: AuthUser = Depends(require_module_edit(MODULE_QUALITY_CONTROL)),
+):
+    """Update a sqc.repacking_entries row (partial update supported)."""
+    entry_table = _sqc_table("repacking_entries")
+    now_dt = datetime.now(timezone.utc)
+
+    existing = db.execute(
+        text(f"SELECT * FROM {entry_table} WHERE id = :id"),
+        {"id": entry_id},
+    ).mappings().first()
+    if not existing:
+        raise HTTPException(status_code=404, detail="Repacking entry not found")
+
+    data = _sanitize_repacking_entry_fields(payload.model_dump(exclude_unset=True))
+    if "status" in data and data["status"] not in _REPACKING_ENTRY_STATUSES:
+        raise HTTPException(status_code=422, detail="status must be 'pending' or 'completed'.")
+
+    # Validate against the MERGED row: columns the request does not send keep
+    # their stored value.
+    cartons = data["cartons"] if "cartons" in data else existing["cartons"]
+    ok_qty = data["ok_qty"] if "ok_qty" in data else existing["ok_qty"]
+    rejected = data["rejected"] if "rejected" in data else existing["rejected"]
+    _validate_repacking_entry_amounts(cartons, ok_qty, rejected)
+
+    if "bottle_id" in data:
+        _validate_references(db, bottle_id=data.get("bottle_id"))
+
+    update_fields = {k: v for k, v in data.items() if k in _REPACKING_ENTRY_COLUMNS}
+    if not update_fields:
+        return _fetch_repacking_entry_by_id(db, entry_id)
+
+    assignments = ["updated_at = :updated_at"]
+    params: dict = {"id": entry_id, "updated_at": now_dt}
+    for field, value in update_fields.items():
+        assignments.append(f"{field} = :{field}")
+        params[field] = value
+
+    try:
+        db.execute(
+            text(f"UPDATE {entry_table} SET {', '.join(assignments)} WHERE id = :id"),
+            params,
+        )
+        db.add(AuditLog(
+            user_id=current_user.employee_id,
+            action="UPDATE_REPACKING_ENTRY",
+            details=f"Updated repacking entry {entry_id}",
+        ))
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        logger.error(f"Failed to update repacking entry {entry_id}: {exc}")
+        raise HTTPException(status_code=400, detail=f"Failed to update repacking entry: {exc}")
+
+    return _fetch_repacking_entry_by_id(db, entry_id)
+
+
+@router.delete("/entries/{entry_id}")
+def delete_repacking_entry(
+    entry_id: str,
+    db: Session = Depends(get_db),
+    current_user: AuthUser = Depends(require_module_edit(MODULE_QUALITY_CONTROL)),
+):
+    """Delete a sqc.repacking_entries row by id."""
+    entry_table = _sqc_table("repacking_entries")
+
+    found = db.execute(
+        text(f"SELECT id FROM {entry_table} WHERE id = :id"),
+        {"id": entry_id},
+    ).fetchone()
+    if not found:
+        raise HTTPException(status_code=404, detail="Repacking entry not found")
+
+    try:
+        db.execute(
+            text(f"DELETE FROM {entry_table} WHERE id = :id"),
+            {"id": entry_id},
+        )
+        db.add(AuditLog(
+            user_id=current_user.employee_id,
+            action="DELETE_REPACKING_ENTRY",
+            details=f"Deleted repacking entry {entry_id}",
+        ))
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        logger.error(f"Failed to delete repacking entry {entry_id}: {exc}")
+        raise HTTPException(status_code=400, detail=f"Failed to delete repacking entry: {exc}")
+
+    return {"ok": True, "message": f"Deleted repacking entry {entry_id}"}

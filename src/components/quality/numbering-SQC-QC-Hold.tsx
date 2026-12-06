@@ -2119,11 +2119,12 @@ const RePackingReport: React.FC<{
         let packSize = '';
 
         for (const entry of Object.values(byTime)) {
-          // TYPE 1 + TYPE 2 packaging fields both count as pack types used in
-          // the Hourly Production Report for this hour.
+          // TYPE 1 + TYPE 2 + TYPE 3 packaging fields all count as pack types
+          // used in the Hourly Production Report for this hour.
           const entryTypes = new Set<string>();
           addPackingTypes(entry.packing_category, entryTypes);
           addPackingTypes(entry.packing_category_2, entryTypes);
+          addPackingTypes(entry.packing_category_3, entryTypes);
           entryTypes.forEach((type) => packTypesSet.add(type));
 
           const entryPackSize =
@@ -2244,9 +2245,12 @@ const RePackingReport: React.FC<{
         if (!option.hours.includes(key)) option.hours.push(key);
         addTypes(entry.packing_category, option);
         addTypes(entry.packing_category_2, option);
+        addTypes(entry.packing_category_3, option);
         if (!option.packSize) {
           const size =
-            String(entry.packing_size ?? '').trim() || String(entry.packing_size_2 ?? '').trim();
+            String(entry.packing_size ?? '').trim() ||
+            String(entry.packing_size_2 ?? '').trim() ||
+            String(entry.packing_size_3 ?? '').trim();
           if (size) option.packSize = size;
         }
       }
