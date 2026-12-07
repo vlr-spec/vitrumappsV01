@@ -2474,7 +2474,7 @@ const MultiSelectFilter: React.FC<{
         aria-label={`Filter by ${label}`}
         className={`${ALL_DATA_CONTROL_CLASS} inline-flex ${widthClass} items-center justify-between gap-1 transition-colors cursor-pointer ${
           value.length > 0
-            ? '!border-blue-600 !bg-blue-50 !text-blue-700'
+            ? 'border-blue-600! bg-blue-50! text-blue-700!'
             : 'hover:bg-slate-50'
         }`}
       >
@@ -4819,7 +4819,7 @@ export const ResortingModule: React.FC = () => {
           pdi: 'PDI - Resorting Log',
           packingConversion: 'Packing Conversion - Resorting Log',
           repacking: 'Repacking - Resorting Log',
-          rfc: 'RFC - Return from Cust. - Resorting Log',
+          rfc: 'Returned Stock - Resorting Log',
         };
         const statusLabel = statusFilter === 'completed' ? 'Completed' : 'Pending';
         const exportedOn = `${todayDisplayDate()} ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}`;
@@ -5199,7 +5199,7 @@ export const ResortingModule: React.FC = () => {
             ['pdi', 'PDI'],
             ['repacking', 'Repacking'],
             ['packingConversion', 'Packing Conversion'],
-            ['rfc', 'RFC - Return from Cust.'],
+            ['rfc', 'Returned Stock'],
           ] as const).map(([kind, label]) => {
             const active = selectedLog?.kind === kind;
             return (
@@ -5473,7 +5473,7 @@ export const ResortingModule: React.FC = () => {
                   pdi: 'PDI - Resorting Log',
                   packingConversion: 'Packing Conversion - Resorting Log',
                   repacking: 'Repacking - Resorting Log',
-                  rfc: 'RFC - Return from Cust. - Resorting Log',
+                  rfc: 'Returned Stock - Resorting Log',
                 };
                 const statusLabel = statusFilter === 'all'
                   ? 'All Data'
@@ -5945,16 +5945,16 @@ export const ResortingModule: React.FC = () => {
               {selectedLog?.kind === 'rfc' && statusFilter === 'all' && (
                 <AllDataReadOnlySheet
                   kind="rfc"
-                  title="RFC - Return from Cust."
+                  title="Returned Stock"
                   columns={RFC_TABLE_COLUMNS}
                   rows={rfcPageRows}
-                  emptyMessage="No RFC records match the selected filters."
+                  emptyMessage="No Returned Stock records match the selected filters."
                 />
               )}
               {selectedLog?.kind === 'rfc' && statusFilter !== 'all' && (
                 <div className="prm-report-left w-full min-w-0 overflow-x-auto">
                   <div className="mb-2 flex items-center justify-between">
-                    <div className="text-sm font-bold text-slate-800">RFC - Return from Cust.</div>
+                    <div className="text-sm font-bold text-slate-800">Returned Stock</div>
                     {statusFilter !== 'completed' && (
                       <button type="button" className="prm-action-btn prm-action-btn--outline" onClick={() => setRfcRows((p) => [...p, emptyRfcRow()])} disabled={!canEdit}>
                         <Plus size={14} /> Add Row
@@ -5981,20 +5981,20 @@ export const ResortingModule: React.FC = () => {
                                   options={bottleOptions}
                                   disabled={!canEdit || row.status === 'completed'}
                                   placeholder="Search bottle"
-                                  ariaLabel="RFC bottle name"
+                                  ariaLabel="Returned Stock bottle name"
                                   onChange={(bottleName) => updateRfcRow(row.id, { bottleName })}
                                   onSelect={(bottleName) => updateRfcRow(row.id, { bottleName })}
                                 />
                               </td>
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.packSize} onChange={(e) => updateRfcRow(row.id, { packSize: e.target.value })} /></td>
                               <td className="prm-input-cell">
-                                <select className="prm-grid-progress-input" value={row.packType} disabled={!canEdit || row.status === 'completed'} aria-label="RFC pack type" onChange={(e) => updateRfcRow(row.id, { packType: e.target.value })}>
+                                <select className="prm-grid-progress-input" value={row.packType} disabled={!canEdit || row.status === 'completed'} aria-label="Returned Stock pack type" onChange={(e) => updateRfcRow(row.id, { packType: e.target.value })}>
                                   <option value="">—</option>
                                   {packTypeOptionsFor(row).map((type) => <option key={type} value={type}>{type}</option>)}
                                 </select>
                               </td>
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.cartons} onChange={(e) => updateRfcRow(row.id, { cartons: e.target.value })} /></td>
-                              <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.bottles} readOnly tabIndex={-1} title="Calculated: Pack Size × Cartons" aria-label="RFC bottles" /></td>
+                              <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.bottles} readOnly tabIndex={-1} title="Calculated: Pack Size × Cartons" aria-label="Returned Stock bottles" /></td>
                               <td className="prm-input-cell">
                                 <CellDefectsDropdown
                                   cellKey={`rfc:${row.id}`}
@@ -6007,9 +6007,9 @@ export const ResortingModule: React.FC = () => {
                                 />
                               </td>
                               <td className="prm-input-cell"><input type="date" className="prm-grid-progress-input" value={row.resortingDate} onChange={(e) => updateRfcRow(row.id, { resortingDate: e.target.value })} /></td>
-                              <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.okQty} onChange={(e) => commitCartonField('okQty', e.target.value, row.rejected, row.cartons, (patch) => updateRfcRow(row.id, patch))} title="OK Qty in cartons" aria-label="RFC OK Qty in cartons" /></td>
-                              <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.rejected} onChange={(e) => commitCartonField('rejected', e.target.value, row.okQty, row.cartons, (patch) => updateRfcRow(row.id, patch))} title="Rejected in cartons" aria-label="RFC rejected in cartons" /></td>
-                              <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.balance} readOnly tabIndex={-1} title="Calculated: Cartons − (OK Qty + Rejected)" aria-label="RFC balance in cartons" /></td>
+                              <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.okQty} onChange={(e) => commitCartonField('okQty', e.target.value, row.rejected, row.cartons, (patch) => updateRfcRow(row.id, patch))} title="OK Qty in cartons" aria-label="Returned Stock OK Qty in cartons" /></td>
+                              <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.rejected} onChange={(e) => commitCartonField('rejected', e.target.value, row.okQty, row.cartons, (patch) => updateRfcRow(row.id, patch))} title="Rejected in cartons" aria-label="Returned Stock rejected in cartons" /></td>
+                              <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.balance} readOnly tabIndex={-1} title="Calculated: Cartons − (OK Qty + Rejected)" aria-label="Returned Stock balance in cartons" /></td>
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.remarks} onChange={(e) => updateRfcRow(row.id, { remarks: e.target.value })} /></td>
                             </tr>
                             {chain.map((child) => (
@@ -6026,12 +6026,12 @@ export const ResortingModule: React.FC = () => {
                                 <td className="prm-input-cell">
                                   <span className="prm-continuation-date">
                                     <CornerDownRight size={10} strokeWidth={2.5} aria-hidden="true" className="prm-date-arrow" />
-                                    <input type="date" className="prm-grid-progress-input" value={child.date} onChange={(e) => updateInputContinuation(row.id, child.depth, child.openingCartons, { date: e.target.value })} aria-label="RFC continuation date" />
+                                    <input type="date" className="prm-grid-progress-input" value={child.date} onChange={(e) => updateInputContinuation(row.id, child.depth, child.openingCartons, { date: e.target.value })} aria-label="Returned Stock continuation date" />
                                   </span>
                                 </td>
-                                <td className="prm-input-cell"><input className="prm-grid-progress-input" value={child.okQty > 0 ? String(child.okQty) : ''} onChange={(e) => commitCartonField('okQty', e.target.value, String(child.rejected), String(child.openingCartons), (patch) => updateInputContinuation(row.id, child.depth, child.openingCartons, { ...(patch.okQty !== undefined ? { okQty: asNum(patch.okQty) } : {}), ...(patch.rejected !== undefined ? { rejected: asNum(patch.rejected) } : {}) }))} title="OK Qty in cartons" aria-label="RFC continuation OK Qty in cartons" /></td>
-                                <td className="prm-input-cell"><input className="prm-grid-progress-input" value={child.rejected > 0 ? String(child.rejected) : ''} onChange={(e) => commitCartonField('rejected', e.target.value, String(child.okQty), String(child.openingCartons), (patch) => updateInputContinuation(row.id, child.depth, child.openingCartons, { ...(patch.okQty !== undefined ? { okQty: asNum(patch.okQty) } : {}), ...(patch.rejected !== undefined ? { rejected: asNum(patch.rejected) } : {}) }))} title="Rejected in cartons" aria-label="RFC continuation rejected in cartons" /></td>
-                                <td className="prm-input-cell"><input className="prm-grid-progress-input" value={String(child.balance)} readOnly tabIndex={-1} title="Calculated: Opening Cartons − (OK Qty + Rejected)" aria-label="RFC continuation balance in cartons" /></td>
+                                <td className="prm-input-cell"><input className="prm-grid-progress-input" value={child.okQty > 0 ? String(child.okQty) : ''} onChange={(e) => commitCartonField('okQty', e.target.value, String(child.rejected), String(child.openingCartons), (patch) => updateInputContinuation(row.id, child.depth, child.openingCartons, { ...(patch.okQty !== undefined ? { okQty: asNum(patch.okQty) } : {}), ...(patch.rejected !== undefined ? { rejected: asNum(patch.rejected) } : {}) }))} title="OK Qty in cartons" aria-label="Returned Stock continuation OK Qty in cartons" /></td>
+                                <td className="prm-input-cell"><input className="prm-grid-progress-input" value={child.rejected > 0 ? String(child.rejected) : ''} onChange={(e) => commitCartonField('rejected', e.target.value, String(child.okQty), String(child.openingCartons), (patch) => updateInputContinuation(row.id, child.depth, child.openingCartons, { ...(patch.okQty !== undefined ? { okQty: asNum(patch.okQty) } : {}), ...(patch.rejected !== undefined ? { rejected: asNum(patch.rejected) } : {}) }))} title="Rejected in cartons" aria-label="Returned Stock continuation rejected in cartons" /></td>
+                                <td className="prm-input-cell"><input className="prm-grid-progress-input" value={String(child.balance)} readOnly tabIndex={-1} title="Calculated: Opening Cartons − (OK Qty + Rejected)" aria-label="Returned Stock continuation balance in cartons" /></td>
                                 <td className="prm-input-cell"><input className="prm-grid-progress-input" value={child.remarks} onChange={(e) => updateInputContinuation(row.id, child.depth, child.openingCartons, { remarks: e.target.value })} /></td>
                               </tr>
                             ))}
