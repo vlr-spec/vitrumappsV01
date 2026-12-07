@@ -162,9 +162,7 @@ const DefectDropdown: React.FC<{
     }))
     .filter((g) => g.items.length > 0);
 
-  const MAX_TAGS = 2;
-  const visible = selected.slice(0, MAX_TAGS);
-  const extra = selected.length - MAX_TAGS;
+  const visible = selected;
 
   return (
     <div style={{ position: 'relative', width: '100%', minWidth: 0 }}>
@@ -177,10 +175,9 @@ const DefectDropdown: React.FC<{
         style={{
           display: 'flex',
           alignItems: 'center',
-          gap: '3px',
-          height: '24px',
+          flexWrap: 'wrap',
+          gap: '2px 3px',
           minHeight: '24px',
-          maxHeight: '24px',
           padding: '1px 5px',
           border: `1px solid ${isOpen ? '#2563eb' : '#cbd5e1'}`,
           borderRadius: '4px',
@@ -191,7 +188,6 @@ const DefectDropdown: React.FC<{
           transition: 'border-color 0.15s',
           boxSizing: 'border-box',
           overflow: 'hidden',
-          whiteSpace: 'nowrap',
         }}
       >
         {selected.length === 0 ? (
@@ -219,15 +215,12 @@ const DefectDropdown: React.FC<{
                     fontWeight: 500,
                     lineHeight: '18px',
                     height: '18px',
-                    maxWidth: '75px',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
                     flexShrink: 0,
                   }}
                   title={d}
                 >
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{d}</span>
+                  <span>{d}</span>
                   <span
                     onMouseDown={(e) => {
                       e.stopPropagation();
@@ -240,25 +233,6 @@ const DefectDropdown: React.FC<{
                 </span>
               );
             })}
-            {extra > 0 && (
-              <span
-                style={{
-                  fontSize: '9.5px',
-                  color: '#2563eb',
-                  fontWeight: 600,
-                  backgroundColor: '#eff6ff',
-                  border: '1px solid #bfdbfe',
-                  borderRadius: '3px',
-                  padding: '0 4px',
-                  lineHeight: '18px',
-                  height: '18px',
-                  whiteSpace: 'nowrap',
-                  flexShrink: 0,
-                }}
-              >
-                +{extra} more
-              </span>
-            )}
           </>
         )}
         <span style={{ marginLeft: 'auto', color: '#94a3b8', fontSize: '10px', paddingLeft: '4px', flexShrink: 0 }}>▾</span>
@@ -591,20 +565,20 @@ const EXPORT_COLUMN_WIDTHS: Record<string, number> = {
  * sheet width instead of stretching the narrow numeric columns.
  */
 const PDI_TABLE_COLUMNS: DetailColumn[] = [
-  { label: '', width: '40px' },
-  { label: 'Date', width: '125px' },
-  { label: 'Batch ID', width: '120px' },
-  { label: 'Bottle Name', width: '180px' },
-  { label: 'Pack Size', width: '80px' },
-  { label: 'Pack Type', width: '80px' },
-  { label: 'Cartons', width: '80px' },
-  { label: 'Bottles', width: '85px' },
-  { label: 'Defects', width: '150px' },
-  { label: 'Resorting Date', width: '135px' },
-  { label: 'OK Qty (Cartons)', width: '95px' },
-  { label: 'Rejected (Cartons)', width: '95px' },
-  { label: 'Balance (Cartons)', width: '95px' },
-  { label: 'Remarks', width: '160px' },
+  { label: '', width: '36px' },
+  { label: 'Date', width: '110px' },
+  { label: 'Batch ID', width: '105px' },
+  { label: 'Bottle Name', width: '150px' },
+  { label: 'Pack Size', width: '70px' },
+  { label: 'Pack Type', width: '70px' },
+  { label: 'Cartons', width: '65px' },
+  { label: 'Bottles', width: '75px' },
+  { label: 'Defects', width: '240px' },
+  { label: 'Resorting Date', width: '115px' },
+  { label: 'OK Qty (Cartons)', width: '80px' },
+  { label: 'Rejected (Cartons)', width: '80px' },
+  { label: 'Balance (Cartons)', width: '80px' },
+  { label: 'Remarks', width: '33px' },
 ];
 
 const PACKING_CONVERSION_TABLE_COLUMNS: DetailColumn[] = [

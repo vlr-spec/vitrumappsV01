@@ -3413,8 +3413,7 @@ const RePackingReport: React.FC<{
                             <td style={numCellTd(8, NUMBERING_COLUMNS.length)}>
                               <CellTextInput
                                 value={cellValue(numberingValues, key, 'sectionNo', isDbRow ? (row.dbEntry.section_no || '') : '')}
-                                onChange={(v) => setNumberingCell(key, 'sectionNo', v)}
-                                placeholder="F12"
+                                onChange={(v) => setNumberingCell(key, 'sectionNo', v.toUpperCase())}
                                 style={NUMBERING_INPUT_STYLE}
                                 disabled={!canEdit}
                               />
@@ -3760,7 +3759,7 @@ const RePackingReport: React.FC<{
                             <td style={sqcCellTd(10, SQC_COLUMNS.length)}>
                               <CellTextInput
                                 value={cellValue(sqcValues, key, 'section', isDbRow ? (row.dbEntry.section_no || '') : '')}
-                                onChange={(v) => setSqcCell(key, 'section', v)}
+                                onChange={(v) => setSqcCell(key, 'section', v.toUpperCase())}
                                 style={SQC_INPUT_STYLE}
                                 disabled={!canEdit}
                               />
