@@ -110,13 +110,23 @@ const NUMBERING_COLUMNS = [
   'Remarks',
 ];
 
+const STACKED_PACK_HEADERS: Record<string, [string, string]> = {
+  'Pack Type': ['Pack', 'Type'],
+  'Pack Size': ['Pack', 'Size'],
+};
+
+const renderColumnHeader = (col: string): React.ReactNode => {
+  const stacked = STACKED_PACK_HEADERS[col];
+  return stacked ? <>{stacked[0]}<br />{stacked[1]}</> : col;
+};
+
 /** Numbering table: column min-widths for the header cells. */
 const NUMBERING_COL_WIDTHS: Record<string, string> = {
   'Job Name': '160px',
-  'Pack Type': '70px',
+  'Pack Type': '58px',
   'Shift': '60px',
   'Time': '70px',
-  'Pack Size': '60px',
+  'Pack Size': '56px',
   'Cartons': '60px',
   'Defects': '200px',
   'Mould': '70px',
@@ -129,17 +139,17 @@ const NUMBERING_COL_WIDTHS: Record<string, string> = {
  *  horizontal space (sums to 100.0%). */
 const NUMBERING_COL_PERCENTS: Record<string, string> = {
   'Job Name': '13.0%',
-  'Pack Type': '6.0%',
+  'Pack Type': '5.0%',
   'Shift': '5.0%',
   'Time': '8%',
-  'Pack Size': '5.0%',
+  'Pack Size': '4.5%',
   'Cartons': '5.0%',
   'Defective Bottles': '7.5%',
   'Defects': '18.0%',
   'Mould': '5.5%',
   'SECTION': '5.5%',
   'Checker Name': '8.5%',
-  'Remarks': '13%',
+  'Remarks': '14.5%',
 };
 
 /** Numbering table: 0-based column indices that end a visual section
@@ -159,16 +169,16 @@ const SQC_COL_PERCENTS: Record<string, string> = {
   'Shift': '5.0%',
   'Time': '8%',
   'Job Name': '13.0%',
-  'Pack Type': '5.5%',
+  'Pack Type': '4.8%',
   'Lot No.': '5.5%',
-  'Pack Size': '5.0%',
+  'Pack Size': '4.5%',
   'Cartons': '5.0%',
   'Defective Bottles': '7.0%',
   'Defects': '16.0%',
   'Mould': '5.5%',
   'Section': '5.5%',
   'Checker Name': '7.5%',
-  'Remarks': '11.5%',
+  'Remarks': '12.7%',
 };
 
 /** SQC/QC HOLD table: pixel minimums for the header cells. */
@@ -176,9 +186,9 @@ const SQC_COL_WIDTHS: Record<string, string> = {
   'Shift': '60px',
   'Time': '70px',
   'Job Name': '160px',
-  'Pack Type': '70px',
+  'Pack Type': '58px',
   'Lot No.': '70px',
-  'Pack Size': '60px',
+  'Pack Size': '56px',
   'Cartons': '60px',
   'Bottle': '75px',
   'Defects': '190px',
@@ -1582,19 +1592,19 @@ const emptyStateTd = (colSpan: number): React.CSSProperties => ({
 });
 
 /** Numbering table header cell — dark grid borders, bold labels on the blue header strip. */
-const numThStyle = (colIndex: number, total: number, minWidth?: string, align: 'left' | 'center' = 'center'): React.CSSProperties => {
+const numThStyle = (colIndex: number, total: number, minWidth?: string, align: 'left' | 'center' = 'center', stacked = false): React.CSSProperties => {
   return {
-    padding: '7px 6px',
+    padding: stacked ? '5px 4px' : '7px 6px',
     color: C.headerText,
     fontWeight: 700,
     fontSize: '11px',
     letterSpacing: '0.03em',
     textTransform: 'uppercase',
     border: `1px solid ${C.tableBorder}`,
-    lineHeight: 1.3,
+    lineHeight: stacked ? 1.12 : 1.3,
     verticalAlign: 'middle',
     backgroundColor: C.headerBg,
-    whiteSpace: 'nowrap',
+    whiteSpace: stacked ? 'normal' : 'nowrap',
     minWidth: minWidth ?? '70px',
     textAlign: align,
     boxSizing: 'border-box',
@@ -1617,19 +1627,19 @@ const numCellTd = (colIndex: number, total: number, align: 'left' | 'center' = '
 };
 
 /** SQC/QC HOLD header cell — dark grid borders, bold labels on the blue header strip. */
-const sqcThStyle = (colIndex: number, total: number, minWidth?: string, align: 'left' | 'center' = 'center'): React.CSSProperties => {
+const sqcThStyle = (colIndex: number, total: number, minWidth?: string, align: 'left' | 'center' = 'center', stacked = false): React.CSSProperties => {
   return {
-    padding: '7px 6px',
+    padding: stacked ? '5px 4px' : '7px 6px',
     color: C.headerText,
     fontWeight: 700,
     fontSize: '11px',
     letterSpacing: '0.03em',
     textTransform: 'uppercase',
     border: `1px solid ${C.tableBorder}`,
-    lineHeight: 1.3,
+    lineHeight: stacked ? 1.12 : 1.3,
     verticalAlign: 'middle',
     backgroundColor: C.headerBg,
-    whiteSpace: 'nowrap',
+    whiteSpace: stacked ? 'normal' : 'nowrap',
     minWidth: minWidth ?? '70px',
     textAlign: align,
     boxSizing: 'border-box',
@@ -3197,7 +3207,7 @@ const RePackingReport: React.FC<{
                       ))}
                     </colgroup>
                     <thead>
-                      <tr style={{ backgroundColor: C.headerBg, height: '34px' }}>
+                      <tr style={{ backgroundColor: C.headerBg, height: '38px' }}>
                         {NUMBERING_COLUMNS.map((col, idx) => (
                           <th
                             key={col}
@@ -3205,10 +3215,11 @@ const RePackingReport: React.FC<{
                               idx,
                               NUMBERING_COLUMNS.length,
                               NUMBERING_COL_WIDTHS[col],
-                              col === 'Job Name' || col === 'Checker Name' ? 'left' : 'center'
+                              col === 'Job Name' || col === 'Checker Name' ? 'left' : 'center',
+                              Boolean(STACKED_PACK_HEADERS[col])
                             )}
                           >
-                            {col}
+                            {renderColumnHeader(col)}
                           </th>
                         ))}
                       </tr>
@@ -3525,7 +3536,7 @@ const RePackingReport: React.FC<{
                       ))}
                     </colgroup>
                     <thead>
-                      <tr style={{ backgroundColor: C.headerBg, height: '34px' }}>
+                      <tr style={{ backgroundColor: C.headerBg, height: '38px' }}>
                         {SQC_COLUMNS.map((col, idx) => (
                           <th
                             key={col}
@@ -3533,10 +3544,11 @@ const RePackingReport: React.FC<{
                               idx,
                               SQC_COLUMNS.length,
                               SQC_COL_WIDTHS[col],
-                              col === 'Job Name' || col === 'Checker Name' ? 'left' : 'center'
+                              col === 'Job Name' || col === 'Checker Name' ? 'left' : 'center',
+                              Boolean(STACKED_PACK_HEADERS[col])
                             )}
                           >
-                            {col}
+                            {renderColumnHeader(col)}
                           </th>
                         ))}
                       </tr>

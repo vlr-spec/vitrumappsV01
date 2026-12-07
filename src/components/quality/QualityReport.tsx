@@ -1989,6 +1989,22 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
     gap: '3px',
     lineHeight: 1.35,
   };
+  /** Compact 2-line header labels for narrow Pack Type/Size columns. */
+  const packHeader = (label: 'Pack Type' | 'Pack Size'): React.ReactNode =>
+    label === 'Pack Type' ? (
+      <>
+        Pack
+        <br />
+        Type
+      </>
+    ) : (
+      <>
+        Pack
+        <br />
+        Size
+      </>
+    );
+
   /** One aligned value per breakdown line, or '—' when there is no breakdown. */
   const renderPackStack = (
     lines: JobPackLine[],
@@ -2337,16 +2353,16 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
             >
               <colgroup>
                 <col style={{ width: '5%' }} />
-                <col style={{ width: '18%' }} />
-                <col style={{ width: '8%' }} />
+                <col style={{ width: '22.5%' }} />
+                <col style={{ width: '6.5%' }} />
                 <col style={{ width: '5%' }} />
                 <col style={{ width: '5%' }} />
                 <col style={{ width: '5%' }} />
-                <col style={{ width: '8%' }} />
+                <col style={{ width: '6.5%' }} />
                 <col style={{ width: '5%' }} />
                 <col style={{ width: '5%' }} />
                 <col style={{ width: '5%' }} />
-                <col style={{ width: '8%' }} />
+                <col style={{ width: '6.5%' }} />
                 <col style={{ width: '5%' }} />
                 <col style={{ width: '5%' }} />
                 <col style={{ width: '5%' }} />
@@ -2409,11 +2425,15 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
                         style={{
                           ...swThBottom(),
                           borderLeft: '2px solid #93c5fd',
+                          lineHeight: 1.12,
+                          padding: '6px 4px',
                         }}
                       >
-                        Pack Type
+                        {packHeader('Pack Type')}
                       </th>
-                      <th style={swThBottom()}>Pack Size</th>
+                      <th style={{ ...swThBottom(), lineHeight: 1.12, padding: '6px 4px' }}>
+                        {packHeader('Pack Size')}
+                      </th>
                       <th style={swThBottom()}>Cartons</th>
                       <th style={swThBottom()}>Bottles</th>
                     </React.Fragment>
@@ -2926,12 +2946,20 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
                     <th rowSpan={2} style={{ ...swThBottom(true), fontSize: '12px', width: '140px', borderLeft: '2px solid #93c5fd' }}>Production to Date</th>
                   </tr>
                   <tr>
-                    <th style={{ ...swThBottom(), fontSize: '12px', width: '76px', borderLeft: '2px solid #93c5fd' }}>Pack Type</th>
-                    <th style={{ ...swThBottom(), fontSize: '12px', width: '68px' }}>Pack Size</th>
+                    <th style={{ ...swThBottom(), fontSize: '12px', width: '62px', borderLeft: '2px solid #93c5fd', lineHeight: 1.12, padding: '6px 4px' }}>
+                      {packHeader('Pack Type')}
+                    </th>
+                    <th style={{ ...swThBottom(), fontSize: '12px', width: '56px', lineHeight: 1.12, padding: '6px 4px' }}>
+                      {packHeader('Pack Size')}
+                    </th>
                     <th style={{ ...swThBottom(), fontSize: '12px', width: '76px' }}>Cartons</th>
                     <th style={{ ...swThBottom(), fontSize: '12px', width: '88px' }}>Bottles</th>
-                    <th style={{ ...swThBottom(), fontSize: '12px', width: '96px', borderLeft: '2px solid #93c5fd' }}>Pack Type</th>
-                    <th style={{ ...swThBottom(), fontSize: '12px', width: '68px' }}>Pack Size</th>
+                    <th style={{ ...swThBottom(), fontSize: '12px', width: '66px', borderLeft: '2px solid #93c5fd', lineHeight: 1.12, padding: '6px 4px' }}>
+                      {packHeader('Pack Type')}
+                    </th>
+                    <th style={{ ...swThBottom(), fontSize: '12px', width: '56px', lineHeight: 1.12, padding: '6px 4px' }}>
+                      {packHeader('Pack Size')}
+                    </th>
                     <th style={{ ...swThBottom(), fontSize: '12px', width: '96px' }}>Cartons</th>
                     <th style={{ ...swThBottom(true), fontSize: '12px', width: '84px' }}>Bottles</th>
                   </tr>
