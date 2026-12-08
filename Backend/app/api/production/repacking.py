@@ -21,6 +21,7 @@ from app.schemas.repacking import (
     NumberingEntryResponse,
     NumberingSaveRequest,
     RepackingDataResponse,
+    RepackingEntryBatchSaveRequest,
     RepackingEntryCreate,
     RepackingEntryResponse,
     RepackingEntryUpdate,
@@ -29,6 +30,10 @@ from app.schemas.repacking import (
     SqcQcHoldEntryResponse,
     SqcQcHoldSaveRequest,
     format_time_display,
+)
+from app.services.entry_batch_validation import (
+    parse_ymd_date,
+    validate_entry_day_chain,
 )
 
 logger = logging.getLogger(__name__)
@@ -1384,7 +1389,7 @@ def _fetch_sqc_by_ids(db: Session, entry_ids: List[int]) -> List[SqcQcHoldEntryR
 # ---------------------------------------------------------------------------
 
 _REPACKING_ENTRY_COLUMNS = [
-    "entry_date", "batch_id", "bottle_id", "pack_size", "pack_type",
+    "entry_id", "entry_date", "batch_id", "bottle_id", "pack_size", "pack_type",
     "cartons", "resorting_date", "ok_qty", "rejected", "remarks", "status",
 ]
 
@@ -1400,10 +1405,11 @@ def _iso_value(value) -> Optional[str]:
 
 
 def _sanitize_repacking_entry_fields(data: dict) -> dict:
-    """Trim the free-text columns; blank text becomes NULL."""
+    """Trim NOT NULL free-text columns in sqc.repacking_entries (empty stays '')."""
     for field in ("batch_id", "pack_type", "remarks"):
         if field in data:
-            data[field] = _clean_optional_str(data[field])
+            val = data[field]
+            data[field] = "" if val is None else str(val).strip()
     return data
 
 
@@ -1448,14 +1454,14 @@ def _repacking_entry_select(where_clause: str = "", pagination_clause: str = "")
     bottle_table = _production_table("bottle_master")
     return f"""
         SELECT
-            e.id, e.entry_date, e.batch_id, e.bottle_id, b.bottle_name,
+            e.id, e.entry_id, e.entry_date, e.batch_id, e.bottle_id, b.bottle_name,
             e.pack_size, e.pack_type, e.cartons, e.bottles,
             e.resorting_date, e.ok_qty, e.rejected, e.balance,
             e.remarks, e.status, e.created_at, e.updated_at
         FROM {entry_table} e
         LEFT JOIN {bottle_table} b ON b.bottle_id = e.bottle_id
         {where_clause}
-        ORDER BY e.entry_date ASC, e.batch_id ASC, e.id ASC
+        ORDER BY e.entry_date ASC, e.entry_id ASC, e.resorting_date ASC, e.id ASC
         {pagination_clause}
     """
 
@@ -1463,6 +1469,7 @@ def _repacking_entry_select(where_clause: str = "", pagination_clause: str = "")
 def _row_to_repacking_entry_response(r) -> RepackingEntryResponse:
     return RepackingEntryResponse(
         id=str(r["id"]),
+        entry_id=str(r.get("entry_id") or ""),
         entry_date=_iso_value(r["entry_date"]),
         batch_id=r["batch_id"],
         bottle_id=int(r["bottle_id"]) if r["bottle_id"] is not None else None,
@@ -1538,13 +1545,14 @@ def get_repacking_entries(
 
     if status_filter:
         normalized_status = status_filter.strip().lower()
-        if normalized_status not in _REPACKING_ENTRY_STATUSES:
-            raise HTTPException(
-                status_code=400,
-                detail="status must be 'pending' or 'completed'.",
-            )
-        conditions.append("{alias}.status = :status")
-        params["status"] = normalized_status
+        if normalized_status != "all":
+            if normalized_status not in _REPACKING_ENTRY_STATUSES:
+                raise HTTPException(
+                    status_code=400,
+                    detail="status must be 'pending', 'completed', or 'all'.",
+                )
+            conditions.append("{alias}.status = :status")
+            params["status"] = normalized_status
 
     pagination_parts: List[str] = []
     if limit is not None:
@@ -1564,6 +1572,205 @@ def get_repacking_entries(
         params,
     ).mappings().all()
     return [_row_to_repacking_entry_response(r) for r in results]
+
+
+def _fetch_repacking_entries_by_entry_id(
+    db: Session, entry_id: str
+) -> List[RepackingEntryResponse]:
+    entry_table = _sqc_table("repacking_entries")
+    bottle_table = _production_table("bottle_master")
+    rows = db.execute(
+        text(
+            f"""
+            SELECT
+                e.id, e.entry_id, e.entry_date, e.batch_id, e.bottle_id, b.bottle_name,
+                e.pack_size, e.pack_type, e.cartons, e.bottles,
+                e.resorting_date, e.ok_qty, e.rejected, e.balance,
+                e.remarks, e.status, e.created_at, e.updated_at
+            FROM {entry_table} e
+            LEFT JOIN {bottle_table} b ON b.bottle_id = e.bottle_id
+            WHERE e.entry_id = :entry_id
+            ORDER BY e.resorting_date ASC, e.id ASC
+            """
+        ),
+        {"entry_id": entry_id},
+    ).mappings().all()
+    return [_row_to_repacking_entry_response(r) for r in rows]
+
+
+@router.post("/entries/save", response_model=List[RepackingEntryResponse])
+def save_repacking_entry_batch(
+    payload: RepackingEntryBatchSaveRequest,
+    db: Session = Depends(get_db),
+    current_user: AuthUser = Depends(require_module_edit(MODULE_QUALITY_CONTROL)),
+):
+    """Create or sync all daily rows sharing one Repacking entry_id in one transaction."""
+    entry_table = _sqc_table("repacking_entries")
+    now_dt = datetime.now(timezone.utc)
+
+    if payload.entry_date is None:
+        raise HTTPException(status_code=400, detail="entry_date is required.")
+    parsed_entry_date = parse_ymd_date(payload.entry_date, "entry_date")
+    if payload.bottle_id <= 0:
+        raise HTTPException(status_code=400, detail="bottle_id must be greater than 0.")
+    _validate_references(db, bottle_id=payload.bottle_id)
+
+    status_value = str(payload.status or "pending").strip().lower()
+    if status_value not in _REPACKING_ENTRY_STATUSES:
+        raise HTTPException(status_code=400, detail="status must be 'pending' or 'completed'.")
+
+    validated_days = validate_entry_day_chain(
+        payload.days, is_completed=(status_value == "completed")
+    )
+
+    clean_batch_id = "" if payload.batch_id is None else str(payload.batch_id).strip()
+    clean_pack_type = "" if payload.pack_type is None else str(payload.pack_type).strip()
+    batch_entry_id = (
+        str(payload.entry_id).strip()
+        if payload.entry_id and str(payload.entry_id).strip()
+        else f"REP-{uuid.uuid4().hex[:12].upper()}"
+    )
+
+    existing_rows = db.execute(
+        text(
+            f"""
+            SELECT id FROM {entry_table}
+            WHERE entry_id = :entry_id
+            ORDER BY resorting_date ASC, id ASC
+            """
+        ),
+        {"entry_id": batch_entry_id},
+    ).fetchall()
+    existing_ids = [str(r[0]) for r in existing_rows]
+    existing_set = set(existing_ids)
+
+    seen_ids = set()
+    resolved_ids: List[Optional[str]] = []
+    for idx, day in enumerate(validated_days):
+        raw_id = day.row_id
+        if raw_id is None or str(raw_id).strip() == "":
+            resolved_ids.append(None)
+            continue
+        str_id = str(raw_id).strip()
+        if str_id not in existing_set:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Row id '{str_id}' does not belong to entry_id '{batch_entry_id}'.",
+            )
+        if str_id in seen_ids:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Duplicate row id '{str_id}' in days payload.",
+            )
+        seen_ids.add(str_id)
+        resolved_ids.append(str_id)
+
+    deleted_ids = [eid for eid in existing_ids if eid not in seen_ids]
+
+    try:
+        for idx, day in enumerate(validated_days):
+            row_id = resolved_ids[idx]
+            remarks_text = "" if day.remarks is None else str(day.remarks).strip()
+            if row_id is not None:
+                db.execute(
+                    text(
+                        f"""
+                        UPDATE {entry_table}
+                        SET
+                            entry_date = :entry_date,
+                            batch_id = :batch_id,
+                            bottle_id = :bottle_id,
+                            pack_size = :pack_size,
+                            pack_type = :pack_type,
+                            cartons = :cartons,
+                            resorting_date = :resorting_date,
+                            ok_qty = :ok_qty,
+                            rejected = :rejected,
+                            remarks = :remarks,
+                            status = :status,
+                            updated_at = :updated_at
+                        WHERE id = :id AND entry_id = :entry_id
+                        """
+                    ),
+                    {
+                        "id": row_id,
+                        "entry_id": batch_entry_id,
+                        "entry_date": parsed_entry_date,
+                        "batch_id": clean_batch_id,
+                        "bottle_id": payload.bottle_id,
+                        "pack_size": payload.pack_size,
+                        "pack_type": clean_pack_type,
+                        "cartons": day.cartons,
+                        "resorting_date": day.resorting_date,
+                        "ok_qty": day.ok_cartons,
+                        "rejected": day.rejected_cartons,
+                        "remarks": remarks_text,
+                        "status": status_value,
+                        "updated_at": now_dt,
+                    },
+                )
+            else:
+                new_row_id = uuid.uuid4().hex
+                db.execute(
+                    text(
+                        f"""
+                        INSERT INTO {entry_table} (
+                            id, entry_id, entry_date, batch_id, bottle_id, pack_size, pack_type,
+                            cartons, resorting_date, ok_qty, rejected, remarks, status,
+                            created_at, updated_at
+                        )
+                        VALUES (
+                            :id, :entry_id, :entry_date, :batch_id, :bottle_id, :pack_size, :pack_type,
+                            :cartons, :resorting_date, :ok_qty, :rejected, :remarks, :status,
+                            :created_at, :updated_at
+                        )
+                        """
+                    ),
+                    {
+                        "id": new_row_id,
+                        "entry_id": batch_entry_id,
+                        "entry_date": parsed_entry_date,
+                        "batch_id": clean_batch_id,
+                        "bottle_id": payload.bottle_id,
+                        "pack_size": payload.pack_size,
+                        "pack_type": clean_pack_type,
+                        "cartons": day.cartons,
+                        "resorting_date": day.resorting_date,
+                        "ok_qty": day.ok_cartons,
+                        "rejected": day.rejected_cartons,
+                        "remarks": remarks_text,
+                        "status": status_value,
+                        "created_at": now_dt,
+                        "updated_at": now_dt,
+                    },
+                )
+
+        for del_id in deleted_ids:
+            db.execute(
+                text(f"DELETE FROM {entry_table} WHERE id = :id AND entry_id = :entry_id"),
+                {"id": del_id, "entry_id": batch_entry_id},
+            )
+
+        db.add(
+            AuditLog(
+                user_id=current_user.employee_id,
+                action="SAVE_REPACKING_BATCH",
+                details=(
+                    f"Saved repacking entry_id={batch_entry_id} ({len(validated_days)} day(s), "
+                    f"deleted={len(deleted_ids)}, status={status_value})"
+                ),
+            )
+        )
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        logger.error(f"Failed to save repacking batch {batch_entry_id}: {exc}")
+        raise HTTPException(status_code=400, detail=f"Failed to save repacking batch: {exc}")
+
+    return _fetch_repacking_entries_by_entry_id(db, batch_entry_id)
 
 
 @router.get("/entries/{entry_id}", response_model=RepackingEntryResponse)
@@ -1594,12 +1801,26 @@ def create_repacking_entry(
     data = payload.model_dump()
     entry_id = str(data.pop("id", None) or "").strip() or uuid.uuid4().hex
     data = _sanitize_repacking_entry_fields(data)
+    data["entry_id"] = (
+        str(data.get("entry_id") or "").strip()
+        or f"REP-{uuid.uuid4().hex[:12].upper()}"
+    )
+    if data.get("entry_date") is None:
+        raise HTTPException(status_code=400, detail="entry_date is required.")
+    if data.get("bottle_id") is None:
+        raise HTTPException(status_code=400, detail="bottle_id is required.")
     if data.get("ok_qty") is None:
         data["ok_qty"] = 0
     if data.get("rejected") is None:
         data["rejected"] = 0
     if data.get("status") not in _REPACKING_ENTRY_STATUSES:
         raise HTTPException(status_code=422, detail="status must be 'pending' or 'completed'.")
+    if data["status"] == "completed" and data.get("cartons") is not None:
+        if int(data["cartons"]) - int(data["ok_qty"]) - int(data["rejected"]) != 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot mark repacking entry as 'completed' while balance is greater than 0.",
+            )
 
     _validate_references(db, bottle_id=data.get("bottle_id"))
     _validate_repacking_entry_amounts(
@@ -1659,12 +1880,24 @@ def update_repacking_entry(
     if "status" in data and data["status"] not in _REPACKING_ENTRY_STATUSES:
         raise HTTPException(status_code=422, detail="status must be 'pending' or 'completed'.")
 
+    if "entry_date" in data and data["entry_date"] is None:
+        raise HTTPException(status_code=400, detail="entry_date cannot be null.")
+    if "bottle_id" in data and data["bottle_id"] is None:
+        raise HTTPException(status_code=400, detail="bottle_id cannot be null.")
+
     # Validate against the MERGED row: columns the request does not send keep
     # their stored value.
     cartons = data["cartons"] if "cartons" in data else existing["cartons"]
     ok_qty = data["ok_qty"] if "ok_qty" in data else existing["ok_qty"]
     rejected = data["rejected"] if "rejected" in data else existing["rejected"]
+    merged_status = data["status"] if "status" in data else str(existing["status"] or "pending")
     _validate_repacking_entry_amounts(cartons, ok_qty, rejected)
+    if merged_status == "completed" and cartons is not None:
+        if int(cartons) - int(ok_qty or 0) - int(rejected or 0) != 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot mark repacking entry as 'completed' while balance is greater than 0.",
+            )
 
     if "bottle_id" in data:
         _validate_references(db, bottle_id=data.get("bottle_id"))
@@ -1699,6 +1932,55 @@ def update_repacking_entry(
         raise HTTPException(status_code=400, detail=f"Failed to update repacking entry: {exc}")
 
     return _fetch_repacking_entry_by_id(db, entry_id)
+
+
+@router.delete("/entries/by-entry/{batch_entry_id}")
+def delete_repacking_entries_by_entry_id(
+    batch_entry_id: str,
+    db: Session = Depends(get_db),
+    current_user: AuthUser = Depends(require_module_edit(MODULE_QUALITY_CONTROL)),
+):
+    """Delete every sqc.repacking_entries row that shares one entry_id."""
+    entry_table = _sqc_table("repacking_entries")
+
+    found = db.execute(
+        text(f"SELECT id FROM {entry_table} WHERE entry_id = :entry_id"),
+        {"entry_id": batch_entry_id},
+    ).fetchall()
+    if not found:
+        raise HTTPException(status_code=404, detail="Repacking entry not found")
+
+    try:
+        result = db.execute(
+            text(f"DELETE FROM {entry_table} WHERE entry_id = :entry_id"),
+            {"entry_id": batch_entry_id},
+        )
+        db.add(AuditLog(
+            user_id=current_user.employee_id,
+            action="DELETE_REPACKING_ENTRY_GROUP",
+            details=(
+                f"Deleted repacking entry_id={batch_entry_id} "
+                f"({len(found)} row(s))"
+            ),
+        ))
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        logger.error(
+            f"Failed to delete repacking entry_id {batch_entry_id}: {exc}"
+        )
+        raise HTTPException(
+            status_code=400,
+            detail=f"Failed to delete repacking entry: {exc}",
+        )
+
+    return {
+        "ok": True,
+        "message": f"Deleted repacking entry {batch_entry_id}",
+    }
 
 
 @router.delete("/entries/{entry_id}")

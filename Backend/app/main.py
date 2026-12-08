@@ -15,6 +15,9 @@ from app.api.production import quality_defects
 from app.api.production import quality_daily
 from app.api.production import repacking
 from app.api.production import resorting
+from app.api.production import packing_conversions
+from app.api.production import returned_stock
+from app.api.production import pdi
 from app.api import auth
 from app.api.auth import get_current_user
 
@@ -32,6 +35,9 @@ from app.models.holiday import HolidayMaster
 from app.models.packaging import PackagingMaster
 from app.models.quality import DefectMaster, HourlyProductionReport, ShiftMaster, ShiftAssignment, HourlyProduction, HourlyProductionDefect
 from app.models.repacking import RepackingNumbering, RepackingSqcQcHold, RepackingEntry
+from app.models.packing_conversion import PackingConversionHeader, PackingConversionLeg
+from app.models.returned_stock import ReturnedStockHeader, ReturnedStockDefect
+from app.models.pdi import PdiEntry
 
 # Auth schema models live on their own base so Base.metadata.create_all never
 # touches the server-provisioned auth.users / module_master / permissions tables.
@@ -190,6 +196,9 @@ app.include_router(quality_defects.router, prefix="/api/production/quality/defec
 app.include_router(quality_daily.router, prefix="/api/production/quality/daily", dependencies=[Depends(get_current_user)])
 app.include_router(repacking.router, prefix="/api/production/repacking", dependencies=[Depends(get_current_user)])
 app.include_router(resorting.router, prefix="/api/production/repacking", dependencies=[Depends(get_current_user)])
+app.include_router(packing_conversions.router, prefix="/api/production/repacking", dependencies=[Depends(get_current_user)])
+app.include_router(returned_stock.router, prefix="/api/production/repacking", dependencies=[Depends(get_current_user)])
+app.include_router(pdi.router, prefix="/api/production/repacking", dependencies=[Depends(get_current_user)])
 app.include_router(auth.router)
 
 

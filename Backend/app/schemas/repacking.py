@@ -1,5 +1,6 @@
 # pyrefly: ignore [missing-import]
 from pydantic import BaseModel, Field, field_validator
+from app.services.entry_batch_validation import EntryDayPayload
 from typing import List, Literal, Optional, Union
 from datetime import date, time, datetime
 
@@ -486,6 +487,7 @@ class RepackingEntryBase(BaseModel):
 class RepackingEntryCreate(RepackingEntryBase):
     # Optional: the API generates a UUID hex id when none is supplied.
     id: Optional[str] = None
+    entry_id: Optional[str] = None
 
 
 class RepackingEntryUpdate(BaseModel):
@@ -529,6 +531,7 @@ class RepackingEntryUpdate(BaseModel):
 
 class RepackingEntryResponse(BaseModel):
     id: str
+    entry_id: str
     entry_date: Optional[str] = None
     batch_id: Optional[str] = None
     bottle_id: Optional[int] = None
@@ -545,3 +548,24 @@ class RepackingEntryResponse(BaseModel):
     status: str = "pending"
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
+
+
+class RepackingEntryBatchSaveRequest(BaseModel):
+    entry_id: Optional[str] = None
+    entry_date: Union[date, str]
+    batch_id: Optional[str] = ""
+    bottle_id: int
+    pack_size: Optional[int] = Field(None, ge=0)
+    pack_type: Optional[str] = ""
+    status: RepackingEntryStatus = "pending"
+    days: List[EntryDayPayload] = Field(default_factory=list)
+
+    @field_validator("entry_date", mode="before")
+    @classmethod
+    def validate_batch_date(cls, v):
+        return _parse_optional_repacking_date(v)
+
+    @field_validator("bottle_id", "pack_size", mode="before")
+    @classmethod
+    def coerce_batch_ints(cls, v):
+        return _coerce_strict_optional_int(v)

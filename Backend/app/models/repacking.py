@@ -75,6 +75,7 @@ class RepackingEntry(Base):
     __table_args__ = (sqc_table_args(),)
 
     id = Column(Text, primary_key=True)
+    entry_id = Column(String, nullable=False, index=True)
     entry_date = Column(Date, nullable=True)
     batch_id = Column(Text, nullable=True)
     bottle_id = Column(Integer, ForeignKey(production_fk("bottle_master.bottle_id")), nullable=True)

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { CalendarDays, CornerDownRight, Download, Package, Plus, Printer, RefreshCw, Save, Search, X } from 'lucide-react';
+import { CalendarDays, CornerDownRight, Download, Package, Plus, Printer, RefreshCw, Save, Search, Trash2, X } from 'lucide-react';
 import { toast, Toaster } from 'sonner';
 import {
   repackingRepository,
@@ -9,6 +9,12 @@ import {
   BottleNameItem,
   ResortingLogRecord,
   ResortingLogSaveItem,
+  PackingConversionLegPayload,
+  PackingConversionRecord,
+  EntryDayPayload,
+  PdiRecord,
+  RepackingEntryRecord,
+  ReturnedStockRecord,
 } from '../../services/repackingRepository';
 import { qualityRepository } from '../../services/qualityRepository';
 import { planningRepository } from '../../services/planningRepository';
@@ -54,6 +60,7 @@ const INPUT_SHEET_ID_PREFIX: Record<InputSheetKind, string> = {
 
 /** Progress/date entered on one linked input-sheet continuation row. */
 interface InputContinuationState {
+  dbId?: number | string;
   date: string;
   okQty: number;
   rejected: number;
@@ -571,6 +578,8 @@ const dedupeReportRows = <T extends { kind: string; sourceKey: string }>(rows: T
 interface DetailColumn {
   label: string;
   width: string;
+  /** Leading checkbox column in the editable input sheets. */
+  checkbox?: boolean;
 }
 
 interface AllDataHeaderFilters {
@@ -648,7 +657,7 @@ const EXPORT_COLUMN_WIDTHS: Record<string, number> = {
  * sheet width instead of stretching the narrow numeric columns.
  */
 const PDI_TABLE_COLUMNS: DetailColumn[] = [
-  { label: '', width: '36px' },
+  { label: 'Complete', width: '60px', checkbox: true },
   { label: 'Date', width: '110px' },
   { label: 'Batch ID', width: '105px' },
   { label: 'Bottle Name', width: '150px' },
@@ -665,7 +674,7 @@ const PDI_TABLE_COLUMNS: DetailColumn[] = [
 ];
 
 const PACKING_CONVERSION_TABLE_COLUMNS: DetailColumn[] = [
-  { label: '', width: '40px' },
+  { label: 'Complete', width: '60px', checkbox: true },
   { label: 'Date', width: '115px' },
   { label: 'Batch ID', width: '110px' },
   { label: 'Bottle Name', width: '160px' },
@@ -684,7 +693,7 @@ const PACKING_CONVERSION_TABLE_COLUMNS: DetailColumn[] = [
 ];
 
 const RFC_TABLE_COLUMNS: DetailColumn[] = [
-  { label: '', width: '40px' },
+  { label: 'Complete', width: '60px', checkbox: true },
   { label: 'Date', width: '125px' },
   { label: 'Batch ID', width: '120px' },
   { label: 'Bottle Name', width: '180px' },
@@ -702,7 +711,7 @@ const RFC_TABLE_COLUMNS: DetailColumn[] = [
 
 /** New Repacking tab uses the same editable column layout as PDI and RFC. */
 const REPACKING_TABLE_COLUMNS: DetailColumn[] = [
-  { label: '', width: '40px' },
+  { label: 'Complete', width: '60px', checkbox: true },
   { label: 'Date', width: '125px' },
   { label: 'Batch ID', width: '120px' },
   { label: 'Bottle Name', width: '180px' },
@@ -718,8 +727,9 @@ const REPACKING_TABLE_COLUMNS: DetailColumn[] = [
 ];
 
 /** Narrowest width at which every declared column keeps its requested size. */
-const inputSheetMinWidth = (columns: DetailColumn[]): number =>
-  columns.reduce((total, column) => total + (parseInt(column.width, 10) || 0), 0);
+const inputSheetMinWidth = (columns: DetailColumn[], showDeleteColumn = false): number =>
+  columns.reduce((total, column) => total + (parseInt(column.width, 10) || 0), 0) +
+  (showDeleteColumn ? 36 : 0);
 
 /** YYYY-MM-DD → DD.MM.YYYY (the format printed in the SQC / QC HOLD header). */
 const toDisplayDate = (iso: string): string => {
@@ -1475,6 +1485,7 @@ const PRM_STYLES = `
 .prm-date-arrow { flex: 0 0 auto; width: 10px; height: 10px; color: #000000; }
 /* Continuation date input on the local input sheets sits beside its ↳ marker. */
 .prm-continuation-date { display: inline-flex; align-items: center; gap: 2px; width: 100%; min-width: 0; }
+.prm-continuation-date.prm-continuation-date--readonly { justify-content: center; width: auto; }
 .prm-continuation-date .prm-grid-progress-input { flex: 1 1 auto; min-width: 0; }
 /* Rows carrying unsaved edits are tinted so the changed row stands out from
    its neighbours. Declared after the continuation rules so an edited child row
@@ -2404,18 +2415,26 @@ const DetailTable: React.FC<{
  * column is left unsized so it absorbs spare width; every other column keeps
  * its exact pixel width from the table's column model.
  */
-const InputTableLayout: React.FC<{ prefix: string; columns: DetailColumn[] }> = ({
+const InputTableLayout: React.FC<{ prefix: string; columns: DetailColumn[]; showDeleteColumn?: boolean }> = ({
   prefix,
   columns,
+  showDeleteColumn = false,
 }) => (
   <>
     <colgroup>
       {columns.map((column, index) => (
         <col
           key={`${prefix}-col-${index}`}
-          style={index === columns.length - 1 ? undefined : { width: column.width }}
+          style={
+            column.label === 'Remarks' || column.label === 'Remark'
+              ? undefined
+              : { width: column.width }
+          }
         />
       ))}
+      {showDeleteColumn && (
+        <col key={`${prefix}-col-delete`} style={{ width: '36px' }} />
+      )}
     </colgroup>
     <thead>
       <tr className="prm-grid-group">
@@ -2427,9 +2446,27 @@ const InputTableLayout: React.FC<{ prefix: string; columns: DetailColumn[] }> = 
             {renderColumnHeader(column.label)}
           </th>
         ))}
+        {showDeleteColumn && <th key={`${prefix}-head-delete`} className="print:hidden" />}
       </tr>
     </thead>
   </>
+);
+
+/** Small delete control used only by the pending input sheets. */
+const InputRowDeleteButton: React.FC<{ onClick: () => void; disabled?: boolean }> = ({
+  onClick,
+  disabled = false,
+}) => (
+  <button
+    type="button"
+    onClick={onClick}
+    disabled={disabled}
+    aria-label="Delete row"
+    title="Delete row"
+    className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40"
+  >
+    <Trash2 size={14} />
+  </button>
 );
 
 /** Compact checkbox dropdown used by the All Data header filters. */
@@ -2563,42 +2600,130 @@ const allDataInputCell = (kind: InputSheetKind, label: string, row: Record<strin
   }
 };
 
-/** Read-only All Data table for the PDI / Packing Conversion / Repacking / RFC sheets. */
+/** Plain-text cell for one All Data continuation row under PDI / Repacking / Returned Stock. */
+const allDataContinuationCell = (label: string, child: InputContinuationRow): React.ReactNode => {
+  switch (label) {
+    case 'Resorting Date':
+      return (
+        <span className="prm-continuation-date prm-continuation-date--readonly">
+          <CornerDownRight size={10} strokeWidth={2.5} aria-hidden="true" className="prm-date-arrow" />
+          <span>{child.date ? formatEntryDate(child.date) : ''}</span>
+        </span>
+      );
+    case 'OK Qty (Cartons)':
+      return child.okQty > 0 ? String(child.okQty) : '';
+    case 'Rejected (Cartons)':
+      return child.rejected > 0 ? String(child.rejected) : '';
+    case 'Balance (Cartons)':
+      return String(child.balance);
+    case 'Remarks':
+      return child.remarks || '';
+    default:
+      return '';
+  }
+};
+
+/** Display values for one Packing Conversion continuation leg in a read-only sheet. */
+interface AllDataPackingLegView {
+  date: string;
+  repackSize: string;
+  repackType: string;
+  repackCartons: number;
+  okBottles: number;
+  rejectedBottles: number;
+  balanceBottles: number;
+  remark: string;
+}
+
+const allDataPackingLegCell = (label: string, leg: AllDataPackingLegView): React.ReactNode => {
+  switch (label) {
+    case 'Date':
+      return (
+        <span className="prm-continuation-date prm-continuation-date--readonly">
+          <CornerDownRight size={10} strokeWidth={2.5} aria-hidden="true" className="prm-date-arrow" />
+          <span>{leg.date ? formatEntryDate(leg.date) : ''}</span>
+        </span>
+      );
+    case 'Repack Size': return leg.repackSize;
+    case 'Repack Type': return leg.repackType;
+    case 'Repack Cartons': return leg.repackCartons > 0 ? String(leg.repackCartons) : '';
+    case 'OK Qty (Bottles)': return leg.okBottles > 0 ? String(leg.okBottles) : '';
+    case 'Rejected (Bottles)': return leg.rejectedBottles > 0 ? String(leg.rejectedBottles) : '';
+    case 'Balance (Bottles)': return String(leg.balanceBottles);
+    case 'Remark': return leg.remark;
+    default: return '';
+  }
+};
+
+const allDataPackingLegRow = (
+  key: string,
+  leg: AllDataPackingLegView,
+  columns: DetailColumn[]
+): React.ReactNode => (
+  <tr key={key} className="prm-continuation-row">
+    {columns.map((column, index) => (
+      <td key={`${key}-${index}`} className="prm-input-cell">
+        {allDataPackingLegCell(column.label, leg)}
+      </td>
+    ))}
+  </tr>
+);
+
+/** Read-only table for PDI / Packing Conversion / Repacking / RFC in All Data and Completed. */
 const AllDataReadOnlySheet: React.FC<{
   kind: InputSheetKind;
   title: string;
   columns: DetailColumn[];
   rows: ReadonlyArray<unknown>;
   emptyMessage: string;
-}> = ({ kind, title, columns, rows, emptyMessage }) => (
-  <div className="prm-report-left w-full min-w-0 overflow-x-auto">
-    <div className="mb-2 flex items-center justify-between">
-      <div className="text-sm font-bold text-slate-800">{title}</div>
+  getContinuationRows?: (row: unknown) => InputContinuationRow[];
+  renderExtraRows?: (row: unknown) => React.ReactNode;
+}> = ({ kind, title, columns, rows, emptyMessage, getContinuationRows, renderExtraRows }) => {
+  // The editable sheets reserve column 0 for the checkbox; read-only views omit it.
+  const displayColumns = columns[0]?.checkbox ? columns.slice(1) : columns;
+  return (
+    <div className="prm-report-left w-full min-w-0 overflow-x-auto">
+      <div className="mb-2 flex items-center justify-between">
+        <div className="text-sm font-bold text-slate-800">{title}</div>
+      </div>
+      <table
+        className="prm-grid prm-grid--sqc prm-input-sheet table-fixed w-full text-xs"
+        style={{ minWidth: inputSheetMinWidth(displayColumns) }}
+      >
+        <InputTableLayout prefix={`all-${kind}`} columns={displayColumns} />
+        <tbody>
+          {rows.length === 0 ? (
+            <tr><td colSpan={displayColumns.length} className="prm-input-cell">{emptyMessage}</td></tr>
+          ) : rows.map((rawRow) => {
+            const row = rawRow as Record<string, unknown>;
+            const childRows = getContinuationRows ? getContinuationRows(rawRow) : [];
+            return (
+              <React.Fragment key={String(row.id)}>
+                <tr>
+                  {displayColumns.map((column, index) => (
+                    <td key={`${kind}-all-${index}`} className="prm-input-cell">
+                      {allDataInputCell(kind, column.label, row)}
+                    </td>
+                  ))}
+                </tr>
+                {childRows.map((child) => (
+                  <tr key={child.key} className="prm-continuation-row">
+                    {displayColumns.map((column, index) => (
+                      <td key={`${child.key}-all-${index}`} className="prm-input-cell">
+                        {allDataContinuationCell(column.label, child)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+                {renderExtraRows ? renderExtraRows(rawRow) : null}
+              </React.Fragment>
+            );
+          })}
+        </tbody>
+      </table>
     </div>
-    <table
-      className="prm-grid prm-grid--sqc prm-input-sheet table-fixed w-full text-xs"
-      style={{ minWidth: inputSheetMinWidth(columns) }}
-    >
-      <InputTableLayout prefix={`all-${kind}`} columns={columns} />
-      <tbody>
-        {rows.length === 0 ? (
-          <tr><td colSpan={columns.length} className="prm-input-cell">{emptyMessage}</td></tr>
-        ) : rows.map((rawRow) => {
-          const row = rawRow as Record<string, unknown>;
-          return (
-            <tr key={String(row.id)}>
-              {columns.map((column, index) => (
-                <td key={`${kind}-all-${index}`} className="prm-input-cell">
-                  {allDataInputCell(kind, column.label, row)}
-                </td>
-              ))}
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
-  </div>
-);
+  );
+};
 
 /**
  * Searchable Bottle Name picker for the PDI / Packing Conversion / Repacking /
@@ -2851,6 +2976,7 @@ export const ResortingModule: React.FC = () => {
   }, [selectedLog.kind]);
   /** Defect master is still used to colour the inline Reason badges. */
   const [defectGroups, setDefectGroups] = useState<DefectGroup[]>([]);
+  const [defectIdByName, setDefectIdByName] = useState<Map<string, number>>(() => new Map());
 
   // ── Multi-day resorting state, hydrated from and saved to PostgreSQL ─────
   const markKindDirty = (kind: ResortingKind | null) => {
@@ -2896,10 +3022,22 @@ export const ResortingModule: React.FC = () => {
     let active = true;
     qualityRepository.getDefects(true)
       .then((defects) => {
-        if (active) setDefectGroups(groupDefectsByType(defects));
+        if (!active) return;
+        setDefectGroups(groupDefectsByType(defects));
+        const idMap = new Map<string, number>();
+        for (const d of defects) {
+          const name = asText(d.defect_name).toLowerCase();
+          const id = Number(d.defect_id);
+          if (name && Number.isFinite(id) && id > 0 && !idMap.has(name)) {
+            idMap.set(name, id);
+          }
+        }
+        setDefectIdByName(idMap);
       })
       .catch(() => {
-        if (active) setDefectGroups([]);
+        if (!active) return;
+        setDefectGroups([]);
+        setDefectIdByName(new Map());
       });
     return () => {
       active = false;
@@ -2936,17 +3074,128 @@ export const ResortingModule: React.FC = () => {
     Promise.all([
       repackingRepository.getAllRepackingData(),
       repackingRepository.getResortingLogs(),
+      repackingRepository
+        .getPackingConversions({ status: 'all', page_size: 500 })
+        .catch((err) => {
+          console.error('Failed to load packing conversions:', err);
+          return null;
+        }),
+      repackingRepository
+        .getReturnedStock({ status: 'all', page_size: 2000 })
+        .catch((err) => {
+          console.error('Failed to load returned stock:', err);
+          return null;
+        }),
+      repackingRepository
+        .getPdiRecords({ status: 'all', page_size: 2000 })
+        .catch((err) => {
+          console.error('Failed to load PDI records:', err);
+          return null;
+        }),
+      repackingRepository
+        .getRepackingEntries()
+        .catch((err) => {
+          console.error('Failed to load repacking entries:', err);
+          return null;
+        }),
     ])
-      .then(([{ numbering, sqc, bottleNames: names }, resortingLogs]) => {
+      .then(([{ numbering, sqc, bottleNames: names }, resortingLogs, packingConversionsRes, returnedStockRes, pdiRes, repackingRes]) => {
         if (!active) return;
+        const nextBottles = Array.isArray(names) ? names : [];
         setEntries(Array.isArray(sqc) ? sqc : []);
         setNumberingEntries(Array.isArray(numbering) ? numbering : []);
-        setBottleNames(Array.isArray(names) ? names : []);
+        setBottleNames(nextBottles);
         setSavedResortingLogs([
           ...(resortingLogs?.sqc ?? []),
           ...(resortingLogs?.qc ?? []),
           ...(resortingLogs?.numbering ?? []),
         ]);
+        const bottleNameMap = new Map<string, string>();
+        for (const b of bottles) {
+          const id = asText(b.id);
+          if (id) bottleNameMap.set(id, asText(b.name));
+        }
+        for (const b of nextBottles) {
+          bottleNameMap.set(String(b.bottle_id), asText(b.bottle_name));
+        }
+        if (packingConversionsRes && Array.isArray(packingConversionsRes.items)) {
+          const hydrated = hydratePackingConversions(packingConversionsRes.items, bottleNameMap);
+          setPackingConversionRows(hydrated.rows);
+          setPackingSplitRows(hydrated.splits);
+          setPackingAutoById({});
+          setInputBaselines((prev) => ({
+            ...prev,
+            packingConversion: {
+              rows: JSON.stringify(hydrated.rows),
+              continuation: '',
+              extras: JSON.stringify({ splits: hydrated.splits, auto: {} }),
+            },
+          }));
+        }
+        const hydratedRfc = returnedStockRes && Array.isArray(returnedStockRes.items)
+          ? hydrateReturnedStock(returnedStockRes.items, bottleNameMap)
+          : null;
+        const hydratedPdi = pdiRes && Array.isArray(pdiRes.items)
+          ? hydratePdiRows(pdiRes.items, bottleNameMap)
+          : null;
+        const hydratedRepacking = Array.isArray(repackingRes)
+          ? hydrateRepackingRows(repackingRes, bottleNameMap)
+          : null;
+
+        if (hydratedRfc) setRfcRows(hydratedRfc.rows);
+        if (hydratedPdi) setPdiRows(hydratedPdi.rows);
+        if (hydratedRepacking) setRepackingRows(hydratedRepacking.rows);
+
+        if (hydratedRfc || hydratedPdi || hydratedRepacking) {
+          setInputContinuationById((prev) => {
+            const next = { ...prev };
+            const stripPrefix = (prefix: string) => {
+              for (const key of Object.keys(next)) {
+                if (key.startsWith(prefix)) delete next[key];
+              }
+            };
+            if (hydratedRfc) {
+              stripPrefix(INPUT_SHEET_ID_PREFIX.rfc);
+              Object.assign(next, hydratedRfc.continuations);
+            }
+            if (hydratedPdi) {
+              stripPrefix(INPUT_SHEET_ID_PREFIX.pdi);
+              Object.assign(next, hydratedPdi.continuations);
+            }
+            if (hydratedRepacking) {
+              stripPrefix(INPUT_SHEET_ID_PREFIX.repacking);
+              Object.assign(next, hydratedRepacking.continuations);
+            }
+            return next;
+          });
+          setInputBaselines((prev) => ({
+            ...prev,
+            ...(hydratedRfc
+              ? {
+                  rfc: {
+                    rows: JSON.stringify(hydratedRfc.rows),
+                    continuation: continuationSnapshot(hydratedRfc.continuations, 'rfc'),
+                  },
+                }
+              : {}),
+            ...(hydratedPdi
+              ? {
+                  pdi: {
+                    rows: JSON.stringify(hydratedPdi.rows),
+                    continuation: continuationSnapshot(hydratedPdi.continuations, 'pdi'),
+                  },
+                }
+              : {}),
+            ...(hydratedRepacking
+              ? {
+                  repacking: {
+                    rows: JSON.stringify(hydratedRepacking.rows),
+                    continuation: continuationSnapshot(hydratedRepacking.continuations, 'repacking'),
+                  },
+                }
+              : {}),
+          }));
+        }
         setResortingHydrationToken((token) => token + 1);
         setAllDataLoaded(true);
         setLoading(false);
@@ -2975,6 +3224,21 @@ export const ResortingModule: React.FC = () => {
     }
     for (const b of bottleNames) {
       map.set(String(b.bottle_id), asText(b.bottle_name));
+    }
+    return map;
+  }, [bottles, bottleNames]);
+
+  const bottleIdByName = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const b of bottleNames) {
+      const name = asText(b.bottle_name).toLowerCase();
+      const id = Number(b.bottle_id);
+      if (name && Number.isFinite(id) && id > 0) map.set(name, id);
+    }
+    for (const b of bottles) {
+      const name = asText(b.name).toLowerCase();
+      const id = Number(b.id);
+      if (name && Number.isFinite(id) && id > 0 && !map.has(name)) map.set(name, id);
     }
     return map;
   }, [bottles, bottleNames]);
@@ -3034,18 +3298,19 @@ export const ResortingModule: React.FC = () => {
   const showResortingReport = isResortingKind(selectedCategory);
 
   interface PdiRow {
-    id: string; date: string; batchId: string; bottleName: string; packSize: string; packType: string;
+    id: string; dbId?: number; entryId?: string; date: string; batchId: string; bottleName: string; packSize: string; packType: string;
     cartons: string; bottles: string; defect: string; resortingDate: string; shift: string; okQty: string; rejected: string; balance: string; remarks: string;
     checked: boolean; status: 'pending' | 'completed';
   }
   interface PackingConversionRow {
-    id: string; date: string; batchId: string; bottleName: string; packSize: string; packType: string;
+    id: string; dbId?: number; leg1DbId?: number; date: string; batchId: string; bottleName: string; packSize: string; packType: string;
     cartons: string; bottles: string; shift: string; repackSize: string; repackType: string; repackCartons: string; okQty: string; rejected: string; balance: string; remark: string;
     checked: boolean; status: 'pending' | 'completed';
   }
   /** A user-added conversion leg under a Packing Conversion parent row. */
   interface PackingSplitRow {
     id: string;
+    dbLegId?: number;
     parentId: string;
     date: string;
     repackSize: string;
@@ -3064,12 +3329,161 @@ export const ResortingModule: React.FC = () => {
     remark: string;
   }
   interface RfcRow {
-    id: string; date: string; batchId: string; bottleName: string; packSize: string; packType: string;
+    id: string; dbId?: number; entryId?: string; date: string; batchId: string; bottleName: string; packSize: string; packType: string;
     cartons: string; bottles: string; defect: string; resortingDate: string; shift: string; okQty: string; rejected: string; balance: string; remarks: string;
     checked: boolean; status: 'pending' | 'completed';
   }
-  /** New Repacking tab uses the same editable fields as PDI / RFC. */
-  type RepackingRow = RfcRow;
+  /** Repacking tab uses the same editable columns as Returned Stock, persisted in sqc.repacking_entries. */
+  interface RepackingRow {
+    id: string; dbId?: string; entryId?: string; date: string; batchId: string; bottleName: string; packSize: string; packType: string;
+    cartons: string; bottles: string; defect: string; resortingDate: string; shift: string; okQty: string; rejected: string; balance: string; remarks: string;
+    checked: boolean; status: 'pending' | 'completed';
+  }
+  const compareDailyRecords = <T extends { id: number | string; resorting_date: string | null }>(a: T, b: T): number => {
+    const da = a.resorting_date || '';
+    const db = b.resorting_date || '';
+    if (da !== db) return da.localeCompare(db);
+    const na = typeof a.id === 'number' ? a.id : Number(a.id);
+    const nb = typeof b.id === 'number' ? b.id : Number(b.id);
+    if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
+    return String(a.id).localeCompare(String(b.id));
+  };
+  const groupEntryRecords = <
+    TRec extends { id: number | string; entry_id: string; resorting_date: string | null; remarks: string | null },
+    TRow extends { id: string }
+  >(
+    records: TRec[],
+    mapDay1: (day1: TRec) => TRow,
+    dayDateOf: (rec: TRec, day1: TRec) => string,
+    dayOkOf: (rec: TRec) => number,
+    dayRejectedOf: (rec: TRec) => number
+  ): { rows: TRow[]; continuations: Record<string, InputContinuationState> } => {
+    const groups = new Map<string, TRec[]>();
+    for (const rec of records) {
+      const key = rec.entry_id || String(rec.id);
+      const list = groups.get(key);
+      if (list) list.push(rec);
+      else groups.set(key, [rec]);
+    }
+    const rows: TRow[] = [];
+    const continuations: Record<string, InputContinuationState> = {};
+    for (const group of groups.values()) {
+      const ordered = [...group].sort(compareDailyRecords);
+      const day1 = ordered[0];
+      const parentRow = mapDay1(day1);
+      rows.push(parentRow);
+      for (let i = 1; i < ordered.length; i += 1) {
+        const rec = ordered[i];
+        continuations[`${parentRow.id}#${i}`] = {
+          dbId: rec.id,
+          date: dayDateOf(rec, day1),
+          okQty: dayOkOf(rec),
+          rejected: dayRejectedOf(rec),
+          remarks: rec.remarks ?? '',
+        };
+      }
+    }
+    return { rows, continuations };
+  };
+  const pdiRecordToUi = (
+    rec: PdiRecord,
+    nameById: Map<string, string>
+  ): PdiRow => {
+    const bottleName = rec.bottle_name ?? (rec.bottle_id != null ? nameById.get(String(rec.bottle_id)) ?? '' : '');
+    const row: PdiRow = {
+      id: `pdi-db-${rec.id}`,
+      dbId: rec.id,
+      entryId: rec.entry_id,
+      date: rec.pdi_date,
+      batchId: rec.batch_id ?? '',
+      bottleName,
+      packSize: rec.pack_size ?? '',
+      packType: rec.pack_type ?? '',
+      cartons: rec.cartons != null ? String(rec.cartons) : '',
+      bottles: rec.bottles != null ? String(rec.bottles) : '',
+      defect: '',
+      resortingDate: rec.resorting_date || rec.pdi_date,
+      shift: '',
+      okQty: rec.ok_qty > 0 ? String(rec.ok_qty) : '',
+      rejected: rec.rejected > 0 ? String(rec.rejected) : '',
+      balance: rec.balance != null ? String(rec.balance) : '',
+      remarks: rec.remarks ?? '',
+      checked: false,
+      status: rec.status === 'completed' ? 'completed' : 'pending',
+    };
+    return applyInputRowCalculations(row, row.cartons);
+  };
+  const hydratePdiBatch = (
+    records: PdiRecord[],
+    nameById: Map<string, string>
+  ): { rows: PdiRow[]; continuations: Record<string, InputContinuationState> } =>
+    groupEntryRecords(
+      records,
+      (day1) => pdiRecordToUi(day1, nameById),
+      (rec, day1) => rec.resorting_date || day1.resorting_date || day1.pdi_date,
+      (rec) => rec.ok_qty ?? 0,
+      (rec) => rec.rejected ?? 0
+    );
+  const hydratePdiRows = (
+    records: PdiRecord[],
+    nameById: Map<string, string>
+  ): { rows: PdiRow[]; continuations: Record<string, InputContinuationState> } => {
+    const hydrated = hydratePdiBatch(records, nameById);
+    if (hydrated.rows.length === 0 || !hydrated.rows.some((r) => r.status === 'pending')) {
+      hydrated.rows.push(emptyPdiRow());
+    }
+    return hydrated;
+  };
+  const repackingRecordToUi = (
+    rec: RepackingEntryRecord,
+    nameById: Map<string, string>
+  ): RepackingRow => {
+    const bottleName = rec.bottle_name ?? (rec.bottle_id != null ? nameById.get(String(rec.bottle_id)) ?? '' : '');
+    const entryDate = rec.entry_date || todayIsoDate();
+    const row: RepackingRow = {
+      id: `rep-db-${rec.id}`,
+      dbId: rec.id,
+      entryId: rec.entry_id,
+      date: entryDate,
+      batchId: rec.batch_id ?? '',
+      bottleName,
+      packSize: rec.pack_size != null ? String(rec.pack_size) : '',
+      packType: rec.pack_type ?? '',
+      cartons: rec.cartons != null ? String(rec.cartons) : '',
+      bottles: rec.bottles != null ? String(rec.bottles) : '',
+      defect: '',
+      resortingDate: rec.resorting_date || entryDate,
+      shift: '',
+      okQty: (rec.ok_qty ?? 0) > 0 ? String(rec.ok_qty) : '',
+      rejected: (rec.rejected ?? 0) > 0 ? String(rec.rejected) : '',
+      balance: rec.balance != null ? String(rec.balance) : '',
+      remarks: rec.remarks ?? '',
+      checked: false,
+      status: rec.status === 'completed' ? 'completed' : 'pending',
+    };
+    return applyInputRowCalculations(row, row.cartons);
+  };
+  const hydrateRepackingBatch = (
+    records: RepackingEntryRecord[],
+    nameById: Map<string, string>
+  ): { rows: RepackingRow[]; continuations: Record<string, InputContinuationState> } =>
+    groupEntryRecords(
+      records,
+      (day1) => repackingRecordToUi(day1, nameById),
+      (rec, day1) => rec.resorting_date || day1.resorting_date || day1.entry_date || todayIsoDate(),
+      (rec) => rec.ok_qty ?? 0,
+      (rec) => rec.rejected ?? 0
+    );
+  const hydrateRepackingRows = (
+    records: RepackingEntryRecord[],
+    nameById: Map<string, string>
+  ): { rows: RepackingRow[]; continuations: Record<string, InputContinuationState> } => {
+    const hydrated = hydrateRepackingBatch(records, nameById);
+    if (hydrated.rows.length === 0 || !hydrated.rows.some((r) => r.status === 'pending')) {
+      hydrated.rows.push(emptyRepackingRow());
+    }
+    return hydrated;
+  };
   const emptyPdiRow = (): PdiRow => ({
     id: logId('pdi'), date: todayIsoDate(), batchId: '', bottleName: '', packSize: '', packType: '',
     cartons: '', bottles: '', defect: '', resortingDate: todayIsoDate(), shift: '', okQty: '', rejected: '', balance: '', remarks: '',
@@ -3080,11 +3494,117 @@ export const ResortingModule: React.FC = () => {
     cartons: '', bottles: '', shift: '', repackSize: '', repackType: '', repackCartons: '', okQty: '', rejected: '', balance: '', remark: '',
     checked: false, status: 'pending',
   });
+  const packingRecordToUi = (
+    rec: PackingConversionRecord,
+    nameById: Map<string, string>
+  ): { row: PackingConversionRow; splits: PackingSplitRow[] } => {
+    const rowId = `rpk-db-${rec.id}`;
+    const leg1 = rec.legs[0];
+    const row: PackingConversionRow = {
+      id: rowId,
+      dbId: rec.id,
+      leg1DbId: leg1?.id,
+      date: rec.entry_date,
+      batchId: rec.batch_id,
+      bottleName: rec.bottle_name || nameById.get(String(rec.bottle_id)) || '',
+      packSize: String(rec.pack_size),
+      packType: rec.pack_type,
+      cartons: String(rec.cartons),
+      bottles: String(rec.source_bottles),
+      shift: '',
+      repackSize: leg1 ? String(leg1.repack_size) : '',
+      repackType: leg1 ? leg1.repack_type : '',
+      repackCartons: leg1 && leg1.repack_cartons > 0 ? String(leg1.repack_cartons) : '',
+      okQty: leg1 && leg1.ok_bottles > 0 ? String(leg1.ok_bottles) : '',
+      rejected: leg1 && leg1.rejected_bottles > 0 ? String(leg1.rejected_bottles) : '',
+      balance: leg1 ? String(leg1.remaining_source_bottles) : String(rec.source_bottles),
+      remark: leg1?.remark ?? '',
+      checked: false,
+      status: rec.status,
+    };
+    const splits: PackingSplitRow[] = rec.legs.slice(1).map((leg) => ({
+      id: `rpk-split-db-${leg.id}`,
+      dbLegId: leg.id,
+      parentId: rowId,
+      date: rec.entry_date,
+      repackSize: String(leg.repack_size),
+      repackType: leg.repack_type,
+      repackCartons: leg.repack_cartons > 0 ? String(leg.repack_cartons) : '',
+      rejected: leg.rejected_bottles > 0 ? String(leg.rejected_bottles) : '',
+      remark: leg.remark ?? '',
+    }));
+    return { row, splits };
+  };
+  const hydratePackingConversions = (
+    records: PackingConversionRecord[],
+    nameById: Map<string, string>
+  ): { rows: PackingConversionRow[]; splits: Record<string, PackingSplitRow[]> } => {
+    const rows: PackingConversionRow[] = [];
+    const splits: Record<string, PackingSplitRow[]> = {};
+    for (const rec of records) {
+      const mapped = packingRecordToUi(rec, nameById);
+      rows.push(mapped.row);
+      if (mapped.splits.length > 0) splits[mapped.row.id] = mapped.splits;
+    }
+    if (rows.length === 0 || !rows.some((r) => r.status === 'pending')) {
+      rows.push(emptyPackingConversionRow());
+    }
+    return { rows, splits };
+  };
   const emptyRfcRow = (): RfcRow => ({
     id: logId('rfc'), date: todayIsoDate(), batchId: '', bottleName: '', packSize: '', packType: '',
     cartons: '', bottles: '', defect: '', resortingDate: todayIsoDate(), shift: '', okQty: '', rejected: '', balance: '', remarks: '',
     checked: false, status: 'pending',
   });
+  const rfcRecordToUi = (
+    rec: ReturnedStockRecord,
+    nameById: Map<string, string>
+  ): RfcRow => {
+    const bottleName = rec.bottle_name ?? nameById.get(String(rec.bottle_id)) ?? '';
+    const row: RfcRow = {
+      id: `rfc-db-${rec.id}`,
+      dbId: rec.id,
+      entryId: rec.entry_id,
+      date: rec.entry_date,
+      batchId: rec.batch_id || '',
+      bottleName,
+      packSize: String(rec.pack_size),
+      packType: rec.pack_type || '',
+      cartons: String(rec.cartons),
+      bottles: String(rec.bottles),
+      defect: (rec.defect_names ?? []).join(', '),
+      resortingDate: rec.resorting_date || rec.entry_date,
+      shift: '',
+      okQty: rec.ok_cartons > 0 ? String(rec.ok_cartons) : '',
+      rejected: rec.rejected_cartons > 0 ? String(rec.rejected_cartons) : '',
+      balance: String(rec.balance_cartons),
+      remarks: rec.remarks ?? '',
+      checked: false,
+      status: rec.status,
+    };
+    return applyInputRowCalculations(row, row.cartons);
+  };
+  const hydrateReturnedStockBatch = (
+    records: ReturnedStockRecord[],
+    nameById: Map<string, string>
+  ): { rows: RfcRow[]; continuations: Record<string, InputContinuationState> } =>
+    groupEntryRecords(
+      records,
+      (day1) => rfcRecordToUi(day1, nameById),
+      (rec, day1) => rec.resorting_date || day1.resorting_date || day1.entry_date,
+      (rec) => rec.ok_cartons ?? 0,
+      (rec) => rec.rejected_cartons ?? 0
+    );
+  const hydrateReturnedStock = (
+    records: ReturnedStockRecord[],
+    nameById: Map<string, string>
+  ): { rows: RfcRow[]; continuations: Record<string, InputContinuationState> } => {
+    const hydrated = hydrateReturnedStockBatch(records, nameById);
+    if (hydrated.rows.length === 0 || !hydrated.rows.some((r) => r.status === 'pending')) {
+      hydrated.rows.push(emptyRfcRow());
+    }
+    return hydrated;
+  };
   const emptyRepackingRow = (): RepackingRow => ({
     id: logId('rep'), date: todayIsoDate(), batchId: '', bottleName: '', packSize: '', packType: '',
     cartons: '', bottles: '', defect: '', resortingDate: todayIsoDate(), shift: '', okQty: '', rejected: '', balance: '', remarks: '',
@@ -3465,6 +3985,7 @@ export const ResortingModule: React.FC = () => {
       const balance = Math.max(0, opening - okQty - rejected);
       rows.push({
         key,
+        dbId: state.dbId,
         depth,
         openingCartons: opening,
         date: state.date,
@@ -4358,43 +4879,214 @@ export const ResortingModule: React.FC = () => {
   // ── All Data / Completed pagination (50 parent entries per page) ────────
   // Input sheets are flat, but they must follow the same completed date range
   // and 50-row page limit as the report sheets.
-  const pdiFilteredRows = dedupeById(pdiRows).filter((r) =>
-    statusFilter === 'all'
-      ? matchesAllHeaderFilters('pdi', r)
-      : r.status === statusFilter &&
-        (statusFilter !== 'completed' || matchesDateRange(r.resortingDate, fromDate, toDate)) &&
-        matchesRowSearch('pdi', r)
-  );
+  const isPersistedInputRow = (row: { dbId?: unknown }): boolean =>
+    row.dbId !== undefined && row.dbId !== null && String(row.dbId) !== '';
+
+  const hasInputProgress = (row: { id: string; cartons: string; okQty: string; rejected: string }): boolean => {
+    if (asNum(row.okQty) > 0 || asNum(row.rejected) > 0) return true;
+    return buildInputContinuationChain(row.id, asNum(row.cartons), row.okQty, row.rejected).some(
+      (child) => isPersistedInputRow(child) || child.okQty > 0 || child.rejected > 0
+    );
+  };
+
+  const inputMatchesCompletedDateRange = (
+    row: { id: string; cartons: string; okQty: string; rejected: string; resortingDate: string }
+  ): boolean => {
+    if (matchesDateRange(row.resortingDate, fromDate, toDate)) return true;
+    const chain = buildInputContinuationChain(row.id, asNum(row.cartons), row.okQty, row.rejected);
+    return chain.some(
+      (child) =>
+        (isPersistedInputRow(child) || child.okQty > 0 || child.rejected > 0 || child.remarks.trim() !== '') &&
+        matchesDateRange(child.date, fromDate, toDate)
+    );
+  };
+
+  const hasPackingConversionActivity = (row: PackingConversionRow): boolean => {
+    const chain = buildPackingChain(row);
+    if (chain.parentCalc.repackedBottles > 0 || chain.parentCalc.rejectedBottles > 0) return true;
+    if (chain.manual.length > 0) return true;
+    return chain.auto.some((leg) => leg.calc.repackedBottles > 0 || leg.calc.rejectedBottles > 0);
+  };
+
+  /** Remove a deleted parent row and its continuation/split state from a saved snapshot. */
+  const stripBaselineRow = (
+    baseline: InputSheetBaseline,
+    kind: InputSheetKind,
+    rowId: string
+  ): InputSheetBaseline => {
+    let rows = baseline.rows;
+    try {
+      const parsed: unknown = JSON.parse(baseline.rows);
+      if (Array.isArray(parsed)) {
+        rows = JSON.stringify(
+          parsed.filter(
+            (entry) => !(entry && typeof entry === 'object' && (entry as { id?: unknown }).id === rowId)
+          )
+        );
+      }
+    } catch {
+      // A malformed snapshot is left untouched.
+    }
+    if (kind === 'packingConversion') {
+      let extras = baseline.extras ?? '{}';
+      try {
+        const parsed = JSON.parse(extras) as {
+          splits?: Record<string, PackingSplitRow[]>;
+          auto?: Record<string, PackingAutoLegState>;
+        };
+        const splits = { ...(parsed.splits ?? {}) };
+        delete splits[rowId];
+        const auto: Record<string, PackingAutoLegState> = {};
+        const prefix = `${rowId}#`;
+        for (const [key, value] of Object.entries(parsed.auto ?? {})) {
+          if (!key.startsWith(prefix)) auto[key] = value;
+        }
+        extras = JSON.stringify({ splits, auto });
+      } catch {
+        // A malformed snapshot is left untouched.
+      }
+      return { ...baseline, rows, extras };
+    }
+    let continuation = baseline.continuation;
+    try {
+      const parsed: unknown = JSON.parse(baseline.continuation);
+      if (Array.isArray(parsed)) {
+        const prefix = `${rowId}#`;
+        continuation = JSON.stringify(
+          parsed.filter(
+            (entry) => !(Array.isArray(entry) && typeof entry[0] === 'string' && entry[0].startsWith(prefix))
+          )
+        );
+      }
+    } catch {
+      // A malformed snapshot is left untouched.
+    }
+    return { ...baseline, rows, continuation };
+  };
+
+  const handleDeleteInputRow = async (
+    kind: 'pdi' | 'repacking' | 'rfc' | 'packingConversion',
+    row: PdiRow | RepackingRow | RfcRow | PackingConversionRow
+  ): Promise<void> => {
+    if (!canEdit) return;
+    if (isPersistedInputRow(row)) {
+      try {
+        if (kind === 'packingConversion') {
+          await repackingRepository.deletePackingConversion(Number(row.dbId));
+        } else {
+          const entryId = 'entryId' in row ? row.entryId : undefined;
+          if (kind === 'pdi') {
+            if (entryId) await repackingRepository.deletePdiByEntryId(entryId);
+            else await repackingRepository.deletePdiRecord(Number(row.dbId));
+          } else if (kind === 'rfc') {
+            if (entryId) await repackingRepository.deleteReturnedStockByEntryId(entryId);
+            else await repackingRepository.deleteReturnedStock(Number(row.dbId));
+          } else if (entryId) {
+            await repackingRepository.deleteRepackingEntryByEntryId(entryId);
+          } else {
+            await repackingRepository.deleteRepackingEntry(String(row.dbId));
+          }
+        }
+      } catch (err) {
+        console.error('Failed to delete resorting row:', err);
+        toast.error('Could not delete the row. Please try again.');
+        return;
+      }
+    }
+
+    const rowId = row.id;
+    if (kind === 'pdi') {
+      setPdiRows((prev) => prev.filter((r) => r.id !== rowId));
+    } else if (kind === 'repacking') {
+      setRepackingRows((prev) => prev.filter((r) => r.id !== rowId));
+    } else if (kind === 'rfc') {
+      setRfcRows((prev) => prev.filter((r) => r.id !== rowId));
+    } else {
+      setPackingConversionRows((prev) => prev.filter((r) => r.id !== rowId));
+      setPackingSplitRows((prev) => {
+        if (!(rowId in prev)) return prev;
+        const next = { ...prev };
+        delete next[rowId];
+        return next;
+      });
+      setPackingAutoById((prev) => {
+        const prefix = `${rowId}#`;
+        if (!Object.keys(prev).some((key) => key.startsWith(prefix))) return prev;
+        const next = { ...prev };
+        for (const key of Object.keys(next)) {
+          if (key.startsWith(prefix)) delete next[key];
+        }
+        return next;
+      });
+    }
+
+    if (kind !== 'packingConversion') {
+      const prefix = `${rowId}#`;
+      setInputContinuationById((prev) => {
+        if (!Object.keys(prev).some((key) => key.startsWith(prefix))) return prev;
+        const next = { ...prev };
+        for (const key of Object.keys(next)) {
+          if (key.startsWith(prefix)) delete next[key];
+        }
+        return next;
+      });
+      if (kind === 'pdi' || kind === 'rfc') {
+        setActiveDefectCellKey((prev) => (prev === `${kind}:${rowId}` ? null : prev));
+      }
+    }
+
+    setInputBaselines((prev) => ({
+      ...prev,
+      [kind]: stripBaselineRow(prev[kind], kind, rowId),
+    }));
+  };
+
+  const matchesInputStatusAndRange = (
+    kind: 'pdi' | 'repacking' | 'rfc',
+    row: PdiRow | RepackingRow | RfcRow
+  ): boolean => {
+    if (statusFilter === 'all') {
+      return isPersistedInputRow(row) && matchesAllHeaderFilters(kind, row);
+    }
+    if (statusFilter === 'completed') {
+      return (
+        isPersistedInputRow(row) &&
+        row.status === 'completed' &&
+        hasInputProgress(row) &&
+        inputMatchesCompletedDateRange(row) &&
+        matchesRowSearch(kind, row)
+      );
+    }
+    return row.status === 'pending' && matchesRowSearch(kind, row);
+  };
+
+  const pdiFilteredRows = dedupeById(pdiRows).filter((r) => matchesInputStatusAndRange('pdi', r));
   const pdiVisibleRows = statusFilter === 'all'
     ? pdiFilteredRows.sort(compareAllDataInputRows)
     : pdiFilteredRows;
-  const packingConversionFilteredRows = dedupeById(packingConversionRows).filter((r) =>
-    statusFilter === 'all'
-      ? matchesAllHeaderFilters('packingConversion', r)
-      : r.status === statusFilter &&
-        (statusFilter !== 'completed' || matchesDateRange(r.date, fromDate, toDate)) &&
+  const packingConversionFilteredRows = dedupeById(packingConversionRows).filter((r) => {
+    if (statusFilter === 'all') {
+      return isPersistedInputRow(r) && matchesAllHeaderFilters('packingConversion', r);
+    }
+    if (statusFilter === 'completed') {
+      return (
+        isPersistedInputRow(r) &&
+        r.status === 'completed' &&
+        hasPackingConversionActivity(r) &&
+        matchesDateRange(r.date, fromDate, toDate) &&
         matchesRowSearch('packingConversion', r)
-  );
+      );
+    }
+    return r.status === 'pending' && matchesRowSearch('packingConversion', r);
+  });
   const packingConversionVisibleRows = statusFilter === 'all'
     ? packingConversionFilteredRows.sort(compareAllDataInputRows)
     : packingConversionFilteredRows;
-  const repackingFilteredRows = dedupeById(repackingRows).filter((r) =>
-    statusFilter === 'all'
-      ? matchesAllHeaderFilters('repacking', r)
-      : r.status === statusFilter &&
-        (statusFilter !== 'completed' || matchesDateRange(r.resortingDate, fromDate, toDate)) &&
-        matchesRowSearch('repacking', r)
-  );
+  const repackingFilteredRows = dedupeById(repackingRows).filter((r) => matchesInputStatusAndRange('repacking', r));
   const repackingVisibleRows = statusFilter === 'all'
     ? repackingFilteredRows.sort(compareAllDataInputRows)
     : repackingFilteredRows;
-  const rfcFilteredRows = dedupeById(rfcRows).filter((r) =>
-    statusFilter === 'all'
-      ? matchesAllHeaderFilters('rfc', r)
-      : r.status === statusFilter &&
-        (statusFilter !== 'completed' || matchesDateRange(r.resortingDate, fromDate, toDate)) &&
-        matchesRowSearch('rfc', r)
-  );
+  const rfcFilteredRows = dedupeById(rfcRows).filter((r) => matchesInputStatusAndRange('rfc', r));
   const rfcVisibleRows = statusFilter === 'all'
     ? rfcFilteredRows.sort(compareAllDataInputRows)
     : rfcFilteredRows;
@@ -4738,48 +5430,643 @@ export const ResortingModule: React.FC = () => {
         });
         return { next, blocked };
       };
-      let blocked = 0;
-      if (kind === 'pdi') {
-        const result = completeChecked(pdiRows, (r) => r.cartons);
-        blocked = result.blocked;
-        setPdiRows(result.next);
-        setInputBaselines((prev) => ({ ...prev, pdi: inputBaselineFor('pdi', result.next) }));
-      } else if (kind === 'packingConversion') {
-        let packingBlocked = 0;
-        const next = packingConversionRows.map((row) => {
-          if (!row.checked) return row;
-          if (buildPackingChain(row).leafBalance > 0) {
-            packingBlocked += 1;
-            return row;
+      if (kind === 'packingConversion') {
+        const isBlankPackingRow = (row: PackingConversionRow): boolean =>
+          row.dbId === undefined &&
+          !row.batchId.trim() &&
+          !row.bottleName.trim() &&
+          !row.packSize.trim() &&
+          !row.packType.trim() &&
+          !row.cartons.trim() &&
+          !row.repackSize.trim() &&
+          !row.repackType.trim() &&
+          !row.repackCartons.trim() &&
+          !row.rejected.trim() &&
+          !row.remark.trim() &&
+          (packingSplitRows[row.id]?.length ?? 0) === 0;
+
+        const nextRows = [...packingConversionRows];
+        const nextSplits: Record<string, PackingSplitRow[]> = { ...packingSplitRows };
+        const nextAuto: Record<string, PackingAutoLegState> = { ...packingAutoById };
+        const savedRecordByOldId = new Map<string, { row: PackingConversionRow; splits: PackingSplitRow[] }>();
+        let blockedComplete = 0;
+
+        setSaving(true);
+        try {
+          for (let idx = 0; idx < nextRows.length; idx += 1) {
+            const row = nextRows[idx];
+            if (isBlankPackingRow(row)) continue;
+            const chain = buildPackingChain(row);
+            const hasChildEdits = chain.manual.some((leg) => (leg.split ? packingSplitIsEdited(leg.split) : false))
+              || chain.auto.some((leg) => packingAutoIsEdited(leg.key));
+            const isDirty = inputRowIsEdited('packingConversion', row) || hasChildEdits || row.checked;
+            if (!isDirty) continue;
+
+            if (row.checked && chain.leafBalance > 0) {
+              blockedComplete += 1;
+              continue;
+            }
+
+            const bottleId = bottleIdByName.get(row.bottleName.trim().toLowerCase());
+            if (!bottleId) {
+              toast.error('Select a valid Bottle Name before saving Packing Conversion.', { id: 'packing-save-error' });
+              return;
+            }
+            const batchId = row.batchId.trim();
+            const packSize = asNum(row.packSize);
+            const cartons = asNum(row.cartons);
+            const packType = row.packType.trim();
+            if (packSize <= 0 || cartons <= 0 || !packType) {
+              toast.error('Pack Size (> 0), Pack Type, and Cartons (> 0) are required.', { id: 'packing-save-error' });
+              return;
+            }
+
+            const legsPayload: PackingConversionLegPayload[] = [];
+            const hasLeg1Data =
+              row.leg1DbId !== undefined ||
+              row.repackSize.trim() !== '' ||
+              row.repackType.trim() !== '' ||
+              chain.parentCalc.repackCartons > 0 ||
+              chain.parentCalc.rejectedBottles > 0 ||
+              row.remark.trim() !== '' ||
+              chain.manual.length > 0;
+
+            if (hasLeg1Data) {
+              const leg1RepackType = row.repackType.trim() || packType;
+              legsPayload.push({
+                ...(row.leg1DbId !== undefined ? { id: row.leg1DbId } : {}),
+                repack_size: packingEffectiveRepackSize(row.repackSize, row.packSize),
+                repack_type: leg1RepackType,
+                repack_cartons: chain.parentCalc.repackCartons,
+                ok_bottles: chain.parentCalc.okBottles,
+                rejected_bottles: chain.parentCalc.rejectedBottles,
+                remark: row.remark.trim() || null,
+              });
+            }
+
+            for (const leg of chain.manual) {
+              const split = leg.split!;
+              legsPayload.push({
+                ...(split.dbLegId !== undefined ? { id: split.dbLegId } : {}),
+                repack_size: packingEffectiveRepackSize(split.repackSize, row.packSize),
+                repack_type: split.repackType.trim() || row.repackType.trim() || packType,
+                repack_cartons: leg.calc.repackCartons,
+                ok_bottles: leg.calc.okBottles,
+                rejected_bottles: leg.calc.rejectedBottles,
+                remark: split.remark.trim() || null,
+              });
+            }
+
+            for (const leg of chain.auto) {
+              const state = leg.state!;
+              const isFilled =
+                leg.calc.repackCartons > 0 ||
+                leg.calc.rejectedBottles > 0 ||
+                Boolean(state.remark.trim());
+              if (!isFilled) continue;
+              legsPayload.push({
+                repack_size: packingEffectiveRepackSize(state.repackSize, row.packSize),
+                repack_type: state.repackType.trim() || row.repackType.trim() || packType,
+                repack_cartons: leg.calc.repackCartons,
+                ok_bottles: leg.calc.okBottles,
+                rejected_bottles: leg.calc.rejectedBottles,
+                remark: state.remark.trim() || null,
+              });
+            }
+
+            const targetStatus = row.checked ? 'completed' : row.status;
+            const headerFields = {
+              entry_date: row.date || todayIsoDate(),
+              batch_id: batchId,
+              bottle_id: bottleId,
+              pack_size: packSize,
+              pack_type: packType,
+              cartons,
+              status: targetStatus,
+            };
+
+            const savedRecord = row.dbId !== undefined
+              ? await repackingRepository.updatePackingConversion(row.dbId, {
+                  ...headerFields,
+                  legs: legsPayload,
+                })
+              : await repackingRepository.createPackingConversion({
+                  ...headerFields,
+                  legs: legsPayload.map(({ id: _omit, ...rest }) => rest),
+                });
+
+            const mapped = packingRecordToUi(savedRecord, bottleLookup);
+            const oldId = row.id;
+            nextRows[idx] = mapped.row;
+            delete nextSplits[oldId];
+            if (mapped.splits.length > 0) {
+              nextSplits[mapped.row.id] = mapped.splits;
+            }
+            for (const key of Object.keys(nextAuto)) {
+              if (key.startsWith(`${oldId}#`)) delete nextAuto[key];
+            }
+            savedRecordByOldId.set(oldId, mapped);
           }
-          return { ...row, status: 'completed' as const, checked: false };
-        });
-        blocked = packingBlocked;
-        setPackingConversionRows(next);
-        setInputBaselines((prev) => ({
-          ...prev,
-          packingConversion: inputBaselineFor('packingConversion', next),
-        }));
-      } else if (kind === 'repacking') {
-        const result = completeChecked(repackingRows, (r) => r.cartons);
-        blocked = result.blocked;
-        setRepackingRows(result.next);
-        setInputBaselines((prev) => ({ ...prev, repacking: inputBaselineFor('repacking', result.next) }));
-      } else if (kind === 'rfc') {
-        const result = completeChecked(rfcRows, (r) => r.cartons);
-        blocked = result.blocked;
-        setRfcRows(result.next);
-        setInputBaselines((prev) => ({ ...prev, rfc: inputBaselineFor('rfc', result.next) }));
+
+          if (blockedComplete > 0) {
+            toast.error(
+              'Finish the remaining balance on the continuation row before marking it completed.',
+              { id: 'resorting-input-balance' }
+            );
+          } else if (savedRecordByOldId.size > 0) {
+            toast.success('Changes saved successfully!', { duration: 2500 });
+          } else {
+            toast.info('No packing conversion changes to save.', { duration: 2000 });
+          }
+        } catch (err) {
+          console.error('Failed to save packing conversions:', err);
+          toast.error(
+            err instanceof Error ? err.message : 'Could not save packing conversion.',
+            { id: 'packing-save-error' }
+          );
+        } finally {
+          if (savedRecordByOldId.size > 0) {
+            setPackingConversionRows(nextRows);
+            setPackingSplitRows(nextSplits);
+            setPackingAutoById(nextAuto);
+            setInputBaselines((prev) => {
+              let baseRows: PackingConversionRow[] = [];
+              let baseSplits: Record<string, PackingSplitRow[]> = {};
+              let baseAuto: Record<string, PackingAutoLegState> = {};
+              try {
+                baseRows = JSON.parse(prev.packingConversion.rows) as PackingConversionRow[];
+                const extras = JSON.parse(prev.packingConversion.extras ?? '{}') as {
+                  splits?: Record<string, PackingSplitRow[]>;
+                  auto?: Record<string, PackingAutoLegState>;
+                };
+                baseSplits = extras.splits ?? {};
+                baseAuto = extras.auto ?? {};
+              } catch {
+                // ignore malformed snapshot
+              }
+              const updatedBaseRows = [...baseRows];
+              for (const [oldId, mapped] of savedRecordByOldId.entries()) {
+                const pos = updatedBaseRows.findIndex((r) => r.id === oldId);
+                if (pos >= 0) updatedBaseRows[pos] = mapped.row;
+                else updatedBaseRows.push(mapped.row);
+                delete baseSplits[oldId];
+                if (mapped.splits.length > 0) baseSplits[mapped.row.id] = mapped.splits;
+                for (const key of Object.keys(baseAuto)) {
+                  if (key.startsWith(`${oldId}#`)) delete baseAuto[key];
+                }
+              }
+              return {
+                ...prev,
+                packingConversion: {
+                  rows: JSON.stringify(updatedBaseRows),
+                  continuation: '',
+                  extras: JSON.stringify({ splits: baseSplits, auto: baseAuto }),
+                },
+              };
+            });
+          }
+          setSaving(false);
+        }
+        return;
       }
-      if (blocked > 0) {
-        toast.error(
-          'Finish the remaining balance on the continuation row before marking it completed.',
-          { id: 'resorting-input-balance' }
+
+      const isInputEntryDirty = (
+        entryKind: 'pdi' | 'repacking' | 'rfc',
+        row: { id: string; checked: boolean },
+        chain: InputContinuationRow[]
+      ): boolean => {
+        if (inputRowIsEdited(entryKind, row) || row.checked) return true;
+        if (chain.some((child) => inputContinuationIsEdited(entryKind, child.key))) return true;
+        const prefix = `${row.id}#`;
+        return Array.from(inputContinuationBaselineMaps[entryKind].keys()).some(
+          (key) => key.startsWith(prefix) && !(key in inputContinuationById)
         );
-      } else {
-        toast.success('Changes saved successfully!', { duration: 2500 });
+      };
+
+      const buildEntryDaysPayload = (
+        row: {
+          dbId?: number | string;
+          date: string;
+          resortingDate: string;
+          cartons: string;
+          okQty: string;
+          rejected: string;
+          remarks: string;
+        },
+        chain: InputContinuationRow[]
+      ): EntryDayPayload[] => {
+        const days: EntryDayPayload[] = [
+          {
+            ...(row.dbId !== undefined ? { id: row.dbId } : {}),
+            resorting_date: row.resortingDate || row.date || todayIsoDate(),
+            cartons: asNum(row.cartons),
+            ok_cartons: asNum(row.okQty),
+            rejected_cartons: asNum(row.rejected),
+            remarks: row.remarks.trim() || null,
+          },
+        ];
+        for (const child of chain) {
+          const hasContent =
+            child.okQty > 0 ||
+            child.rejected > 0 ||
+            child.remarks.trim() !== '';
+          if (!hasContent) break;
+          days.push({
+            ...(child.dbId !== undefined ? { id: child.dbId } : {}),
+            resorting_date: child.date || row.resortingDate || row.date || todayIsoDate(),
+            cartons: child.openingCartons,
+            ok_cartons: child.okQty,
+            rejected_cartons: child.rejected,
+            remarks: child.remarks.trim() || null,
+          });
+        }
+        return days;
+      };
+
+      const commitSavedBatchContinuations = (
+        entryKind: 'pdi' | 'repacking' | 'rfc',
+        savedBatches: Map<string, { row: { id: string }; continuations: Record<string, InputContinuationState> }>,
+        setRows: React.Dispatch<React.SetStateAction<any[]>>,
+        nextRows: Array<{ id: string }>
+      ) => {
+        const nextCont = { ...inputContinuationById };
+        for (const [oldId, mapped] of savedBatches.entries()) {
+          for (const key of Object.keys(nextCont)) {
+            if (key.startsWith(`${oldId}#`) || key.startsWith(`${mapped.row.id}#`)) {
+              delete nextCont[key];
+            }
+          }
+          Object.assign(nextCont, mapped.continuations);
+        }
+        setRows(nextRows);
+        setInputContinuationById(nextCont);
+        setInputBaselines((prev) => {
+          let baseRows: Array<{ id: string }> = [];
+          try {
+            baseRows = JSON.parse(prev[entryKind].rows) as Array<{ id: string }>;
+          } catch {
+            // ignore malformed snapshot
+          }
+          const updatedBaseRows = [...baseRows];
+          for (const [oldId, mapped] of savedBatches.entries()) {
+            const pos = updatedBaseRows.findIndex((r) => r.id === oldId);
+            if (pos >= 0) updatedBaseRows[pos] = mapped.row;
+            else updatedBaseRows.push(mapped.row);
+          }
+          return {
+            ...prev,
+            [entryKind]: {
+              rows: JSON.stringify(updatedBaseRows),
+              continuation: continuationSnapshot(nextCont, entryKind),
+            },
+          };
+        });
+      };
+
+      if (kind === 'rfc') {
+        const isBlankRfcRow = (row: RfcRow): boolean =>
+          row.dbId === undefined &&
+          !row.batchId.trim() &&
+          !row.bottleName.trim() &&
+          !row.packSize.trim() &&
+          !row.packType.trim() &&
+          !row.cartons.trim() &&
+          !row.defect.trim() &&
+          !row.okQty.trim() &&
+          !row.rejected.trim() &&
+          !row.remarks.trim();
+
+        const nextRows = [...rfcRows];
+        const savedRecordByOldId = new Map<string, { row: RfcRow; continuations: Record<string, InputContinuationState> }>();
+        let blockedComplete = 0;
+
+        setSaving(true);
+        try {
+          for (let idx = 0; idx < nextRows.length; idx += 1) {
+            const row = nextRows[idx];
+            if (isBlankRfcRow(row)) continue;
+
+            const cartons = asNum(row.cartons);
+            const chain = buildInputContinuationChain(row.id, cartons, row.okQty, row.rejected);
+            if (!isInputEntryDirty('rfc', row, chain)) continue;
+
+            const leafBalance = inputLeafBalance(row.id, cartons, row.okQty, row.rejected);
+            if (row.checked && leafBalance > 0) {
+              blockedComplete += 1;
+              continue;
+            }
+
+            const bottleId = bottleIdByName.get(row.bottleName.trim().toLowerCase());
+            if (!bottleId) {
+              toast.error('Select a valid Bottle Name before saving Returned Stock.', {
+                id: 'rfc-save-error',
+              });
+              return;
+            }
+            const batchId = row.batchId.trim();
+            const packSize = asNum(row.packSize);
+            const packType = row.packType.trim();
+            if (packSize <= 0 || cartons <= 0 || !packType) {
+              toast.error(
+                'Pack Size (> 0), Pack Type, and Cartons (> 0) are required for Returned Stock.',
+                { id: 'rfc-save-error' }
+              );
+              return;
+            }
+            const okCartons = asNum(row.okQty);
+            const rejectedCartons = asNum(row.rejected);
+            if (okCartons < 0 || rejectedCartons < 0 || okCartons + rejectedCartons > cartons) {
+              toast.error('OK Qty + Rejected cannot exceed Cartons.', {
+                id: 'rfc-save-error',
+              });
+              return;
+            }
+
+            const defectNames = row.defect
+              .split(',')
+              .map((part) => part.trim())
+              .filter(Boolean);
+            const unknownDefects: string[] = [];
+            const resolvedDefectIds: number[] = [];
+            const seenDefectIds = new Set<number>();
+            for (const name of defectNames) {
+              const did = defectIdByName.get(name.toLowerCase());
+              if (!did) {
+                unknownDefects.push(name);
+              } else if (!seenDefectIds.has(did)) {
+                seenDefectIds.add(did);
+                resolvedDefectIds.push(did);
+              }
+            }
+            if (unknownDefects.length > 0) {
+              toast.error(
+                `Unknown defect name(s) in Returned Stock: ${unknownDefects.join(', ')}.`,
+                { id: 'rfc-save-error' }
+              );
+              return;
+            }
+
+            const targetStatus = row.checked ? 'completed' : row.status;
+            const daysPayload = buildEntryDaysPayload(row, chain);
+            const savedRecords = await repackingRepository.saveReturnedStockBatch({
+              ...(row.entryId ? { entry_id: row.entryId } : {}),
+              entry_date: row.date || todayIsoDate(),
+              batch_id: batchId,
+              bottle_id: bottleId,
+              pack_size: packSize,
+              pack_type: packType,
+              status: targetStatus,
+              defect_ids: resolvedDefectIds,
+              days: daysPayload,
+            });
+
+            const mappedBatch = hydrateReturnedStockBatch(savedRecords, bottleLookup);
+            const mappedRow = mappedBatch.rows[0];
+            if (mappedRow) {
+              const oldId = row.id;
+              nextRows[idx] = mappedRow;
+              savedRecordByOldId.set(oldId, {
+                row: mappedRow,
+                continuations: mappedBatch.continuations,
+              });
+            }
+          }
+
+          if (blockedComplete > 0) {
+            toast.error(
+              'Finish the remaining balance on the continuation row before marking it completed.',
+              { id: 'resorting-input-balance' }
+            );
+          } else if (savedRecordByOldId.size > 0) {
+            toast.success('Changes saved successfully!', { duration: 2500 });
+          } else {
+            toast.info('No Returned Stock changes to save.', { duration: 2000 });
+          }
+        } catch (err) {
+          console.error('Failed to save Returned Stock:', err);
+          toast.error(
+            err instanceof Error ? err.message : 'Could not save Returned Stock.',
+            { id: 'rfc-save-error' }
+          );
+        } finally {
+          if (savedRecordByOldId.size > 0) {
+            commitSavedBatchContinuations('rfc', savedRecordByOldId, setRfcRows, nextRows);
+          }
+          setSaving(false);
+        }
+        return;
       }
-      return;
+
+      if (kind === 'pdi') {
+        const isBlankPdiRow = (row: PdiRow): boolean =>
+          row.dbId === undefined &&
+          !row.batchId.trim() &&
+          !row.bottleName.trim() &&
+          !row.packSize.trim() &&
+          !row.packType.trim() &&
+          !row.cartons.trim() &&
+          !row.defect.trim() &&
+          !row.okQty.trim() &&
+          !row.rejected.trim() &&
+          !row.remarks.trim();
+
+        const nextRows = [...pdiRows];
+        const savedRecordByOldId = new Map<string, { row: PdiRow; continuations: Record<string, InputContinuationState> }>();
+        let blockedComplete = 0;
+
+        setSaving(true);
+        try {
+          for (let idx = 0; idx < nextRows.length; idx += 1) {
+            const row = nextRows[idx];
+            if (isBlankPdiRow(row)) continue;
+
+            const cartons = asNum(row.cartons);
+            const chain = buildInputContinuationChain(row.id, cartons, row.okQty, row.rejected);
+            if (!isInputEntryDirty('pdi', row, chain)) continue;
+
+            const leafBalance = inputLeafBalance(row.id, cartons, row.okQty, row.rejected);
+            if (row.checked && leafBalance > 0) {
+              blockedComplete += 1;
+              continue;
+            }
+
+            const bottleId = bottleIdByName.get(row.bottleName.trim().toLowerCase());
+            if (!bottleId) {
+              toast.error('Select a valid Bottle Name before saving PDI.', {
+                id: 'pdi-save-error',
+              });
+              return;
+            }
+            if (cartons <= 0) {
+              toast.error('Cartons (> 0) is required before saving PDI.', {
+                id: 'pdi-save-error',
+              });
+              return;
+            }
+            const okCartons = asNum(row.okQty);
+            const rejectedCartons = asNum(row.rejected);
+            if (okCartons < 0 || rejectedCartons < 0 || okCartons + rejectedCartons > cartons) {
+              toast.error('OK Qty + Rejected cannot exceed Cartons.', {
+                id: 'pdi-save-error',
+              });
+              return;
+            }
+
+            const targetStatus = row.checked ? 'completed' : row.status;
+            const daysPayload = buildEntryDaysPayload(row, chain);
+            const savedRecords = await repackingRepository.savePdiBatch({
+              ...(row.entryId ? { entry_id: row.entryId } : {}),
+              pdi_date: row.date || todayIsoDate(),
+              batch_id: row.batchId.trim() || null,
+              bottle_id: bottleId,
+              pack_size: row.packSize.trim() || null,
+              pack_type: row.packType.trim() || null,
+              status: targetStatus,
+              days: daysPayload,
+            });
+
+            const mappedBatch = hydratePdiBatch(savedRecords, bottleLookup);
+            const mappedRow = mappedBatch.rows[0];
+            if (mappedRow) {
+              const oldId = row.id;
+              nextRows[idx] = mappedRow;
+              savedRecordByOldId.set(oldId, {
+                row: mappedRow,
+                continuations: mappedBatch.continuations,
+              });
+            }
+          }
+
+          if (blockedComplete > 0) {
+            toast.error(
+              'Finish the remaining balance on the continuation row before marking it completed.',
+              { id: 'resorting-input-balance' }
+            );
+          } else if (savedRecordByOldId.size > 0) {
+            toast.success('Changes saved successfully!', { duration: 2500 });
+          } else {
+            toast.info('No PDI changes to save.', { duration: 2000 });
+          }
+        } catch (err) {
+          console.error('Failed to save PDI:', err);
+          toast.error(
+            err instanceof Error ? err.message : 'Could not save PDI.',
+            { id: 'pdi-save-error' }
+          );
+        } finally {
+          if (savedRecordByOldId.size > 0) {
+            commitSavedBatchContinuations('pdi', savedRecordByOldId, setPdiRows, nextRows);
+          }
+          setSaving(false);
+        }
+        return;
+      }
+
+      if (kind === 'repacking') {
+        const isBlankRepackingRow = (row: RepackingRow): boolean =>
+          row.dbId === undefined &&
+          !row.batchId.trim() &&
+          !row.bottleName.trim() &&
+          !row.packSize.trim() &&
+          !row.packType.trim() &&
+          !row.cartons.trim() &&
+          !row.okQty.trim() &&
+          !row.rejected.trim() &&
+          !row.remarks.trim();
+
+        const nextRows = [...repackingRows];
+        const savedRecordByOldId = new Map<string, { row: RepackingRow; continuations: Record<string, InputContinuationState> }>();
+        let blockedComplete = 0;
+
+        setSaving(true);
+        try {
+          for (let idx = 0; idx < nextRows.length; idx += 1) {
+            const row = nextRows[idx];
+            if (isBlankRepackingRow(row)) continue;
+
+            const cartons = asNum(row.cartons);
+            const chain = buildInputContinuationChain(row.id, cartons, row.okQty, row.rejected);
+            if (!isInputEntryDirty('repacking', row, chain)) continue;
+
+            const leafBalance = inputLeafBalance(row.id, cartons, row.okQty, row.rejected);
+            if (row.checked && leafBalance > 0) {
+              blockedComplete += 1;
+              continue;
+            }
+
+            const bottleId = bottleIdByName.get(row.bottleName.trim().toLowerCase());
+            if (!bottleId) {
+              toast.error('Select a valid Bottle Name before saving Repacking.', {
+                id: 'repacking-save-error',
+              });
+              return;
+            }
+            if (cartons <= 0) {
+              toast.error('Cartons (> 0) is required before saving Repacking.', {
+                id: 'repacking-save-error',
+              });
+              return;
+            }
+            const okCartons = asNum(row.okQty);
+            const rejectedCartons = asNum(row.rejected);
+            if (okCartons < 0 || rejectedCartons < 0 || okCartons + rejectedCartons > cartons) {
+              toast.error('OK Qty + Rejected cannot exceed Cartons.', {
+                id: 'repacking-save-error',
+              });
+              return;
+            }
+
+            const packSizeTrimmed = row.packSize.trim();
+            const parsedPackSize = packSizeTrimmed === '' ? null : asNum(packSizeTrimmed);
+            const targetStatus = row.checked ? 'completed' : row.status;
+            const daysPayload = buildEntryDaysPayload(row, chain);
+            const savedRecords = await repackingRepository.saveRepackingBatch({
+              ...(row.entryId ? { entry_id: row.entryId } : {}),
+              entry_date: row.date || todayIsoDate(),
+              batch_id: row.batchId.trim(),
+              bottle_id: bottleId,
+              pack_size: parsedPackSize,
+              pack_type: row.packType.trim(),
+              status: targetStatus,
+              days: daysPayload,
+            });
+
+            const mappedBatch = hydrateRepackingBatch(savedRecords, bottleLookup);
+            const mappedRow = mappedBatch.rows[0];
+            if (mappedRow) {
+              const oldId = row.id;
+              nextRows[idx] = mappedRow;
+              savedRecordByOldId.set(oldId, {
+                row: mappedRow,
+                continuations: mappedBatch.continuations,
+              });
+            }
+          }
+
+          if (blockedComplete > 0) {
+            toast.error(
+              'Finish the remaining balance on the continuation row before marking it completed.',
+              { id: 'resorting-input-balance' }
+            );
+          } else if (savedRecordByOldId.size > 0) {
+            toast.success('Changes saved successfully!', { duration: 2500 });
+          } else {
+            toast.info('No Repacking changes to save.', { duration: 2000 });
+          }
+        } catch (err) {
+          console.error('Failed to save Repacking:', err);
+          toast.error(
+            err instanceof Error ? err.message : 'Could not save Repacking.',
+            { id: 'repacking-save-error' }
+          );
+        } finally {
+          if (savedRecordByOldId.size > 0) {
+            commitSavedBatchContinuations('repacking', savedRecordByOldId, setRepackingRows, nextRows);
+          }
+          setSaving(false);
+        }
+        return;
+      }
     }
     // Dirty sheets are all saved together; otherwise the active sheet is saved.
     const kinds: ResortingKind[] = dirtyKinds.size > 0
@@ -5663,30 +6950,34 @@ export const ResortingModule: React.FC = () => {
                 </>
               )}
 
-              {selectedLog?.kind === 'pdi' && statusFilter === 'all' && (
+              {selectedLog?.kind === 'pdi' && (statusFilter === 'all' || statusFilter === 'completed') && (
                 <AllDataReadOnlySheet
                   kind="pdi"
                   title="PDI"
                   columns={PDI_TABLE_COLUMNS}
                   rows={pdiPageRows}
-                  emptyMessage="No PDI records match the selected filters."
+                  emptyMessage={statusFilter === 'all' ? 'No PDI records match the selected filters.' : 'No completed PDI records match the selected filters.'}
+                  getContinuationRows={(rawRow) => {
+                    const r = rawRow as PdiRow;
+                    return buildInputContinuationChain(r.id, asNum(r.cartons), r.okQty, r.rejected).filter(
+                      (c) => isPersistedInputRow(c) || c.okQty > 0 || c.rejected > 0 || c.remarks.trim() !== ''
+                    );
+                  }}
                 />
               )}
-              {selectedLog?.kind === 'pdi' && statusFilter !== 'all' && (
+              {selectedLog?.kind === 'pdi' && statusFilter === 'pending' && (
                 <div className="prm-report-left w-full min-w-0 overflow-x-auto">
                   <div className="mb-2 flex items-center justify-between">
                     <div className="text-sm font-bold text-slate-800">PDI</div>
-                    {statusFilter !== 'completed' && (
-                      <button type="button" className="prm-action-btn prm-action-btn--outline" onClick={() => setPdiRows((p) => [...p, emptyPdiRow()])} disabled={!canEdit}>
-                        <Plus size={14} /> Add Row
-                      </button>
-                    )}
+                    <button type="button" className="prm-action-btn prm-action-btn--outline" onClick={() => setPdiRows((p) => [...p, emptyPdiRow()])} disabled={!canEdit}>
+                      <Plus size={14} /> Add Row
+                    </button>
                   </div>
                   <table
                     className="prm-grid prm-grid--sqc prm-input-sheet table-fixed w-full text-xs"
-                    style={{ minWidth: inputSheetMinWidth(PDI_TABLE_COLUMNS) }}
+                    style={{ minWidth: inputSheetMinWidth(PDI_TABLE_COLUMNS, true) }}
                   >
-                    <InputTableLayout prefix="pdi" columns={PDI_TABLE_COLUMNS} />
+                    <InputTableLayout prefix="pdi" columns={PDI_TABLE_COLUMNS} showDeleteColumn />
                     <tbody>
                       {pdiPageRows.map((row) => {
                         const chain = buildInputContinuationChain(row.id, asNum(row.cartons), row.okQty, row.rejected);
@@ -5732,6 +7023,9 @@ export const ResortingModule: React.FC = () => {
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.rejected} onChange={(e) => commitCartonField('rejected', e.target.value, row.okQty, row.cartons, (patch) => updatePdiRow(row.id, patch))} title="Rejected in cartons" aria-label="PDI rejected in cartons" /></td>
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.balance} readOnly tabIndex={-1} title="Calculated: Cartons − (OK Qty + Rejected)" aria-label="PDI balance in cartons" /></td>
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.remarks} onChange={(e) => updatePdiRow(row.id, { remarks: e.target.value })} /></td>
+                              <td className="prm-input-cell print:hidden">
+                                <InputRowDeleteButton onClick={() => { void handleDeleteInputRow('pdi', row); }} disabled={!canEdit} />
+                              </td>
                             </tr>
                             {chain.map((child) => (
                               <tr key={child.key} className={['prm-continuation-row', inputContinuationIsEdited('pdi', child.key) ? 'prm-row-edited' : ''].filter(Boolean).join(' ')}>
@@ -5754,6 +7048,7 @@ export const ResortingModule: React.FC = () => {
                                 <td className="prm-input-cell"><input className="prm-grid-progress-input" value={child.rejected > 0 ? String(child.rejected) : ''} onChange={(e) => commitCartonField('rejected', e.target.value, String(child.okQty), String(child.openingCartons), (patch) => updateInputContinuation(row.id, child.depth, child.openingCartons, { ...(patch.okQty !== undefined ? { okQty: asNum(patch.okQty) } : {}), ...(patch.rejected !== undefined ? { rejected: asNum(patch.rejected) } : {}) }))} title="Rejected in cartons" aria-label="PDI continuation rejected in cartons" /></td>
                                 <td className="prm-input-cell"><input className="prm-grid-progress-input" value={String(child.balance)} readOnly tabIndex={-1} title="Calculated: Opening Cartons − (OK Qty + Rejected)" aria-label="PDI continuation balance in cartons" /></td>
                                 <td className="prm-input-cell"><input className="prm-grid-progress-input" value={child.remarks} onChange={(e) => updateInputContinuation(row.id, child.depth, child.openingCartons, { remarks: e.target.value })} /></td>
+                                <td className="prm-input-cell print:hidden" />
                               </tr>
                             ))}
                           </React.Fragment>
@@ -5764,30 +7059,52 @@ export const ResortingModule: React.FC = () => {
                 </div>
               )}
 
-              {selectedLog?.kind === 'packingConversion' && statusFilter === 'all' && (
+              {selectedLog?.kind === 'packingConversion' && (statusFilter === 'all' || statusFilter === 'completed') && (
                 <AllDataReadOnlySheet
                   kind="packingConversion"
                   title="Packing Conversion"
                   columns={PACKING_CONVERSION_TABLE_COLUMNS}
                   rows={packingConversionPageRows}
-                  emptyMessage="No Packing Conversion records match the selected filters."
+                  emptyMessage={statusFilter === 'all' ? 'No Packing Conversion records match the selected filters.' : 'No completed Packing Conversion records match the selected filters.'}
+                  renderExtraRows={(rawRow) => {
+                    const r = rawRow as PackingConversionRow;
+                    const chain = buildPackingChain(r);
+                    const columns = PACKING_CONVERSION_TABLE_COLUMNS.slice(1);
+                    return [...chain.manual, ...chain.auto]
+                      .filter((leg) => {
+                        const progress = leg.calc.repackedBottles > 0 || leg.calc.rejectedBottles > 0;
+                        const remark = (leg.split?.remark ?? leg.state?.remark ?? '').trim() !== '';
+                        return progress || remark || leg.split?.dbLegId !== undefined;
+                      })
+                      .map((leg) => {
+                        const view: AllDataPackingLegView = {
+                          date: leg.split ? leg.split.date : leg.state?.date ?? '',
+                          repackSize: leg.split ? leg.split.repackSize : leg.state?.repackSize ?? '',
+                          repackType: leg.split ? leg.split.repackType : leg.state?.repackType ?? '',
+                          repackCartons: leg.calc.repackCartons,
+                          okBottles: leg.calc.okBottles,
+                          rejectedBottles: leg.calc.rejectedBottles,
+                          balanceBottles: leg.calc.balanceBottles,
+                          remark: leg.split ? leg.split.remark : leg.state?.remark ?? '',
+                        };
+                        return allDataPackingLegRow(`${r.id}-${leg.key}`, view, columns);
+                      });
+                  }}
                 />
               )}
-              {selectedLog?.kind === 'packingConversion' && statusFilter !== 'all' && (
+              {selectedLog?.kind === 'packingConversion' && statusFilter === 'pending' && (
                 <div className="prm-report-left w-full min-w-0 overflow-x-auto">
                   <div className="mb-2 flex items-center justify-between">
                     <div className="text-sm font-bold text-slate-800">Packing Conversion</div>
-                    {statusFilter !== 'completed' && (
-                      <button type="button" className="prm-action-btn prm-action-btn--outline" onClick={() => setPackingConversionRows((p) => [...p, emptyPackingConversionRow()])} disabled={!canEdit}>
-                        <Plus size={14} /> Add Row
-                      </button>
-                    )}
+                    <button type="button" className="prm-action-btn prm-action-btn--outline" onClick={() => setPackingConversionRows((p) => [...p, emptyPackingConversionRow()])} disabled={!canEdit}>
+                      <Plus size={14} /> Add Row
+                    </button>
                   </div>
                   <table
                     className="prm-grid prm-grid--sqc prm-input-sheet table-fixed w-full text-xs"
-                    style={{ minWidth: inputSheetMinWidth(PACKING_CONVERSION_TABLE_COLUMNS) }}
+                    style={{ minWidth: inputSheetMinWidth(PACKING_CONVERSION_TABLE_COLUMNS, true) }}
                   >
-                    <InputTableLayout prefix="packingConversion" columns={PACKING_CONVERSION_TABLE_COLUMNS} />
+                    <InputTableLayout prefix="packingConversion" columns={PACKING_CONVERSION_TABLE_COLUMNS} showDeleteColumn />
                     <tbody>
                       {packingConversionPageRows.map((row) => {
                         const chain = buildPackingChain(row);
@@ -5839,6 +7156,9 @@ export const ResortingModule: React.FC = () => {
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={chain.parentCalc.rejectedBottles > 0 ? String(chain.parentCalc.rejectedBottles) : ''} onChange={(e) => updatePackingConversionRow(row.id, { rejected: e.target.value })} title="Rejected bottles" aria-label="Packing Conversion rejected bottles" disabled={locked} /></td>
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={String(chain.parentCalc.balanceBottles)} readOnly tabIndex={-1} title="Opening bottles − repacked − rejected" aria-label="Packing Conversion balance in bottles" /></td>
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.remark} onChange={(e) => updatePackingConversionRow(row.id, { remark: e.target.value })} disabled={locked} /></td>
+                              <td className="prm-input-cell print:hidden">
+                                <InputRowDeleteButton onClick={() => { void handleDeleteInputRow('packingConversion', row); }} disabled={!canEdit} />
+                              </td>
                             </tr>
                             {chain.manual.map((leg) => {
                               const split = leg.split!;
@@ -5874,6 +7194,7 @@ export const ResortingModule: React.FC = () => {
                                   <td className="prm-input-cell"><input className="prm-grid-progress-input" value={leg.calc.rejectedBottles > 0 ? String(leg.calc.rejectedBottles) : ''} onChange={(e) => updatePackingSplit(row.id, split.id, { rejected: e.target.value })} title="Rejected bottles" aria-label="Packing Conversion split rejected bottles" disabled={locked} /></td>
                                   <td className="prm-input-cell"><input className="prm-grid-progress-input" value={String(leg.calc.balanceBottles)} readOnly tabIndex={-1} title="Opening bottles − repacked − rejected" aria-label="Packing Conversion split balance in bottles" /></td>
                                   <td className="prm-input-cell"><input className="prm-grid-progress-input" value={split.remark} onChange={(e) => updatePackingSplit(row.id, split.id, { remark: e.target.value })} disabled={locked} /></td>
+                                  <td className="prm-input-cell print:hidden" />
                                 </tr>
                               );
                             })}
@@ -5907,6 +7228,7 @@ export const ResortingModule: React.FC = () => {
                                   <td className="prm-input-cell"><input className="prm-grid-progress-input" value={leg.calc.rejectedBottles > 0 ? String(leg.calc.rejectedBottles) : ''} onChange={(e) => updatePackingAuto(leg.key, { rejected: e.target.value })} title="Rejected bottles" aria-label="Packing Conversion continuation rejected bottles" disabled={locked} /></td>
                                   <td className="prm-input-cell"><input className="prm-grid-progress-input" value={String(leg.calc.balanceBottles)} readOnly tabIndex={-1} title="Opening bottles − repacked − rejected" aria-label="Packing Conversion continuation balance in bottles" /></td>
                                   <td className="prm-input-cell"><input className="prm-grid-progress-input" value={state.remark} onChange={(e) => updatePackingAuto(leg.key, { remark: e.target.value })} disabled={locked} /></td>
+                                  <td className="prm-input-cell print:hidden" />
                                 </tr>
                               );
                             })}
@@ -5918,30 +7240,34 @@ export const ResortingModule: React.FC = () => {
                 </div>
               )}
 
-              {selectedLog?.kind === 'repacking' && statusFilter === 'all' && (
+              {selectedLog?.kind === 'repacking' && (statusFilter === 'all' || statusFilter === 'completed') && (
                 <AllDataReadOnlySheet
                   kind="repacking"
                   title="Repacking"
                   columns={REPACKING_TABLE_COLUMNS}
                   rows={repackingPageRows}
-                  emptyMessage="No Repacking records match the selected filters."
+                  emptyMessage={statusFilter === 'all' ? 'No Repacking records match the selected filters.' : 'No completed Repacking records match the selected filters.'}
+                  getContinuationRows={(rawRow) => {
+                    const r = rawRow as RepackingRow;
+                    return buildInputContinuationChain(r.id, asNum(r.cartons), r.okQty, r.rejected).filter(
+                      (c) => isPersistedInputRow(c) || c.okQty > 0 || c.rejected > 0 || c.remarks.trim() !== ''
+                    );
+                  }}
                 />
               )}
-              {selectedLog?.kind === 'repacking' && statusFilter !== 'all' && (
+              {selectedLog?.kind === 'repacking' && statusFilter === 'pending' && (
                 <div className="prm-report-left w-full min-w-0 overflow-x-auto">
                   <div className="mb-2 flex items-center justify-between">
                     <div className="text-sm font-bold text-slate-800">Repacking</div>
-                    {statusFilter !== 'completed' && (
-                      <button type="button" className="prm-action-btn prm-action-btn--outline" onClick={() => setRepackingRows((p) => [...p, emptyRepackingRow()])} disabled={!canEdit}>
-                        <Plus size={14} /> Add Row
-                      </button>
-                    )}
+                    <button type="button" className="prm-action-btn prm-action-btn--outline" onClick={() => setRepackingRows((p) => [...p, emptyRepackingRow()])} disabled={!canEdit}>
+                      <Plus size={14} /> Add Row
+                    </button>
                   </div>
                   <table
                     className="prm-grid prm-grid--sqc prm-input-sheet table-fixed w-full text-xs"
-                    style={{ minWidth: inputSheetMinWidth(REPACKING_TABLE_COLUMNS) }}
+                    style={{ minWidth: inputSheetMinWidth(REPACKING_TABLE_COLUMNS, true) }}
                   >
-                    <InputTableLayout prefix="repacking" columns={REPACKING_TABLE_COLUMNS} />
+                    <InputTableLayout prefix="repacking" columns={REPACKING_TABLE_COLUMNS} showDeleteColumn />
                     <tbody>
                       {repackingPageRows.map((row) => {
                         const chain = buildInputContinuationChain(row.id, asNum(row.cartons), row.okQty, row.rejected);
@@ -5976,6 +7302,9 @@ export const ResortingModule: React.FC = () => {
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.rejected} onChange={(e) => commitCartonField('rejected', e.target.value, row.okQty, row.cartons, (patch) => updateRepackingRow(row.id, patch))} title="Rejected in cartons" aria-label="Repacking rejected in cartons" /></td>
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.balance} readOnly tabIndex={-1} title="Calculated: Cartons − (OK Qty + Rejected)" aria-label="Repacking balance in cartons" /></td>
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.remarks} onChange={(e) => updateRepackingRow(row.id, { remarks: e.target.value })} /></td>
+                              <td className="prm-input-cell print:hidden">
+                                <InputRowDeleteButton onClick={() => { void handleDeleteInputRow('repacking', row); }} disabled={!canEdit} />
+                              </td>
                             </tr>
                             {chain.map((child) => (
                               <tr key={child.key} className={['prm-continuation-row', inputContinuationIsEdited('repacking', child.key) ? 'prm-row-edited' : ''].filter(Boolean).join(' ')}>
@@ -5997,6 +7326,7 @@ export const ResortingModule: React.FC = () => {
                                 <td className="prm-input-cell"><input className="prm-grid-progress-input" value={child.rejected > 0 ? String(child.rejected) : ''} onChange={(e) => commitCartonField('rejected', e.target.value, String(child.okQty), String(child.openingCartons), (patch) => updateInputContinuation(row.id, child.depth, child.openingCartons, { ...(patch.okQty !== undefined ? { okQty: asNum(patch.okQty) } : {}), ...(patch.rejected !== undefined ? { rejected: asNum(patch.rejected) } : {}) }))} title="Rejected in cartons" aria-label="Repacking continuation rejected in cartons" /></td>
                                 <td className="prm-input-cell"><input className="prm-grid-progress-input" value={String(child.balance)} readOnly tabIndex={-1} title="Calculated: Opening Cartons − (OK Qty + Rejected)" aria-label="Repacking continuation balance in cartons" /></td>
                                 <td className="prm-input-cell"><input className="prm-grid-progress-input" value={child.remarks} onChange={(e) => updateInputContinuation(row.id, child.depth, child.openingCartons, { remarks: e.target.value })} /></td>
+                                <td className="prm-input-cell print:hidden" />
                               </tr>
                             ))}
                           </React.Fragment>
@@ -6007,30 +7337,34 @@ export const ResortingModule: React.FC = () => {
                 </div>
               )}
 
-              {selectedLog?.kind === 'rfc' && statusFilter === 'all' && (
+              {selectedLog?.kind === 'rfc' && (statusFilter === 'all' || statusFilter === 'completed') && (
                 <AllDataReadOnlySheet
                   kind="rfc"
                   title="Returned Stock"
                   columns={RFC_TABLE_COLUMNS}
                   rows={rfcPageRows}
-                  emptyMessage="No Returned Stock records match the selected filters."
+                  emptyMessage={statusFilter === 'all' ? 'No Returned Stock records match the selected filters.' : 'No completed Returned Stock records match the selected filters.'}
+                  getContinuationRows={(rawRow) => {
+                    const r = rawRow as RfcRow;
+                    return buildInputContinuationChain(r.id, asNum(r.cartons), r.okQty, r.rejected).filter(
+                      (c) => isPersistedInputRow(c) || c.okQty > 0 || c.rejected > 0 || c.remarks.trim() !== ''
+                    );
+                  }}
                 />
               )}
-              {selectedLog?.kind === 'rfc' && statusFilter !== 'all' && (
+              {selectedLog?.kind === 'rfc' && statusFilter === 'pending' && (
                 <div className="prm-report-left w-full min-w-0 overflow-x-auto">
                   <div className="mb-2 flex items-center justify-between">
                     <div className="text-sm font-bold text-slate-800">Returned Stock</div>
-                    {statusFilter !== 'completed' && (
-                      <button type="button" className="prm-action-btn prm-action-btn--outline" onClick={() => setRfcRows((p) => [...p, emptyRfcRow()])} disabled={!canEdit}>
-                        <Plus size={14} /> Add Row
-                      </button>
-                    )}
+                    <button type="button" className="prm-action-btn prm-action-btn--outline" onClick={() => setRfcRows((p) => [...p, emptyRfcRow()])} disabled={!canEdit}>
+                      <Plus size={14} /> Add Row
+                    </button>
                   </div>
                   <table
                     className="prm-grid prm-grid--sqc prm-input-sheet table-fixed w-full text-xs"
-                    style={{ minWidth: inputSheetMinWidth(RFC_TABLE_COLUMNS) }}
+                    style={{ minWidth: inputSheetMinWidth(RFC_TABLE_COLUMNS, true) }}
                   >
-                    <InputTableLayout prefix="rfc" columns={RFC_TABLE_COLUMNS} />
+                    <InputTableLayout prefix="rfc" columns={RFC_TABLE_COLUMNS} showDeleteColumn />
                     <tbody>
                       {rfcPageRows.map((row) => {
                         const chain = buildInputContinuationChain(row.id, asNum(row.cartons), row.okQty, row.rejected);
@@ -6076,6 +7410,9 @@ export const ResortingModule: React.FC = () => {
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.rejected} onChange={(e) => commitCartonField('rejected', e.target.value, row.okQty, row.cartons, (patch) => updateRfcRow(row.id, patch))} title="Rejected in cartons" aria-label="Returned Stock rejected in cartons" /></td>
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.balance} readOnly tabIndex={-1} title="Calculated: Cartons − (OK Qty + Rejected)" aria-label="Returned Stock balance in cartons" /></td>
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.remarks} onChange={(e) => updateRfcRow(row.id, { remarks: e.target.value })} /></td>
+                              <td className="prm-input-cell print:hidden">
+                                <InputRowDeleteButton onClick={() => { void handleDeleteInputRow('rfc', row); }} disabled={!canEdit} />
+                              </td>
                             </tr>
                             {chain.map((child) => (
                               <tr key={child.key} className={['prm-continuation-row', inputContinuationIsEdited('rfc', child.key) ? 'prm-row-edited' : ''].filter(Boolean).join(' ')}>
@@ -6098,6 +7435,7 @@ export const ResortingModule: React.FC = () => {
                                 <td className="prm-input-cell"><input className="prm-grid-progress-input" value={child.rejected > 0 ? String(child.rejected) : ''} onChange={(e) => commitCartonField('rejected', e.target.value, String(child.okQty), String(child.openingCartons), (patch) => updateInputContinuation(row.id, child.depth, child.openingCartons, { ...(patch.okQty !== undefined ? { okQty: asNum(patch.okQty) } : {}), ...(patch.rejected !== undefined ? { rejected: asNum(patch.rejected) } : {}) }))} title="Rejected in cartons" aria-label="Returned Stock continuation rejected in cartons" /></td>
                                 <td className="prm-input-cell"><input className="prm-grid-progress-input" value={String(child.balance)} readOnly tabIndex={-1} title="Calculated: Opening Cartons − (OK Qty + Rejected)" aria-label="Returned Stock continuation balance in cartons" /></td>
                                 <td className="prm-input-cell"><input className="prm-grid-progress-input" value={child.remarks} onChange={(e) => updateInputContinuation(row.id, child.depth, child.openingCartons, { remarks: e.target.value })} /></td>
+                                <td className="prm-input-cell print:hidden" />
                               </tr>
                             ))}
                           </React.Fragment>

@@ -125,6 +125,353 @@ export interface ResortingLogSaveItem {
   remarks?: string | null;
 }
 
+export type PackingConversionStatus = 'pending' | 'completed';
+export type PackingConversionStatusFilter = PackingConversionStatus | 'all';
+
+export interface PackingConversionLegPayload {
+  id?: number;
+  leg_order?: number;
+  repack_size: number;
+  repack_type: string;
+  repack_cartons: number;
+  ok_bottles?: number;
+  rejected_bottles?: number;
+  remark?: string | null;
+}
+
+export interface PackingConversionLegRecord {
+  id: number;
+  header_id: number;
+  leg_order: number;
+  repack_size: number;
+  repack_type: string;
+  repack_cartons: number;
+  repack_bottles: number;
+  ok_bottles: number;
+  rejected_bottles: number;
+  balance_bottles: number;
+  opening_bottles: number;
+  remaining_source_bottles: number;
+  remark: string | null;
+}
+
+export interface PackingConversionCreatePayload {
+  entry_date: string;
+  batch_id: string;
+  bottle_id: number;
+  pack_size: number;
+  pack_type: string;
+  cartons: number;
+  status?: PackingConversionStatus;
+  legs: Omit<PackingConversionLegPayload, 'id'>[];
+}
+
+export interface PackingConversionUpdatePayload {
+  entry_date: string;
+  batch_id: string;
+  bottle_id: number;
+  pack_size: number;
+  pack_type: string;
+  cartons: number;
+  status?: PackingConversionStatus;
+  legs: PackingConversionLegPayload[];
+}
+
+export interface PackingConversionRecord {
+  id: number;
+  entry_date: string;
+  batch_id: string;
+  bottle_id: number;
+  bottle_name: string | null;
+  pack_size: number;
+  pack_type: string;
+  cartons: number;
+  source_bottles: number;
+  status: PackingConversionStatus;
+  created_by: number | null;
+  updated_by: number | null;
+  created_at: string | null;
+  updated_at: string | null;
+  leg_count: number;
+  repack_bottles: number;
+  ok_bottles: number;
+  rejected_bottles: number;
+  balance_bottles: number;
+  unallocated_bottles: number;
+  leaf_remaining_bottles: number;
+  legs: PackingConversionLegRecord[];
+}
+
+export interface PackingConversionListQuery {
+  status?: PackingConversionStatusFilter;
+  entry_date?: string;
+  from_date?: string;
+  to_date?: string;
+  batch_id?: string;
+  bottle_id?: number;
+  pack_type?: string;
+  search?: string;
+  page?: number;
+  page_size?: number;
+}
+
+export interface PackingConversionListResponse {
+  items: PackingConversionRecord[];
+  total: number;
+  page: number;
+  page_size: number | null;
+}
+
+export type ReturnedStockStatus = 'pending' | 'completed';
+export type ReturnedStockStatusFilter = ReturnedStockStatus | 'all';
+
+export interface ReturnedStockCreatePayload {
+  entry_date: string;
+  batch_id: string;
+  bottle_id: number;
+  pack_size: number;
+  pack_type: string;
+  cartons: number;
+  resorting_date?: string | null;
+  ok_cartons?: number;
+  rejected_cartons?: number;
+  remarks?: string | null;
+  status?: ReturnedStockStatus;
+  defect_ids: number[];
+}
+
+export interface ReturnedStockUpdatePayload {
+  entry_date: string;
+  batch_id: string;
+  bottle_id: number;
+  pack_size: number;
+  pack_type: string;
+  cartons: number;
+  resorting_date?: string | null;
+  ok_cartons?: number;
+  rejected_cartons?: number;
+  remarks?: string | null;
+  status: ReturnedStockStatus;
+  defect_ids: number[];
+}
+
+export interface EntryDayPayload {
+  id?: number | string;
+  resorting_date: string;
+  cartons: number;
+  ok_cartons: number;
+  rejected_cartons: number;
+  remarks: string | null;
+}
+
+export interface ReturnedStockBatchSavePayload {
+  entry_id?: string | null;
+  entry_date: string;
+  batch_id: string;
+  bottle_id: number;
+  pack_size: number;
+  pack_type: string;
+  status?: ReturnedStockStatus;
+  defect_ids: number[];
+  days: EntryDayPayload[];
+}
+
+export interface ReturnedStockRecord {
+  id: number;
+  entry_id: string;
+  entry_date: string;
+  batch_id: string;
+  bottle_id: number;
+  bottle_name: string | null;
+  pack_size: number;
+  pack_type: string;
+  cartons: number;
+  bottles: number;
+  resorting_date: string | null;
+  ok_cartons: number;
+  rejected_cartons: number;
+  balance_cartons: number;
+  remarks: string | null;
+  status: ReturnedStockStatus;
+  defect_ids: number[];
+  defect_names: string[];
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface ReturnedStockListQuery {
+  status?: ReturnedStockStatusFilter;
+  from_date?: string;
+  to_date?: string;
+  bottle_id?: number;
+  batch_id?: string;
+  defect_ids?: number[];
+  search?: string;
+  page?: number;
+  page_size?: number;
+}
+
+export interface ReturnedStockListResponse {
+  items: ReturnedStockRecord[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export type PdiStatus = 'pending' | 'completed';
+export type PdiStatusFilter = PdiStatus | 'all';
+
+export interface PdiCreatePayload {
+  pdi_date: string;
+  batch_id?: string | null;
+  bottle_id?: number | null;
+  pack_size?: string | null;
+  pack_type?: string | null;
+  cartons?: number | null;
+  resorting_date?: string | null;
+  ok_qty?: number;
+  rejected?: number;
+  remarks?: string | null;
+  status?: string;
+}
+
+export interface PdiUpdatePayload {
+  pdi_date?: string;
+  batch_id?: string | null;
+  bottle_id?: number | null;
+  pack_size?: string | null;
+  pack_type?: string | null;
+  cartons?: number | null;
+  resorting_date?: string | null;
+  ok_qty?: number;
+  rejected?: number;
+  remarks?: string | null;
+  status?: string;
+}
+
+export interface PdiBatchSavePayload {
+  entry_id?: string | null;
+  pdi_date: string;
+  batch_id?: string | null;
+  bottle_id?: number | null;
+  pack_size?: string | null;
+  pack_type?: string | null;
+  status?: string;
+  days: EntryDayPayload[];
+}
+
+export interface PdiRecord {
+  id: number;
+  entry_id: string;
+  pdi_date: string;
+  batch_id: string | null;
+  bottle_id: number | null;
+  bottle_name: string | null;
+  pack_size: string | null;
+  pack_type: string | null;
+  cartons: number | null;
+  bottles: number | null;
+  resorting_date: string | null;
+  ok_qty: number;
+  rejected: number;
+  balance: number | null;
+  remarks: string | null;
+  status: PdiStatus;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface PdiListQuery {
+  status?: PdiStatusFilter;
+  from_date?: string;
+  to_date?: string;
+  bottle_id?: number;
+  batch_id?: string;
+  search?: string;
+  page?: number;
+  page_size?: number;
+}
+
+export interface PdiListResponse {
+  items: PdiRecord[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export type RepackingEntryStatus = 'pending' | 'completed';
+
+export interface RepackingEntryCreatePayload {
+  id?: string;
+  entry_date: string;
+  batch_id: string;
+  bottle_id: number;
+  pack_size?: number | null;
+  pack_type: string;
+  cartons?: number | null;
+  resorting_date?: string | null;
+  ok_qty?: number;
+  rejected?: number;
+  remarks?: string;
+  status?: RepackingEntryStatus;
+}
+
+export interface RepackingEntryUpdatePayload {
+  entry_date?: string;
+  batch_id?: string;
+  bottle_id?: number;
+  pack_size?: number | null;
+  pack_type?: string;
+  cartons?: number | null;
+  resorting_date?: string | null;
+  ok_qty?: number;
+  rejected?: number;
+  remarks?: string;
+  status?: RepackingEntryStatus;
+}
+
+export interface RepackingEntryBatchSavePayload {
+  entry_id?: string | null;
+  entry_date: string;
+  batch_id: string;
+  bottle_id: number;
+  pack_size?: number | null;
+  pack_type: string;
+  status?: RepackingEntryStatus;
+  days: EntryDayPayload[];
+}
+
+export interface RepackingEntryRecord {
+  id: string;
+  entry_id: string;
+  entry_date: string | null;
+  batch_id: string | null;
+  bottle_id: number | null;
+  bottle_name: string | null;
+  pack_size: number | null;
+  pack_type: string | null;
+  cartons: number | null;
+  bottles: number | null;
+  resorting_date: string | null;
+  ok_qty: number | null;
+  rejected: number | null;
+  balance: number | null;
+  remarks: string | null;
+  status: RepackingEntryStatus;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface RepackingEntryListQuery {
+  status?: RepackingEntryStatus | 'all';
+  from_date?: string;
+  to_date?: string;
+  bottle_id?: number;
+  batch_id?: string;
+  limit?: number;
+  offset?: number;
+}
+
 let employeesCache: EmployeeItem[] | null = null;
 
 /** Cache key for the date-independent combined repacking fetch. */
@@ -383,6 +730,255 @@ export const repackingRepository = {
       method: 'POST',
       body: JSON.stringify({ kind, items }),
     })) as ResortingLogRecord[];
+    return Array.isArray(data) ? data : [];
+  },
+
+  // --- Packing Conversion APIs (sqc.packing_conversion_headers / _legs) ---
+  async getPackingConversions(
+    query: PackingConversionListQuery = {}
+  ): Promise<PackingConversionListResponse> {
+    const params = new URLSearchParams();
+    if (query.status) params.append('status', query.status);
+    if (query.entry_date) params.append('entry_date', query.entry_date);
+    if (query.from_date) params.append('from_date', query.from_date);
+    if (query.to_date) params.append('to_date', query.to_date);
+    if (query.batch_id) params.append('batch_id', query.batch_id);
+    if (query.bottle_id !== undefined) params.append('bottle_id', String(query.bottle_id));
+    if (query.pack_type) params.append('pack_type', query.pack_type);
+    if (query.search) params.append('search', query.search);
+    if (query.page !== undefined) params.append('page', String(query.page));
+    if (query.page_size !== undefined) params.append('page_size', String(query.page_size));
+    const qs = params.toString();
+    return (await apiFetch(
+      `/api/production/repacking/packing-conversions${qs ? `?${qs}` : ''}`
+    )) as PackingConversionListResponse;
+  },
+
+  async getPackingConversion(id: number): Promise<PackingConversionRecord> {
+    return (await apiFetch(
+      `/api/production/repacking/packing-conversions/${id}`
+    )) as PackingConversionRecord;
+  },
+
+  async createPackingConversion(
+    payload: PackingConversionCreatePayload
+  ): Promise<PackingConversionRecord> {
+    return (await apiFetch('/api/production/repacking/packing-conversions', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })) as PackingConversionRecord;
+  },
+
+  async updatePackingConversion(
+    id: number,
+    payload: PackingConversionUpdatePayload
+  ): Promise<PackingConversionRecord> {
+    return (await apiFetch(`/api/production/repacking/packing-conversions/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    })) as PackingConversionRecord;
+  },
+
+  async deletePackingConversion(
+    id: number
+  ): Promise<{ ok: boolean; message: string }> {
+    return (await apiFetch(`/api/production/repacking/packing-conversions/${id}`, {
+      method: 'DELETE',
+    })) as { ok: boolean; message: string };
+  },
+
+  // --- Returned Stock (RFC) APIs (sqc.returned_stock_headers / _defects) ---
+  async getReturnedStock(
+    query: ReturnedStockListQuery = {}
+  ): Promise<ReturnedStockListResponse> {
+    const params = new URLSearchParams();
+    if (query.status) params.append('status', query.status);
+    if (query.from_date) params.append('from_date', query.from_date);
+    if (query.to_date) params.append('to_date', query.to_date);
+    if (query.bottle_id !== undefined) params.append('bottle_id', String(query.bottle_id));
+    if (query.batch_id) params.append('batch_id', query.batch_id);
+    if (query.defect_ids && query.defect_ids.length > 0) {
+      params.append('defect_ids', query.defect_ids.join(','));
+    }
+    if (query.search) params.append('search', query.search);
+    if (query.page !== undefined) params.append('page', String(query.page));
+    if (query.page_size !== undefined) params.append('page_size', String(query.page_size));
+    const qs = params.toString();
+    return (await apiFetch(
+      `/api/production/repacking/returned-stock${qs ? `?${qs}` : ''}`
+    )) as ReturnedStockListResponse;
+  },
+
+  async getReturnedStockById(id: number): Promise<ReturnedStockRecord> {
+    return (await apiFetch(
+      `/api/production/repacking/returned-stock/${id}`
+    )) as ReturnedStockRecord;
+  },
+
+  async createReturnedStock(
+    payload: ReturnedStockCreatePayload
+  ): Promise<ReturnedStockRecord> {
+    return (await apiFetch('/api/production/repacking/returned-stock', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })) as ReturnedStockRecord;
+  },
+
+  async updateReturnedStock(
+    id: number,
+    payload: ReturnedStockUpdatePayload
+  ): Promise<ReturnedStockRecord> {
+    return (await apiFetch(`/api/production/repacking/returned-stock/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    })) as ReturnedStockRecord;
+  },
+
+  async deleteReturnedStock(
+    id: number
+  ): Promise<{ ok: boolean; message: string }> {
+    return (await apiFetch(`/api/production/repacking/returned-stock/${id}`, {
+      method: 'DELETE',
+    })) as { ok: boolean; message: string };
+  },
+
+  async deleteReturnedStockByEntryId(
+    entryId: string
+  ): Promise<{ ok: boolean; message: string }> {
+    return (await apiFetch(
+      `/api/production/repacking/returned-stock/by-entry/${encodeURIComponent(entryId)}`,
+      { method: 'DELETE' }
+    )) as { ok: boolean; message: string };
+  },
+
+  async saveReturnedStockBatch(
+    payload: ReturnedStockBatchSavePayload
+  ): Promise<ReturnedStockRecord[]> {
+    const data = (await apiFetch('/api/production/repacking/returned-stock/save', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })) as ReturnedStockRecord[];
+    return Array.isArray(data) ? data : [];
+  },
+
+  // --- PDI APIs (sqc.pdi) ---
+  async getPdiRecords(query: PdiListQuery = {}): Promise<PdiListResponse> {
+    const params = new URLSearchParams();
+    if (query.status) params.append('status', query.status);
+    if (query.from_date) params.append('from_date', query.from_date);
+    if (query.to_date) params.append('to_date', query.to_date);
+    if (query.bottle_id !== undefined) params.append('bottle_id', String(query.bottle_id));
+    if (query.batch_id) params.append('batch_id', query.batch_id);
+    if (query.search) params.append('search', query.search);
+    if (query.page !== undefined) params.append('page', String(query.page));
+    if (query.page_size !== undefined) params.append('page_size', String(query.page_size));
+    const qs = params.toString();
+    return (await apiFetch(
+      `/api/production/repacking/pdi${qs ? `?${qs}` : ''}`
+    )) as PdiListResponse;
+  },
+
+  async getPdiRecord(id: number): Promise<PdiRecord> {
+    return (await apiFetch(`/api/production/repacking/pdi/${id}`)) as PdiRecord;
+  },
+
+  async createPdiRecord(payload: PdiCreatePayload): Promise<PdiRecord> {
+    return (await apiFetch('/api/production/repacking/pdi', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })) as PdiRecord;
+  },
+
+  async updatePdiRecord(id: number, payload: PdiUpdatePayload): Promise<PdiRecord> {
+    return (await apiFetch(`/api/production/repacking/pdi/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    })) as PdiRecord;
+  },
+
+  async deletePdiRecord(id: number): Promise<{ ok: boolean; message: string }> {
+    return (await apiFetch(`/api/production/repacking/pdi/${id}`, {
+      method: 'DELETE',
+    })) as { ok: boolean; message: string };
+  },
+
+  async deletePdiByEntryId(entryId: string): Promise<{ ok: boolean; message: string }> {
+    return (await apiFetch(
+      `/api/production/repacking/pdi/by-entry/${encodeURIComponent(entryId)}`,
+      { method: 'DELETE' }
+    )) as { ok: boolean; message: string };
+  },
+
+  async savePdiBatch(payload: PdiBatchSavePayload): Promise<PdiRecord[]> {
+    const data = (await apiFetch('/api/production/repacking/pdi/save', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })) as PdiRecord[];
+    return Array.isArray(data) ? data : [];
+  },
+
+  // --- Repacking Entry APIs (sqc.repacking_entries) ---
+  async getRepackingEntries(
+    query: RepackingEntryListQuery = {}
+  ): Promise<RepackingEntryRecord[]> {
+    const params = new URLSearchParams();
+    if (query.status) params.append('status', query.status);
+    if (query.from_date) params.append('from_date', query.from_date);
+    if (query.to_date) params.append('to_date', query.to_date);
+    if (query.bottle_id !== undefined) params.append('bottle_id', String(query.bottle_id));
+    if (query.batch_id) params.append('batch_id', query.batch_id);
+    if (query.limit !== undefined) params.append('limit', String(query.limit));
+    if (query.offset !== undefined) params.append('offset', String(query.offset));
+    const qs = params.toString();
+    const data = (await apiFetch(
+      `/api/production/repacking/entries${qs ? `?${qs}` : ''}`
+    )) as RepackingEntryRecord[];
+    return Array.isArray(data) ? data : [];
+  },
+
+  async createRepackingEntry(
+    payload: RepackingEntryCreatePayload
+  ): Promise<RepackingEntryRecord> {
+    return (await apiFetch('/api/production/repacking/entries', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })) as RepackingEntryRecord;
+  },
+
+  async updateRepackingEntry(
+    id: string,
+    payload: RepackingEntryUpdatePayload
+  ): Promise<RepackingEntryRecord> {
+    return (await apiFetch(`/api/production/repacking/entries/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    })) as RepackingEntryRecord;
+  },
+
+  async deleteRepackingEntry(
+    id: string
+  ): Promise<{ ok: boolean; message: string }> {
+    return (await apiFetch(`/api/production/repacking/entries/${id}`, {
+      method: 'DELETE',
+    })) as { ok: boolean; message: string };
+  },
+
+  async deleteRepackingEntryByEntryId(
+    entryId: string
+  ): Promise<{ ok: boolean; message: string }> {
+    return (await apiFetch(
+      `/api/production/repacking/entries/by-entry/${encodeURIComponent(entryId)}`,
+      { method: 'DELETE' }
+    )) as { ok: boolean; message: string };
+  },
+
+  async saveRepackingBatch(
+    payload: RepackingEntryBatchSavePayload
+  ): Promise<RepackingEntryRecord[]> {
+    const data = (await apiFetch('/api/production/repacking/entries/save', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })) as RepackingEntryRecord[];
     return Array.isArray(data) ? data : [];
   },
 };
