@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { CalendarDays, CornerDownRight, Download, Package, Plus, Printer, RefreshCw, Save, X } from 'lucide-react';
+import { CalendarDays, CornerDownRight, Download, Package, Plus, Printer, RefreshCw, Save, Search, X } from 'lucide-react';
 import { toast, Toaster } from 'sonner';
 import {
   repackingRepository,
@@ -2792,6 +2792,8 @@ export const ResortingModule: React.FC = () => {
   const [toDate, setToDate] = useState('');
   /** Completed tables show 50 parent records per page. */
   const [completedPage, setCompletedPage] = useState(1);
+  /** Global toolbar search for the Pending and Completed tables. */
+  const [searchQuery, setSearchQuery] = useState('');
   /** All Data header filters (dates, MC No, Bottle Name, Shift, Defects, Mould, Section). */
   const [allDataFilters, setAllDataFilters] = useState<AllDataHeaderFilters>(defaultAllDataFilters);
   const allDataFilterKey = JSON.stringify(allDataFilters);
@@ -2839,10 +2841,10 @@ export const ResortingModule: React.FC = () => {
   const [selectedLog, setSelectedLog] = useState<ResortingSelection>({
     kind: 'sqc', date: '', bottleName: '',
   });
-  // Any filter or tab change returns the Completed/All Data table to page 1.
+  // Any filter, search or tab change returns the Completed/All Data table to page 1.
   useEffect(() => {
     setCompletedPage(1);
-  }, [fromDate, allDataFilterKey, selectedLog.kind, statusFilter, toDate]);
+  }, [fromDate, allDataFilterKey, searchQuery, selectedLog.kind, statusFilter, toDate]);
   // Switching module tabs resets the All Data header filters and restores the 2-month date range.
   useEffect(() => {
     setAllDataFilters(defaultAllDataFilters());
@@ -4216,6 +4218,35 @@ export const ResortingModule: React.FC = () => {
       ? reportRowValue(row as ResortingDetailRow, label)
       : inputRowValue(row as Record<string, unknown>, label);
 
+  /**
+   * Case-insensitive toolbar search across every visible column of the active
+   * tab, plus the Job ID shown beside the Bottle Name on the report sheets.
+   */
+  const matchesRowSearch = (kind: CategoryKind, row: unknown): boolean => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    if (isResortingKind(kind)) {
+      const reportRow = row as ResortingDetailRow;
+      const progress = reportProgressFor(reportRow.sourceKey, reportRow.packs);
+      const values = [
+        ...['MC No', 'Bottle Name', 'Date', 'Shift', 'Lot', 'Pack Size', 'Pack Type', 'Cartons', 'Bottles', 'Defects', 'Mould', 'Section', 'Resorting Date']
+          .map((label) => reportRowValue(reportRow, label)),
+        jobIdForDisplay(reportRow),
+        reportRow.notes,
+        String(progress.okQty),
+        String(progress.rejected),
+        String(progress.balance),
+      ];
+      return values.some((value) => asText(value).toLowerCase().includes(q));
+    }
+    const inputRow = row as Record<string, unknown>;
+    return [
+      'Date', 'Batch ID', 'Bottle Name', 'Pack Size', 'Pack Type', 'Cartons', 'Bottles',
+      'Defects', 'Resorting Date', 'OK Qty', 'Rejected', 'Balance', 'Remarks', 'Remark',
+      'Repack Size', 'Repack Type', 'Repack Cartons',
+    ].some((label) => inputRowValue(inputRow, label).toLowerCase().includes(q));
+  };
+
   /** ISO record date (not resorting date) used by the All Data date range. */
   const rowRecordDateIso = (kind: CategoryKind, row: unknown): string =>
     isResortingKind(kind)
@@ -4296,30 +4327,33 @@ export const ResortingModule: React.FC = () => {
       (statusFilter === 'all'
         ? matchesAllHeaderFilters('sqc', row)
         : (statusFilter !== 'completed' || reportMatchesResortingRange(row)) &&
-          matchesStatus(savedFinalBalanceFor(row), statusFilter))
+          matchesStatus(savedFinalBalanceFor(row), statusFilter) &&
+          matchesRowSearch('sqc', row))
     );
     return statusFilter === 'all' ? filtered.sort(compareAllDataReportRows) : filtered;
-  }, [allDetailRows, savedResortingLogs, resortingBatches, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, allDataFilters]);
+  }, [allDetailRows, savedResortingLogs, resortingBatches, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, allDataFilters, searchQuery]);
   const qcReportRows = useMemo(() => {
     const filtered = dedupeReportRows(allDetailRows).filter((row) =>
       row.kind === 'qc' &&
       (statusFilter === 'all'
         ? matchesAllHeaderFilters('qc', row)
         : (statusFilter !== 'completed' || reportMatchesResortingRange(row)) &&
-          matchesStatus(savedFinalBalanceFor(row), statusFilter))
+          matchesStatus(savedFinalBalanceFor(row), statusFilter) &&
+          matchesRowSearch('qc', row))
     );
     return statusFilter === 'all' ? filtered.sort(compareAllDataReportRows) : filtered;
-  }, [allDetailRows, savedResortingLogs, resortingBatches, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, allDataFilters]);
+  }, [allDetailRows, savedResortingLogs, resortingBatches, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, allDataFilters, searchQuery]);
   const numberingReportRows = useMemo(() => {
     const filtered = dedupeReportRows(allDetailRows).filter((row) =>
       row.kind === 'numbering' &&
       (statusFilter === 'all'
         ? matchesAllHeaderFilters('numbering', row)
         : (statusFilter !== 'completed' || reportMatchesResortingRange(row)) &&
-          matchesStatus(savedFinalBalanceFor(row), statusFilter))
+          matchesStatus(savedFinalBalanceFor(row), statusFilter) &&
+          matchesRowSearch('numbering', row))
     );
     return statusFilter === 'all' ? filtered.sort(compareAllDataReportRows) : filtered;
-  }, [allDetailRows, savedResortingLogs, resortingBatches, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, allDataFilters]);
+  }, [allDetailRows, savedResortingLogs, resortingBatches, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, allDataFilters, searchQuery]);
 
   // ── All Data / Completed pagination (50 parent entries per page) ────────
   // Input sheets are flat, but they must follow the same completed date range
@@ -4328,7 +4362,8 @@ export const ResortingModule: React.FC = () => {
     statusFilter === 'all'
       ? matchesAllHeaderFilters('pdi', r)
       : r.status === statusFilter &&
-        (statusFilter !== 'completed' || matchesDateRange(r.resortingDate, fromDate, toDate))
+        (statusFilter !== 'completed' || matchesDateRange(r.resortingDate, fromDate, toDate)) &&
+        matchesRowSearch('pdi', r)
   );
   const pdiVisibleRows = statusFilter === 'all'
     ? pdiFilteredRows.sort(compareAllDataInputRows)
@@ -4337,7 +4372,8 @@ export const ResortingModule: React.FC = () => {
     statusFilter === 'all'
       ? matchesAllHeaderFilters('packingConversion', r)
       : r.status === statusFilter &&
-        (statusFilter !== 'completed' || matchesDateRange(r.date, fromDate, toDate))
+        (statusFilter !== 'completed' || matchesDateRange(r.date, fromDate, toDate)) &&
+        matchesRowSearch('packingConversion', r)
   );
   const packingConversionVisibleRows = statusFilter === 'all'
     ? packingConversionFilteredRows.sort(compareAllDataInputRows)
@@ -4346,7 +4382,8 @@ export const ResortingModule: React.FC = () => {
     statusFilter === 'all'
       ? matchesAllHeaderFilters('repacking', r)
       : r.status === statusFilter &&
-        (statusFilter !== 'completed' || matchesDateRange(r.resortingDate, fromDate, toDate))
+        (statusFilter !== 'completed' || matchesDateRange(r.resortingDate, fromDate, toDate)) &&
+        matchesRowSearch('repacking', r)
   );
   const repackingVisibleRows = statusFilter === 'all'
     ? repackingFilteredRows.sort(compareAllDataInputRows)
@@ -4355,7 +4392,8 @@ export const ResortingModule: React.FC = () => {
     statusFilter === 'all'
       ? matchesAllHeaderFilters('rfc', r)
       : r.status === statusFilter &&
-        (statusFilter !== 'completed' || matchesDateRange(r.resortingDate, fromDate, toDate))
+        (statusFilter !== 'completed' || matchesDateRange(r.resortingDate, fromDate, toDate)) &&
+        matchesRowSearch('rfc', r)
   );
   const rfcVisibleRows = statusFilter === 'all'
     ? rfcFilteredRows.sort(compareAllDataInputRows)
@@ -5325,43 +5363,70 @@ export const ResortingModule: React.FC = () => {
               </span>
             )}
 
-            {statusFilter === 'completed' && (
+            {statusFilter !== 'all' && (
               <div className="ml-auto flex flex-wrap items-center gap-2">
-                <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-                  <span>From</span>
-                  <input
-                    type="date"
-                    aria-label="From Date"
-                    value={fromDate}
-                    onChange={(event) => setFromDate(event.target.value)}
-                    className="h-7 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                  />
-                </label>
-                <span className="text-slate-400" aria-hidden="true">–</span>
-                <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-                  <span>To</span>
-                  <input
-                    type="date"
-                    aria-label="To Date"
-                    value={toDate}
-                    onChange={(event) => setToDate(event.target.value)}
-                    className="h-7 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                  />
-                </label>
-                {(fromDate || toDate) && (
-                  <button
-                    type="button"
-                    title="Clear date filter"
-                    aria-label="Clear date filter"
-                    onClick={() => {
-                      setFromDate('');
-                      setToDate('');
-                    }}
-                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                  >
-                    <X size={12} aria-hidden="true" />
-                  </button>
+                {statusFilter === 'completed' && (
+                  <>
+                    <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                      <span>From</span>
+                      <input
+                        type="date"
+                        aria-label="From Date"
+                        value={fromDate}
+                        onChange={(event) => setFromDate(event.target.value)}
+                        className="h-7 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                      />
+                    </label>
+                    <span className="text-slate-400" aria-hidden="true">–</span>
+                    <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                      <span>To</span>
+                      <input
+                        type="date"
+                        aria-label="To Date"
+                        value={toDate}
+                        onChange={(event) => setToDate(event.target.value)}
+                        className="h-7 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                      />
+                    </label>
+                    {(fromDate || toDate) && (
+                      <button
+                        type="button"
+                        title="Clear date filter"
+                        aria-label="Clear date filter"
+                        onClick={() => {
+                          setFromDate('');
+                          setToDate('');
+                        }}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                      >
+                        <X size={12} aria-hidden="true" />
+                      </button>
+                    )}
+                  </>
                 )}
+
+                <div className="relative w-64 max-w-full">
+                  <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(event) => setSearchQuery(event.target.value)}
+                    placeholder="Search all columns..."
+                    aria-label="Search rows across all columns"
+                    className="h-7 w-full rounded-md border border-slate-300 bg-white py-1 pl-7 pr-7 text-xs text-slate-800 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      aria-label="Clear search"
+                      title="Clear search"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>
