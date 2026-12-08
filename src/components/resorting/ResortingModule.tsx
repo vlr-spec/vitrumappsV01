@@ -2580,11 +2580,11 @@ const QaF10ReportSheet: React.FC<{
           </tr>
         </thead>
         <tbody>
-          {MACHINE_NUMBERS.map((machineNo, machineIdx) => {
+          {MACHINE_NUMBERS.map((machineNo) => {
             const bottleGroups = machineGroups.get(machineNo) ?? [];
             const hasRows = bottleGroups.length > 0;
             const totalMachineRows = hasRows
-              ? bottleGroups.reduce((sum, g) => sum + g.rows.length, 0) + (bottleGroups.length - 1)
+              ? bottleGroups.reduce((sum, g) => sum + g.rows.length, 0)
               : 1;
 
             return (
@@ -2606,11 +2606,6 @@ const QaF10ReportSheet: React.FC<{
                 ) : (
                   bottleGroups.map((group, groupIdx) => (
                     <React.Fragment key={`qaf10-mc-${machineNo}-bg-${groupIdx}`}>
-                      {groupIdx > 0 && (
-                        <tr className="prm-qaf10-bottle-gap">
-                          <td colSpan={10}>&nbsp;</td>
-                        </tr>
-                      )}
                       {group.rows.map((row, rowIdx) => {
                         const isFirstOfMachine = groupIdx === 0 && rowIdx === 0;
                         const active = !row.isZero && (row.packs > 0 || row.qty > 0);
@@ -2646,11 +2641,6 @@ const QaF10ReportSheet: React.FC<{
                       })}
                     </React.Fragment>
                   ))
-                )}
-                {machineIdx < MACHINE_NUMBERS.length - 1 && (
-                  <tr className="prm-qaf10-mc-gap">
-                    <td colSpan={11}>&nbsp;</td>
-                  </tr>
                 )}
               </React.Fragment>
             );
