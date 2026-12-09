@@ -1615,6 +1615,7 @@ const PRM_STYLES = `
   overflow: hidden; word-break: break-word; color: #000000;
 }
 .prm-qaf10-grid th { background: #dce6f1; font-weight: 700; }
+.prm-qaf10-grid td { font-weight: 700; }
 .prm-qaf10-title {
   background: #dce6f1 !important; font-size: 14px; font-weight: 700;
   letter-spacing: 0.02em; text-align: center !important; padding: 6px 8px !important;
@@ -1635,7 +1636,7 @@ const PRM_STYLES = `
   background: #dce6f1 !important; font-weight: 700; white-space: nowrap;
   text-align: center !important;
 }
-.prm-qaf10-grid td.prm-qaf10-name { text-align: left !important; font-weight: 600; padding-left: 7px !important; }
+.prm-qaf10-grid td.prm-qaf10-name { text-align: left !important; font-weight: 700; padding-left: 7px !important; }
 .prm-qaf10-grid td.prm-qaf10-reason,
 .prm-qaf10-grid td.prm-qaf10-remarks {
   text-align: left !important; white-space: normal !important;
@@ -1654,15 +1655,19 @@ const PRM_STYLES = `
 .prm-qaf10-total td {
   font-weight: 700; background: #f8fafc !important; padding: 5px 6px !important;
 }
-.prm-qaf10-subtable {
-  width: 100%; border-collapse: collapse; table-layout: fixed;
-  margin-top: 14px; font-size: 11.5px; color: #000000;
+/* QC HOLD section separator merged into the SQC table (matches the table header). */
+.prm-qaf10-qchold-banner td {
+  background: #dce6f1 !important; border-color: #000000 !important;
+  color: #000000 !important; font-weight: 700; letter-spacing: 0.14em;
+  text-align: center !important; padding: 5px 6px !important;
 }
-.prm-qaf10-subtable th, .prm-qaf10-subtable td {
-  border: 1px solid #000000; padding: 5px 8px; text-align: left; vertical-align: middle;
+.prm-qaf10-qchold-empty td {
+  text-align: center !important; font-weight: 600; padding: 5px 6px !important;
 }
-.prm-qaf10-subtable th { background: #dce6f1; font-weight: 700; }
-.prm-qaf10-subtable-note td { font-size: 10.5px; font-weight: 700; background: #ffffff; }
+.prm-qaf10-note-row td {
+  background: #ffffff !important; font-size: 10.5px; font-weight: 700;
+  text-align: left !important; padding: 5px 8px !important;
+}
 .prm-qaf10-signatures {
   display: flex; justify-content: space-between; gap: 24px; margin-top: 28px;
 }
@@ -1686,17 +1691,17 @@ const PRM_STYLES = `
   overflow: hidden; word-break: break-word; color: #000000;
 }
 .prm-num-grid th { background: #dce6f1; font-weight: 700; }
+.prm-num-grid td { font-weight: 700; }
 .prm-num-title { font-size: 13px !important; padding: 5px 8px !important; letter-spacing: 0.02em; }
 .prm-num-mc {
   background: #dce6f1 !important; font-weight: 700; white-space: nowrap; text-align: center !important;
 }
-.prm-num-grid td.prm-num-name { text-align: left !important; font-weight: 600; padding-left: 6px !important; }
-.prm-num-shift-row td { background: #f8fafc !important; }
-.prm-num-shift-name { text-align: left !important; font-weight: 700; padding-left: 6px !important; white-space: nowrap; }
-.prm-num-shift-defects {
+.prm-num-grid td.prm-num-name { text-align: left !important; font-weight: 700; padding-left: 6px !important; }
+.prm-num-defect {
   text-align: left !important; white-space: normal !important;
   overflow: visible !important; overflow-wrap: anywhere; padding-left: 6px !important;
 }
+.prm-num-defect span { margin: 0 2px 0 0; }
 .prm-num-bottle-gap td { height: 20px; padding: 0 !important; background: #ffffff !important; }
 .prm-num-mc-gap td {
   height: 30px; padding: 0 !important; background: #ffffff !important;
@@ -1719,18 +1724,16 @@ const PRM_STYLES = `
     min-height: calc(100vh - 21mm) !important;
   }
   .prm-qaf10-grid { font-size: 8.5pt !important; line-height: 1.2 !important; }
-  .prm-qaf10-grid th, .prm-qaf10-grid td,
-  .prm-qaf10-subtable th, .prm-qaf10-subtable td {
+  .prm-qaf10-grid th, .prm-qaf10-grid td {
     border-color: #000000 !important; padding: 3px 4px !important;
   }
   .prm-qaf10-title { font-size: 12.5pt !important; }
   .prm-qaf10-subtitle, .prm-qaf10-date, .prm-qaf10-code { font-size: 9pt !important; }
   .prm-qaf10-bottle-gap td { height: 16px !important; padding: 0 !important; }
   .prm-qaf10-mc-gap td { height: 24px !important; padding: 0 !important; }
-  .prm-qaf10-subtable { margin-top: 10px !important; font-size: 8.5pt !important; }
   .prm-qaf10-signatures { margin-top: 18px !important; break-inside: avoid; page-break-inside: avoid; }
   .prm-qaf10-cc { margin-top: auto !important; padding-top: 10px !important; break-inside: avoid; page-break-inside: avoid; }
-  .prm-qaf10-grid tr, .prm-qaf10-subtable tr { break-inside: avoid; page-break-inside: avoid; }
+  .prm-qaf10-grid tr { break-inside: avoid; page-break-inside: avoid; }
   .prm-num-caption { font-size: 9pt !important; margin-bottom: 4px !important; }
   .prm-num-grid { font-size: 7.5pt !important; line-height: 1.15 !important; }
   .prm-num-grid th, .prm-num-grid td { border-color: #000000 !important; padding: 2px 3px !important; }
@@ -2655,46 +2658,42 @@ const QaF10ReportSheet: React.FC<{
             <td>&nbsp;</td>
             <td>&nbsp;</td>
           </tr>
-        </tbody>
-      </table>
 
-      <table className="prm-qaf10-subtable">
-        <colgroup>
-          <col style={{ width: '100%' }} />
-        </colgroup>
-        <thead>
-          <tr>
-            <th>QC HOLD :</th>
+          {/* Full-width blue separator between the SQC and QC HOLD sections. */}
+          <tr className="prm-qaf10-qchold-banner">
+            <td colSpan={QAF10_COLUMNS.length}>QC HOLD</td>
           </tr>
-        </thead>
-        <tbody>
+
           {qcHolds.length === 0 ? (
             <tr>
-              <td>Nil</td>
+              <td colSpan={QAF10_COLUMNS.length} className="prm-qaf10-qchold-empty">Nil</td>
             </tr>
           ) : (
-            qcHolds.map((hold, idx) => {
-              const parts = [
-                `${idx + 1}. M/c. ${hold.machineNo} · ${hold.jobName}`,
-                hold.shift ? `Shift ${ROMAN_SHIFT[hold.shift] || String(hold.shift)}` : '',
-                hold.lotNo ? `Lot ${hold.lotNo}` : '',
-                hold.pcsPerPack > 0 ? `${hold.pcsPerPack} Pcs/Pack` : '',
-                hold.packs > 0 ? `${hold.packs} Packs` : '',
-                hold.qty > 0 ? `${hold.qty} Qty` : '',
-                hold.defects ? hold.defects : '',
-                hold.mould ? `Cav. ${hold.mould}` : '',
-                hold.section ? `Sec ${hold.section}` : '',
-              ].filter(Boolean);
-              const lineText = `${parts.join(' · ')}${hold.remarks ? ` — ${hold.remarks}` : ''}`;
-              return (
-                <tr key={`qaf10-qchold-${hold.sourceKey}-${idx}`}>
-                  <td>{lineText}</td>
-                </tr>
-              );
-            })
+            qcHolds.map((hold, idx) => (
+              <tr key={`qaf10-qchold-${hold.sourceKey}-${idx}`}>
+                <td className="prm-qaf10-mc">M/c. {hold.machineNo}</td>
+                <td className="prm-qaf10-name">{hold.jobName || '\u00a0'}</td>
+                <td>{hold.shift ? ROMAN_SHIFT[hold.shift] || String(hold.shift) : '\u00a0'}</td>
+                <td>{blankOr(hold.lotNo) || '\u00a0'}</td>
+                <td>{hold.pcsPerPack > 0 ? hold.pcsPerPack : '\u00a0'}</td>
+                <td>{hold.packs > 0 ? hold.packs : '\u00a0'}</td>
+                <td>{hold.qty > 0 ? hold.qty : '\u00a0'}</td>
+                <td className="prm-qaf10-reason">
+                  {hold.defects ? (
+                    <DefectTags value={hold.defects} categoryByName={defectCategoryByName} />
+                  ) : '\u00a0'}
+                </td>
+                <td>{hold.mould || '\u00a0'}</td>
+                <td>{hold.section || '\u00a0'}</td>
+                <td className="prm-qaf10-remarks">{hold.remarks || '\u00a0'}</td>
+              </tr>
+            ))
           )}
-          <tr className="prm-qaf10-subtable-note">
-            <td>Note : Amber colour of the bottle is within specification.</td>
+
+          <tr className="prm-qaf10-note-row">
+            <td colSpan={QAF10_COLUMNS.length}>
+              Note : Amber colour of the bottle is within specification.
+            </td>
           </tr>
         </tbody>
       </table>
@@ -2714,6 +2713,8 @@ interface NumberingReportBottleRow {
   key: string;
   bottleName: string;
   pcsPerPack: number;
+  /** Deduped defect names reported for this bottle on the report date. */
+  defect: string;
   shift1Pack: number;
   shift1Qty: number;
   shift2Pack: number;
@@ -2734,7 +2735,6 @@ interface NumberingReportBottleRow {
 
 interface NumberingReportMachineData {
   bottleRows: NumberingReportBottleRow[];
-  shiftDefects: [string, string, string];
 }
 
 interface NumberingReportTotals {
@@ -2756,25 +2756,24 @@ interface NumberingReportTotals {
 
 const NUMBERING_REPORT_COLUMNS: ReadonlyArray<{ label: string; width: string }> = [
   { label: 'M/c.', width: '3.5%' },
-  { label: 'Bottle Name', width: '14.5%' },
-  { label: 'Pcs / pack', width: '5%' },
+  { label: 'Bottle Name', width: '13.5%' },
+  { label: 'Pcs / pack', width: '4.5%' },
   { label: 'Pack I', width: '4.5%' },
-  { label: 'Qty. I', width: '5.5%' },
+  { label: 'Qty. I', width: '5%' },
   { label: 'Pack II', width: '4.5%' },
-  { label: 'Qty. II', width: '5.5%' },
+  { label: 'Qty. II', width: '5%' },
   { label: 'Pack III', width: '4.5%' },
-  { label: 'Qty. III', width: '5.5%' },
-  { label: 'Total Qty.', width: '6%' },
-  { label: 'Previous Balance Qty.', width: '6.5%' },
-  { label: 'Today OK Pack', width: '5.5%' },
-  { label: 'Today OK Qty', width: '6%' },
-  { label: 'Today Rej. Pack', width: '5.5%' },
-  { label: 'Today Rej. Qty', width: '6%' },
-  { label: '%', width: '4.5%' },
-  { label: 'Cumm. Balance Qty.', width: '7%' },
+  { label: 'Qty. III', width: '5%' },
+  { label: 'Defect', width: '12%' },
+  { label: 'Total Qty.', width: '4.5%' },
+  { label: 'Previous Balance Qty.', width: '5%' },
+  { label: 'Today OK Pack', width: '4.5%' },
+  { label: 'Today OK Qty', width: '5%' },
+  { label: 'Today Rej. Pack', width: '4.5%' },
+  { label: 'Today Rej. Qty', width: '5%' },
+  { label: '%', width: '4%' },
+  { label: 'Cumm. Balance Qty.', width: '5.5%' },
 ];
-
-const NUMBERING_SHIFT_LABELS = ['1st Shift', '2nd Shift', '3rd Shift'] as const;
 
 const numDisplay = (value: number): React.ReactNode => (value > 0 ? value : '\u00a0');
 
@@ -2832,21 +2831,22 @@ const NumberingReportSheet: React.FC<{
         </colgroup>
         <thead>
           <tr>
-            <th className="prm-num-title" colSpan={17}>NUMBERING REPORT</th>
+            <th className="prm-num-title" colSpan={18}>NUMBERING REPORT</th>
           </tr>
           <tr>
             <th rowSpan={3}>M/c.</th>
             <th rowSpan={3}>Bottle Name</th>
-            <th rowSpan={3}>Pcs / pack</th>
+            <th rowSpan={3}>Pcs /<br />pack</th>
             <th colSpan={6}>Shift wise ( Packets and Qty.)</th>
-            <th rowSpan={3}>Total Qty.</th>
-            <th rowSpan={3}>Previous Balance Qty.</th>
-            <th rowSpan={3}>Today OK Pack</th>
-            <th rowSpan={3}>Today OK Qty</th>
-            <th rowSpan={3}>Today Rej. Pack</th>
-            <th rowSpan={3}>Today Rej. Qty</th>
+            <th rowSpan={3}>Defect</th>
+            <th rowSpan={3}>Total<br />Qty.</th>
+            <th rowSpan={3}>Previous<br />Balance<br />Qty.</th>
+            <th rowSpan={3}>Today<br />OK Pack</th>
+            <th rowSpan={3}>Today<br />OK Qty</th>
+            <th rowSpan={3}>Today<br />Rej. Pack</th>
+            <th rowSpan={3}>Today<br />Rej. Qty</th>
             <th rowSpan={3}>%</th>
-            <th rowSpan={3}>Cumm. Balance Qty.</th>
+            <th rowSpan={3}>Cumm.<br />Balance<br />Qty.</th>
           </tr>
           <tr>
             <th colSpan={2}>I</th>
@@ -2864,14 +2864,22 @@ const NumberingReportSheet: React.FC<{
         </thead>
         <tbody>
           {MACHINE_NUMBERS.map((machineNo, machineIdx) => {
-            const machineData = machines.get(machineNo) ?? { bottleRows: [], shiftDefects: ['', '', ''] };
+            const machineData = machines.get(machineNo) ?? { bottleRows: [] };
             const bottleRows = machineData.bottleRows;
-            const bottleGapCount = bottleRows.length;
-            const rowSpan = bottleRows.length + bottleGapCount + 3;
+            // Each bottle row is followed by a spacer row; the M/c. cell spans both.
+            const rowSpan = bottleRows.length * 2;
 
             return (
               <React.Fragment key={`num-rep-mc-${machineNo}`}>
-                {bottleRows.map((row, rowIdx) => (
+                {bottleRows.length === 0 ? (
+                  <tr>
+                    <td className="prm-num-mc">{machineNo}</td>
+                    <td className="prm-num-name">&nbsp;</td>
+                    {Array.from({ length: 16 }, (_, idx) => (
+                      <td key={`num-rep-mc-${machineNo}-empty-${idx}`}>&nbsp;</td>
+                    ))}
+                  </tr>
+                ) : bottleRows.map((row, rowIdx) => (
                   <React.Fragment key={`num-rep-mc-${machineNo}-${row.key}`}>
                     <tr>
                       {rowIdx === 0 && (
@@ -2885,6 +2893,11 @@ const NumberingReportSheet: React.FC<{
                       <td>{numDisplay(row.shift2Qty)}</td>
                       <td>{numDisplay(row.shift3Pack)}</td>
                       <td>{numDisplay(row.shift3Qty)}</td>
+                      <td className="prm-num-defect">
+                        {row.defect ? (
+                          <DefectTags value={row.defect} categoryByName={defectCategoryByName} />
+                        ) : '\u00a0'}
+                      </td>
                       <td>{numDisplay(row.totalQty)}</td>
                       <td>{numDisplay(row.prevBalanceQty)}</td>
                       <td>{numDisplay(row.todayOkPack)}</td>
@@ -2895,32 +2908,14 @@ const NumberingReportSheet: React.FC<{
                       <td>{row.isFallback ? '\u00a0' : row.cummBalanceQty > 0 ? row.cummBalanceQty : '0'}</td>
                     </tr>
                     <tr className="prm-num-bottle-gap">
-                      <td colSpan={16}>&nbsp;</td>
+                      <td colSpan={17}>&nbsp;</td>
                     </tr>
                   </React.Fragment>
                 ))}
 
-                {NUMBERING_SHIFT_LABELS.map((shiftLabel, shiftIdx) => {
-                  const defectsText = machineData.shiftDefects[shiftIdx] ?? '';
-                  const attachMcCell = bottleRows.length === 0 && shiftIdx === 0;
-                  return (
-                    <tr className="prm-num-shift-row" key={`num-rep-mc-${machineNo}-shift-${shiftIdx}`}>
-                      {attachMcCell && (
-                        <td className="prm-num-mc" rowSpan={rowSpan}>{machineNo}</td>
-                      )}
-                      <td className="prm-num-shift-name">{shiftLabel}</td>
-                      <td className="prm-num-shift-defects" colSpan={15}>
-                        {defectsText ? (
-                          <DefectTags value={defectsText} categoryByName={defectCategoryByName} />
-                        ) : '\u00a0'}
-                      </td>
-                    </tr>
-                  );
-                })}
-
                 {machineIdx < MACHINE_NUMBERS.length - 1 && (
                   <tr className="prm-num-mc-gap">
-                    <td colSpan={17}>&nbsp;</td>
+                    <td colSpan={18}>&nbsp;</td>
                   </tr>
                 )}
               </React.Fragment>
@@ -2937,6 +2932,7 @@ const NumberingReportSheet: React.FC<{
             <td>{totals.shift2Qty}</td>
             <td>{totals.shift3Pack}</td>
             <td>{totals.shift3Qty}</td>
+            <td>&nbsp;</td>
             <td>{totals.totalQty}</td>
             <td>{totals.prevBalanceQty}</td>
             <td>{totals.todayOkPack}</td>
@@ -6024,7 +6020,8 @@ export const ResortingModule: React.FC = () => {
       const baseList = numberingGroupsByMachine.get(machineNo) ?? [];
       const rowMap = new Map<string, NumberingReportBottleRow>();
       const orderedRows: NumberingReportBottleRow[] = [];
-      const shiftDefectLists: [string[], string[], string[]] = [[], [], []];
+      /** Defect names collected per bottle row so the new Defect column can show them. */
+      const rowDefectLists = new Map<string, string[]>();
 
       const sortedBases = [...baseList].sort((a, b) => {
         const shiftDiff = (a.shift || 99) - (b.shift || 99);
@@ -6075,6 +6072,7 @@ export const ResortingModule: React.FC = () => {
             key: rowKey,
             bottleName,
             pcsPerPack,
+            defect: '',
             shift1Pack: 0,
             shift1Qty: 0,
             shift2Pack: 0,
@@ -6111,8 +6109,10 @@ export const ResortingModule: React.FC = () => {
         }
 
         if (base.reason && !base.isZero) {
-          const shiftIdx = base.shift === 2 ? 1 : base.shift === 3 ? 2 : 0;
-          shiftDefectLists[shiftIdx].push(...base.reason.split(','));
+          const defectParts = base.reason.split(',');
+          const rowParts = rowDefectLists.get(rowKey) ?? [];
+          rowParts.push(...defectParts);
+          rowDefectLists.set(rowKey, rowParts);
         }
 
         for (const s of matchedSessions) {
@@ -6124,6 +6124,7 @@ export const ResortingModule: React.FC = () => {
       }
 
       for (const agg of orderedRows) {
+        agg.defect = dedupe(rowDefectLists.get(agg.key) ?? []);
         const sortedQty = agg.todayOkQty + agg.todayRejQty;
         agg.rejPct = sortedQty > 0 ? (agg.todayRejQty / sortedQty) * 100 : null;
         agg.cummBalanceQty = Math.max(
@@ -6154,6 +6155,7 @@ export const ResortingModule: React.FC = () => {
             key: `fallback-${machineNo}-${idx}-${bottleName.toLowerCase()}`,
             bottleName,
             pcsPerPack: 0,
+            defect: '',
             shift1Pack: 0,
             shift1Qty: 0,
             shift2Pack: 0,
@@ -6172,14 +6174,7 @@ export const ResortingModule: React.FC = () => {
           });
         });
       }
-      machines.set(machineNo, {
-        bottleRows: orderedRows,
-        shiftDefects: [
-          dedupe(shiftDefectLists[0]),
-          dedupe(shiftDefectLists[1]),
-          dedupe(shiftDefectLists[2]),
-        ],
-      });
+      machines.set(machineNo, { bottleRows: orderedRows });
     }
 
     const totalSortedQty = totals.todayOkQty + totals.todayRejQty;
@@ -7245,20 +7240,20 @@ export const ResortingModule: React.FC = () => {
           };
           const headerFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCE6F1' } };
           const shiftFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
-          const colCount = 17;
+          const colCount = 18;
           const numOrEmpty = (n: number): number | '' => (n > 0 ? n : '');
 
           sheet.mergeCells('A1:O1');
           sheet.getCell('A1').value = 'Please find below the Daily Report of Bottles kept aside for Pallet Sorting. ( Numbering).';
           sheet.getCell('A1').font = { bold: true, size: 11, name: 'Calibri' };
           sheet.getCell('A1').alignment = { horizontal: 'left', vertical: 'middle' };
-          sheet.mergeCells('P1:Q1');
+          sheet.mergeCells('P1:R1');
           sheet.getCell('P1').value = `Date : ${displayDate}`;
           sheet.getCell('P1').font = { bold: true, size: 11, name: 'Calibri' };
           sheet.getCell('P1').alignment = { horizontal: 'right', vertical: 'middle' };
           sheet.getRow(1).height = 20;
 
-          sheet.mergeCells('A2:Q2');
+          sheet.mergeCells('A2:R2');
           sheet.getCell('A2').value = 'NUMBERING REPORT';
           sheet.getCell('A2').font = { bold: true, size: 13, name: 'Calibri' };
           sheet.getCell('A2').alignment = { horizontal: 'center', vertical: 'middle' };
@@ -7269,20 +7264,21 @@ export const ResortingModule: React.FC = () => {
           sheet.addRow([
             'M/c.', 'Bottle Name', 'Pcs / pack',
             'Shift wise ( Packets and Qty.)', '', '', '', '', '',
+            'Defect',
             'Total Qty.', 'Previous Balance Qty.', 'Today OK Pack', 'Today OK Qty',
             'Today Rej. Pack', 'Today Rej. Qty', '%', 'Cumm. Balance Qty.',
           ]);
           sheet.addRow([
             '', '', '',
             'I', '', 'II', '', 'III', '',
-            '', '', '', '', '', '', '', '',
+            '', '', '', '', '', '', '', '', '',
           ]);
           sheet.addRow([
             '', '', '',
             'Pack', 'Qty.', 'Pack', 'Qty.', 'Pack', 'Qty.',
-            '', '', '', '', '', '', '', '',
+            '', '', '', '', '', '', '', '', '',
           ]);
-          [1, 2, 3, 10, 11, 12, 13, 14, 15, 16, 17].forEach((c) => sheet.mergeCells(3, c, 5, c));
+          [1, 2, 3, 10, 11, 12, 13, 14, 15, 16, 17, 18].forEach((c) => sheet.mergeCells(3, c, 5, c));
           sheet.mergeCells(3, 4, 3, 9);
           sheet.mergeCells(4, 4, 4, 5);
           sheet.mergeCells(4, 6, 4, 7);
@@ -7301,9 +7297,19 @@ export const ResortingModule: React.FC = () => {
           MACHINE_NUMBERS.forEach((machineNo, machineIdx) => {
             const machineData = numberingReportSheetData.machines.get(machineNo) ?? {
               bottleRows: [],
-              shiftDefects: ['', '', ''],
             };
             const startExcelRow = sheet.rowCount + 1;
+            if (machineData.bottleRows.length === 0) {
+              const r = sheet.addRow(new Array(colCount).fill(''));
+              r.getCell(1).value = machineNo;
+              r.height = 19;
+              r.eachCell({ includeEmpty: true }, (cell: any, colNum: number) => {
+                cell.border = border;
+                cell.font = { bold: true, size: 9.5, name: 'Calibri' };
+                cell.alignment = { horizontal: 'center', vertical: 'middle' };
+                if (colNum === 1) cell.fill = headerFill;
+              });
+            }
             machineData.bottleRows.forEach((row, rowIdx) => {
               const r = sheet.addRow([
                 rowIdx === 0 ? machineNo : '',
@@ -7315,6 +7321,7 @@ export const ResortingModule: React.FC = () => {
                 numOrEmpty(row.shift2Qty),
                 numOrEmpty(row.shift3Pack),
                 numOrEmpty(row.shift3Qty),
+                row.defect || '',
                 numOrEmpty(row.totalQty),
                 numOrEmpty(row.prevBalanceQty),
                 numOrEmpty(row.todayOkPack),
@@ -7327,32 +7334,18 @@ export const ResortingModule: React.FC = () => {
               r.height = 19;
               r.eachCell({ includeEmpty: true }, (cell: any, colNum: number) => {
                 cell.border = border;
-                cell.font = { bold: colNum <= 2, size: 9.5, name: 'Calibri' };
-                cell.alignment = { horizontal: colNum === 2 ? 'left' : 'center', vertical: 'middle', wrapText: true };
+                cell.font = { bold: true, size: 9.5, name: 'Calibri' };
+                cell.alignment = {
+                  horizontal: colNum === 2 || colNum === 10 ? 'left' : 'center',
+                  vertical: 'middle',
+                  wrapText: true,
+                };
                 if (colNum === 1) cell.fill = headerFill;
               });
               const gap = sheet.addRow(new Array(colCount).fill(''));
               gap.height = 16;
               gap.eachCell({ includeEmpty: true }, (cell: any) => { cell.border = border; });
               sheet.mergeCells(gap.number, 2, gap.number, colCount);
-            });
-
-            NUMBERING_SHIFT_LABELS.forEach((shiftLabel, shiftIdx) => {
-              const attachMc = machineData.bottleRows.length === 0 && shiftIdx === 0;
-              const sr = sheet.addRow([
-                attachMc ? machineNo : '',
-                shiftLabel,
-                machineData.shiftDefects[shiftIdx] ?? '',
-                '', '', '', '', '', '', '', '', '', '', '', '', '', '',
-              ]);
-              sr.height = 19;
-              sheet.mergeCells(sr.number, 3, sr.number, colCount);
-              sr.eachCell({ includeEmpty: true }, (cell: any, colNum: number) => {
-                cell.border = border;
-                cell.font = { bold: colNum <= 2, size: 9.5, name: 'Calibri' };
-                cell.alignment = { horizontal: colNum >= 2 ? 'left' : 'center', vertical: 'middle', wrapText: true };
-                cell.fill = colNum === 1 ? headerFill : shiftFill;
-              });
             });
 
             const endExcelRow = sheet.rowCount;
@@ -7374,6 +7367,7 @@ export const ResortingModule: React.FC = () => {
             t.shift1Pack, t.shift1Qty,
             t.shift2Pack, t.shift2Qty,
             t.shift3Pack, t.shift3Qty,
+            '',
             t.totalQty, t.prevBalanceQty,
             t.todayOkPack, t.todayOkQty,
             t.todayRejPack, t.todayRejQty,
@@ -7389,13 +7383,15 @@ export const ResortingModule: React.FC = () => {
           });
 
           sheet.addRow([]).height = 18;
-          const signRow = sheet.addRow(['Q.A. Executive', '', '', '', '', '', '', '', '', '', '', '', '', '', '', 'HOD QA', '']);
+          const signRow = sheet.addRow([]);
+          signRow.getCell(1).value = 'Q.A. Executive';
+          signRow.getCell(16).value = 'HOD QA';
           sheet.mergeCells(signRow.number, 1, signRow.number, 3);
-          sheet.mergeCells(signRow.number, 15, signRow.number, 17);
+          sheet.mergeCells(signRow.number, 16, signRow.number, 18);
           signRow.getCell(1).font = { bold: true, size: 10.5, name: 'Calibri' };
           signRow.getCell(1).alignment = { horizontal: 'left', vertical: 'middle' };
-          signRow.getCell(15).font = { bold: true, size: 10.5, name: 'Calibri' };
-          signRow.getCell(15).alignment = { horizontal: 'right', vertical: 'middle' };
+          signRow.getCell(16).font = { bold: true, size: 10.5, name: 'Calibri' };
+          signRow.getCell(16).alignment = { horizontal: 'right', vertical: 'middle' };
           const ccRow = sheet.addRow(['cc : Director / Design & Dev. / Mould Workshop / Costing / Warehouse / Glass.']);
           sheet.mergeCells(ccRow.number, 1, ccRow.number, colCount);
           ccRow.getCell(1).font = { size: 9.5, name: 'Calibri' };
@@ -7403,6 +7399,7 @@ export const ResortingModule: React.FC = () => {
           sheet.columns = [
             { width: 5 }, { width: 22 }, { width: 8 },
             { width: 7 }, { width: 8 }, { width: 7 }, { width: 8 }, { width: 7 }, { width: 8 },
+            { width: 24 },
             { width: 9 }, { width: 11 }, { width: 9 }, { width: 10 }, { width: 9 }, { width: 10 },
             { width: 7 }, { width: 11 },
           ];
@@ -7485,7 +7482,7 @@ export const ResortingModule: React.FC = () => {
             r.height = 20;
             r.eachCell({ includeEmpty: true }, (cell: any, colNum: number) => {
               cell.border = border;
-              cell.font = { bold: colNum === 1, size: 10, name: 'Calibri' };
+              cell.font = { bold: true, size: 10, name: 'Calibri' };
               cell.alignment = { horizontal: colNum === 2 ? 'left' : 'center', vertical: 'middle', wrapText: true };
               if (colNum === 1) cell.fill = headerFill;
             });
@@ -7515,7 +7512,7 @@ export const ResortingModule: React.FC = () => {
                 r.height = 20;
                 r.eachCell({ includeEmpty: true }, (cell: any, colNum: number) => {
                   cell.border = border;
-                  cell.font = { bold: colNum === 1 || colNum === 2, size: 10, name: 'Calibri' };
+                  cell.font = { bold: true, size: 10, name: 'Calibri' };
                   cell.alignment = {
                     horizontal: colNum === 2 || colNum === 8 || colNum === 11 ? 'left' : 'center',
                     vertical: 'middle',
@@ -7553,8 +7550,8 @@ export const ResortingModule: React.FC = () => {
         });
         totalRow.getCell(1).alignment = { horizontal: 'left', vertical: 'middle' };
 
-        sheet.addRow([]).height = 10;
-        const holdHead = sheet.addRow(['QC HOLD :']);
+        // QC HOLD banner uses the same header fill as the SQC table header.
+        const holdHead = sheet.addRow(['QC HOLD']);
         sheet.mergeCells(holdHead.number, 1, holdHead.number, 11);
         holdHead.height = 20;
         for (let c = 1; c <= 11; c += 1) {
@@ -7562,33 +7559,43 @@ export const ResortingModule: React.FC = () => {
           cell.font = { bold: true, size: 10.5, name: 'Calibri' };
           cell.fill = headerFill;
           cell.border = border;
+          cell.alignment = { horizontal: 'center', vertical: 'middle' };
         }
         if (qaf10ReportData.qcHolds.length === 0) {
           const r = sheet.addRow(['Nil']);
           sheet.mergeCells(r.number, 1, r.number, 11);
-          for (let c = 1; c <= 11; c += 1) sheet.getCell(r.number, c).border = border;
+          for (let c = 1; c <= 11; c += 1) {
+            const cell = sheet.getCell(r.number, c);
+            cell.border = border;
+            cell.font = { bold: true, size: 10, name: 'Calibri' };
+            cell.alignment = { horizontal: 'center', vertical: 'middle' };
+          }
         } else {
-          qaf10ReportData.qcHolds.forEach((hold, idx) => {
-            const parts = [
-              `${idx + 1}. M/c. ${hold.machineNo} · ${hold.jobName}`,
-              hold.shift ? `Shift ${ROMAN_SHIFT[hold.shift] || String(hold.shift)}` : '',
-              hold.lotNo ? `Lot ${hold.lotNo}` : '',
-              hold.pcsPerPack > 0 ? `${hold.pcsPerPack} Pcs/Pack` : '',
-              hold.packs > 0 ? `${hold.packs} Packs` : '',
-              hold.qty > 0 ? `${hold.qty} Qty` : '',
-              hold.defects ? hold.defects : '',
-              hold.mould ? `Cav. ${hold.mould}` : '',
-              hold.section ? `Sec ${hold.section}` : '',
-            ].filter(Boolean);
-            const r = sheet.addRow([`${parts.join(' · ')}${hold.remarks ? ` — ${hold.remarks}` : ''}`]);
-            sheet.mergeCells(r.number, 1, r.number, 11);
+          qaf10ReportData.qcHolds.forEach((hold) => {
+            const r = sheet.addRow([
+              `M/c. ${hold.machineNo}`,
+              hold.jobName || '',
+              hold.shift ? ROMAN_SHIFT[hold.shift] || String(hold.shift) : '',
+              blankOr(hold.lotNo),
+              hold.pcsPerPack > 0 ? hold.pcsPerPack : '',
+              hold.packs > 0 ? hold.packs : '',
+              hold.qty > 0 ? hold.qty : '',
+              hold.defects || '',
+              hold.mould || '',
+              hold.section || '',
+              hold.remarks || '',
+            ]);
             r.height = 20;
-            for (let c = 1; c <= 11; c += 1) {
-              const cell = sheet.getCell(r.number, c);
+            r.eachCell({ includeEmpty: true }, (cell: any, colNum: number) => {
               cell.border = border;
-              cell.font = { size: 10, name: 'Calibri' };
-              cell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
-            }
+              cell.font = { bold: colNum === 1 || colNum === 2, size: 10, name: 'Calibri' };
+              cell.alignment = {
+                horizontal: colNum === 2 || colNum === 8 || colNum === 11 ? 'left' : 'center',
+                vertical: 'middle',
+                wrapText: true,
+              };
+              if (colNum === 1) cell.fill = headerFill;
+            });
           });
         }
         const noteRow = sheet.addRow(['Note : Amber colour of the bottle is within specification.']);
