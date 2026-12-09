@@ -1608,7 +1608,7 @@ const PRM_STYLES = `
 .prm-qaf10-sheet { width: 100%; }
 .prm-qaf10-grid {
   width: 100%; border-collapse: collapse; table-layout: fixed;
-  font-size: 11.5px; line-height: 1.25; color: #000000;
+  font-size: 13px; line-height: 1.25; color: #000000;
 }
 .prm-qaf10-grid th, .prm-qaf10-grid td {
   border: 1px solid #000000; padding: 4px 5px; text-align: center; vertical-align: middle;
@@ -1617,19 +1617,19 @@ const PRM_STYLES = `
 .prm-qaf10-grid th { background: #dce6f1; font-weight: 700; }
 .prm-qaf10-grid td { font-weight: 700; }
 .prm-qaf10-title {
-  background: #dce6f1 !important; font-size: 14px; font-weight: 700;
+  background: #dce6f1 !important; font-size: 15px; font-weight: 700;
   letter-spacing: 0.02em; text-align: center !important; padding: 6px 8px !important;
 }
 .prm-qaf10-code {
-  background: #dce6f1 !important; font-size: 11.5px; font-weight: 700;
+  background: #dce6f1 !important; font-size: 13px; font-weight: 700;
   text-align: center !important; white-space: nowrap;
 }
 .prm-qaf10-subtitle {
-  background: #dce6f1 !important; font-size: 11.5px; font-weight: 700;
+  background: #dce6f1 !important; font-size: 13px; font-weight: 700;
   text-align: left !important; padding: 4px 8px !important;
 }
 .prm-qaf10-date {
-  background: #dce6f1 !important; font-size: 11.5px; font-weight: 700;
+  background: #dce6f1 !important; font-size: 13px; font-weight: 700;
   text-align: center !important; white-space: nowrap;
 }
 .prm-qaf10-mc {
@@ -1655,6 +1655,11 @@ const PRM_STYLES = `
 .prm-qaf10-total td {
   font-weight: 700; background: #f8fafc !important; padding: 5px 6px !important;
 }
+/* ~1.5 rows of blank space separating the SQC total from the QC HOLD header. */
+.prm-qaf10-section-gap td {
+  height: 40px; padding: 0 !important; background: #ffffff !important;
+  border: 0 !important; font-size: 0; line-height: 0;
+}
 /* QC HOLD section separator merged into the SQC table (matches the table header). */
 .prm-qaf10-qchold-banner td {
   background: #dce6f1 !important; border-color: #000000 !important;
@@ -1662,7 +1667,7 @@ const PRM_STYLES = `
   text-align: center !important; padding: 5px 6px !important;
 }
 .prm-qaf10-qchold-empty td {
-  text-align: center !important; font-weight: 600; padding: 5px 6px !important;
+  text-align: center !important; font-weight: 700; padding: 5px 6px !important;
 }
 .prm-qaf10-note-row td {
   background: #ffffff !important; font-size: 10.5px; font-weight: 700;
@@ -1713,6 +1718,10 @@ const PRM_STYLES = `
   border-left: 1px solid #000000 !important; border-right: 1px solid #000000 !important;
 }
 .prm-num-total td { font-weight: 700; background: #f8fafc !important; padding: 4px 4px !important; }
+/* Report -> Numbering sub-tab: larger, bold values for easier reading. */
+.prm-num-report-grid { font-size: 13px; }
+.prm-num-report-grid th, .prm-num-report-grid td { font-weight: 700; }
+.prm-num-report-title { font-size: 15px !important; }
 
 /* ── Print: portrait, zero browser header/footer margin, readable ───────── */
 @page { size: A4 portrait; margin: 0; }
@@ -1736,6 +1745,7 @@ const PRM_STYLES = `
   .prm-qaf10-subtitle, .prm-qaf10-date, .prm-qaf10-code { font-size: 9pt !important; }
   .prm-qaf10-bottle-gap td { height: 16px !important; padding: 0 !important; }
   .prm-qaf10-mc-gap td { height: 24px !important; padding: 0 !important; }
+  .prm-qaf10-section-gap td { height: 36px !important; padding: 0 !important; border: 0 !important; }
   .prm-qaf10-signatures { margin-top: 18px !important; break-inside: avoid; page-break-inside: avoid; }
   .prm-qaf10-cc { margin-top: auto !important; padding-top: 10px !important; break-inside: avoid; page-break-inside: avoid; }
   .prm-qaf10-grid tr { break-inside: avoid; page-break-inside: avoid; }
@@ -2459,7 +2469,6 @@ const QAF24_COLUMNS: ReadonlyArray<{ label: string; width: string }> = [
   { label: 'Rej Box', width: '4.5%' },
   { label: 'Rej. Qty.', width: '6%' },
   { label: '% Rej.', width: '5%' },
-  { label: 'Person', width: '7.5%' },
   { label: 'Defects', width: '18%' },
 ];
 
@@ -2477,7 +2486,6 @@ interface DisposalReportRow {
   rejBox: number;
   rejQty: number;
   rejPct: number;
-  person: string;
   defects: string;
 }
 
@@ -2772,6 +2780,11 @@ const QaF10ReportSheet: React.FC<{
             <td>&nbsp;</td>
           </tr>
 
+          {/* ~1.5 rows of blank space between the SQC total and the QC HOLD header. */}
+          <tr className="prm-qaf10-section-gap" aria-hidden="true">
+            <td colSpan={QAF10_COLUMNS.length}>&nbsp;</td>
+          </tr>
+
           {/* Full-width blue separator between the SQC and QC HOLD sections. */}
           <tr className="prm-qaf10-qchold-banner">
             <td colSpan={QAF10_COLUMNS.length}>QC HOLD</td>
@@ -2936,7 +2949,7 @@ const NumberingReportSheet: React.FC<{
         <span>Date : {displayDate}</span>
       </div>
 
-      <table className="prm-num-grid">
+      <table className="prm-num-grid prm-num-report-grid">
         <colgroup>
           {NUMBERING_REPORT_COLUMNS.map((col, idx) => (
             <col key={`num-rep-col-${idx}`} style={{ width: col.width }} />
@@ -2944,7 +2957,7 @@ const NumberingReportSheet: React.FC<{
         </colgroup>
         <thead>
           <tr>
-            <th className="prm-num-title" colSpan={18}>NUMBERING REPORT</th>
+            <th className="prm-num-title prm-num-report-title" colSpan={18}>NUMBERING REPORT</th>
           </tr>
           <tr>
             <th rowSpan={3}>M/c.</th>
@@ -3151,7 +3164,7 @@ const DisposalOfNonConformityReportSheet: React.FC<{
       ) : null}
 
       <div className="prm-num-caption prm-disposal-caption">
-        <span>Disposal of Non Conformity (QA-F-24) — SQC / QC Hold entries.</span>
+        <span>Disposal of Non Conformity (QA-F-24) — SQC / QC Hold / PDI entries.</span>
         <span>Production Month : {monthLabel}</span>
       </div>
 
@@ -3163,7 +3176,7 @@ const DisposalOfNonConformityReportSheet: React.FC<{
         </colgroup>
         <thead>
           <tr>
-            <th className="prm-num-title" colSpan={14} style={{ padding: `${cellPadY + 2}px ${cellPadX}px` }}>
+            <th className="prm-num-title" colSpan={QAF24_COLUMNS.length} style={{ padding: `${cellPadY + 2}px ${cellPadX}px` }}>
               DISPOSAL OF NON CONFORMITY — {monthLabel}
             </th>
           </tr>
@@ -3176,8 +3189,8 @@ const DisposalOfNonConformityReportSheet: React.FC<{
         <tbody>
           {rows.length === 0 ? (
             <tr>
-              <td colSpan={14} style={{ textAlign: 'center', padding: '16px 8px', fontWeight: 700 }}>
-                No SQC / QC Hold entries for {monthLabel}.
+              <td colSpan={QAF24_COLUMNS.length} style={{ textAlign: 'center', padding: '16px 8px', fontWeight: 700 }}>
+                No SQC / QC Hold / PDI entries for {monthLabel}.
               </td>
             </tr>
           ) : rows.map((row) => (
@@ -3194,7 +3207,6 @@ const DisposalOfNonConformityReportSheet: React.FC<{
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.rejBox || ''}</td>
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.rejQty || ''}</td>
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{fmtPct(row.rejPct, row.okQty + row.rejQty > 0)}</td>
-              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'left', whiteSpace: 'normal', overflowWrap: 'anywhere', overflow: 'visible' }}>{row.person}</td>
               <td className="prm-disposal-defects" style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'left', whiteSpace: 'normal', overflowWrap: 'anywhere', overflow: 'visible' }} title={row.defects}>
                 {row.defects
                   ? <DefectTags value={row.defects} categoryByName={defectCategoryByName} />
@@ -3215,7 +3227,6 @@ const DisposalOfNonConformityReportSheet: React.FC<{
             <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{rejBoxes}</td>
             <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{rejQty}</td>
             <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{fmtPct(totalRejPct, denom > 0)}</td>
-            <td style={{ padding: `${cellPadY}px ${cellPadX}px` }}></td>
             <td style={{ padding: `${cellPadY}px ${cellPadX}px` }}></td>
           </tr>
         </tbody>
@@ -3255,13 +3266,15 @@ const DetailTable: React.FC<{
   /** Group by MC No with spacer rows (Pending/Completed); false renders flat date order (All Data). */
   groupByMachine?: boolean;
   note?: string;
+  /** Pending SQC/QC/Numbering rows default to yesterday when no resorting date is picked. */
+  pendingDateDefault?: boolean;
 }> = ({
   kind, matrixLabel, rows, allMachines,
   defectCategoryByName, canEdit, viewOnly = false, editedUiIds, progressFor, onProgressChange,
   resortingDateFor, datePickerOpenFor, onToggleDatePicker,
   onClearResortingDate, dateDraft, onDateDraftChange,
   onPickResortingDate, onCommitResortingDate, onCloseDatePicker,
-  emptyMessage, groupByMachine = true, note,
+  emptyMessage, groupByMachine = true, note, pendingDateDefault = false,
 }) => {
   const columns = kind === 'numbering' ? NUMBERING_TABLE_COLUMNS : DETAIL_TABLE_COLUMNS;
   const columnCount = columns.length;
@@ -3289,8 +3302,15 @@ const DetailTable: React.FC<{
       ? progressFor(row, row.packs)
       : { okQty: 0, rejected: 0, balance: 0 };
     const pickedDate = resortingDateFor(row.uiId);
-    // Child balance rows default to today; parents keep their entry date.
-    const effectiveDate = pickedDate || (row.isChild ? todayIsoDate() : row.productionDate);
+    // Pending SQC/QC/Numbering rows show yesterday until a date is picked/saved.
+    // Child balance rows still default to today; parents keep their entry date
+    // outside the Pending view.
+    const effectiveDate = pickedDate
+      || (row.isChild
+        ? todayIsoDate()
+        : pendingDateDefault
+          ? shiftIsoByDays(todayIsoDate(), -1)
+          : row.productionDate);
     const dateOpen = datePickerOpenFor(row.uiId);
     const dateArrow = row.isChild ? (
       <CornerDownRight
@@ -6209,7 +6229,7 @@ export const ResortingModule: React.FC = () => {
     ? rfcFilteredRows.sort(compareAllDataInputRows)
     : rfcFilteredRows;
 
-  /** Month-filtered QA-F-24 data: completed SQC rows plus all QC Hold rows. */
+  /** Month-filtered QA-F-24 data: completed SQC rows, QC Hold rows, and completed PDI rows. */
   const disposalReportData = useMemo(() => {
     const month = isValidMonth(reportMonth) ? reportMonth : todayIsoDate().slice(0, 7);
     const start = monthStartIso(month);
@@ -6250,8 +6270,7 @@ export const ResortingModule: React.FC = () => {
     };
     const pushRow = (
       row: ResortingDetailRow,
-      kindLabel: 'SQC' | 'Stock',
-      person = '',
+      stockLabel?: string,
       requireCompleted = true
     ) => {
       if (row.packs <= 0 && row.qty <= 0) return;
@@ -6276,7 +6295,8 @@ export const ResortingModule: React.FC = () => {
         sr: 0,
         date,
         item: bottleNameWithJobId(row),
-        sqcStock: kindLabel,
+        // SQC shows its Lot No.; QC Hold is labelled explicitly.
+        sqcStock: stockLabel ?? asText(row.lotNo),
         pcsPerPack: asNum(row.pcsPerPack),
         totalBox,
         totalQty,
@@ -6285,15 +6305,50 @@ export const ResortingModule: React.FC = () => {
         rejBox,
         rejQty,
         rejPct,
-        person: asText(person),
         defects: asText(row.reason),
       });
     };
 
+    /** Completed PDI rows land in the monthly report as "Stock". */
+    const pushPdiRow = (row: PdiRow) => {
+      if (row.status !== 'completed') return;
+      if (!matchesDateRange(row.date, start, end)) return;
+      const cartons = Math.max(0, asNum(row.cartons));
+      const pcsPerPack = Math.max(0, asNum(row.packSize));
+      if (cartons <= 0 && pcsPerPack <= 0) return;
+      const chain = buildInputContinuationChain(row.id, cartons, row.okQty, row.rejected);
+      const okBoxRaw = asNum(row.okQty) + chain.reduce((sum, child) => sum + child.okQty, 0);
+      const rejBoxRaw = asNum(row.rejected) + chain.reduce((sum, child) => sum + child.rejected, 0);
+      const okBox = Math.min(okBoxRaw, cartons);
+      const rejBox = Math.min(rejBoxRaw, Math.max(0, cartons - okBox));
+      const totalQty = Math.max(0, asNum(row.bottles) || pcsPerPack * cartons);
+      const okQty = Math.max(0, okBox * pcsPerPack);
+      const rejQty = Math.max(0, rejBox * pcsPerPack);
+      const denom = okQty + rejQty;
+      const rejPct = denom > 0 ? (rejQty / denom) * 100 : 0;
+      rows.push({
+        key: `pdi:${row.id}`,
+        sr: 0,
+        date: row.date,
+        item: bottleNameWithJobId({ jobId: row.batchId, bottleName: row.bottleName }),
+        sqcStock: 'Stock',
+        pcsPerPack,
+        totalBox: cartons,
+        totalQty,
+        okBox,
+        okQty,
+        rejBox,
+        rejQty,
+        rejPct,
+        defects: asText(row.defect),
+      });
+    };
+
     for (const machineRows of sqcGroupsByMachine.values()) {
-      for (const row of machineRows) pushRow(detailRowFromSqcGroup(row), 'SQC');
+      for (const row of machineRows) pushRow(detailRowFromSqcGroup(row));
     }
-    for (const row of qcGroups) pushRow(detailRowFromQcGroup(row), 'Stock', row.checker, false);
+    for (const row of qcGroups) pushRow(detailRowFromQcGroup(row), 'QC Hold', false);
+    for (const row of pdiRows) pushPdiRow(row);
 
     rows.sort((a, b) => {
       const d = a.date.localeCompare(b.date);
@@ -6303,7 +6358,7 @@ export const ResortingModule: React.FC = () => {
       return a.key.localeCompare(b.key);
     });
     return rows.map((row, idx) => ({ ...row, sr: idx + 1 }));
-  }, [reportMonth, savedResortingLogs, sqcGroupsByMachine, qcGroups]);
+  }, [reportMonth, savedResortingLogs, sqcGroupsByMachine, qcGroups, pdiRows, inputContinuationById]);
 
   /** Date-filtered QA-F-10 report data (combined SQC + QC Hold for `reportDate`). */
   const qaf10ReportData = useMemo(() => {
@@ -7641,7 +7696,6 @@ export const ResortingModule: React.FC = () => {
               numOrBlank(row.rejBox),
               numOrBlank(row.rejQty),
               fmtPct(row.rejPct, row.okQty + row.rejQty > 0),
-              row.person || '',
               row.defects || '-',
             ]);
             r.height = 20;
@@ -7649,7 +7703,7 @@ export const ResortingModule: React.FC = () => {
               cell.border = border;
               cell.font = { bold: true, size: 9.5, name: 'Calibri' };
               cell.alignment = {
-                horizontal: colNum === 3 || colNum === 13 || colNum === 14 ? 'left' : 'center',
+                horizontal: colNum === 3 || colNum === 13 ? 'left' : 'center',
                 vertical: 'middle',
                 wrapText: true,
               };
@@ -7667,7 +7721,7 @@ export const ResortingModule: React.FC = () => {
             '', 'Total', '', '', '',
             totalBoxes, totalQty, okBoxes, okQty, rejBoxes, rejQty,
             fmtPct(totalDenom > 0 ? (rejQty / totalDenom) * 100 : 0, totalDenom > 0),
-            '', '',
+            '',
           ]);
           totalRow.height = 22;
           totalRow.eachCell({ includeEmpty: true }, (cell: any, colNum: number) => {
@@ -7677,7 +7731,7 @@ export const ResortingModule: React.FC = () => {
             cell.alignment = { horizontal: colNum === 2 ? 'left' : 'center', vertical: 'middle' };
           });
 
-          const qaf24Widths = [5, 13, 28, 9, 8, 9, 10, 8, 10, 8, 10, 8, 12, 34];
+          const qaf24Widths = [5, 13, 28, 9, 8, 9, 10, 8, 10, 8, 10, 8, 34];
           qaf24Widths.forEach((width, idx) => {
             sheet.getColumn(idx + 1).width = width;
           });
@@ -8036,6 +8090,11 @@ export const ResortingModule: React.FC = () => {
         });
         totalRow.getCell(1).alignment = { horizontal: 'left', vertical: 'middle' };
 
+        // ~1.5 rows of blank space between the SQC total and the QC HOLD banner.
+        const sectionGap = sheet.addRow(['']);
+        sheet.mergeCells(sectionGap.number, 1, sectionGap.number, 11);
+        sectionGap.height = 33;
+
         // QC HOLD banner uses the same header fill as the SQC table header.
         const holdHead = sheet.addRow(['QC HOLD']);
         sheet.mergeCells(holdHead.number, 1, holdHead.number, 11);
@@ -8373,7 +8432,7 @@ export const ResortingModule: React.FC = () => {
       sheet.addRow([]); // spacer
       sheet.getRow(4).height = 6;
 
-      const writeSection = (sectionLabel: string | null, rows: DisplayDetailRow[], totals: KindTotals) => {
+      const writeSection = (sectionLabel: string | null, rows: DisplayDetailRow[], totals: KindTotals, pendingDateDefault = false) => {
         if (sectionLabel) {
           const sectionRowNum = sheet.rowCount + 1;
           sheet.mergeCells(sectionRowNum, 1, sectionRowNum, columnCount);
@@ -8398,7 +8457,11 @@ export const ResortingModule: React.FC = () => {
               ? displayProgressFor(row, row.packs)
               : { okQty: 0, rejected: 0, balance: 0 };
             const effectiveDate = resortingDateByUiId[row.uiId]
-              || (row.isChild ? todayIsoDate() : row.productionDate);
+              || (row.isChild
+                ? todayIsoDate()
+                : pendingDateDefault
+                  ? shiftIsoByDays(todayIsoDate(), -1)
+                  : row.productionDate);
             const data: (string | number)[] = [
               row.isChild ? '' : machineNo,
               row.isChild ? '' : bottleNameWithJobId(row),
@@ -8451,12 +8514,12 @@ export const ResortingModule: React.FC = () => {
       };
 
       if (isNumberingCombined && numberingPendingRows && numberingCompletedRows) {
-        writeSection('Pending', numberingPendingRows.rows, numberingPendingRows.totals);
+        writeSection('Pending', numberingPendingRows.rows, numberingPendingRows.totals, true);
         sheet.addRow([]).height = 6;
-        writeSection('Completed', numberingCompletedRows.rows, numberingCompletedRows.totals);
+        writeSection('Completed', numberingCompletedRows.rows, numberingCompletedRows.totals, false);
       } else {
         const meta = sheetMeta[activeKind as Exclude<ResortingKind, 'numbering'>];
-        writeSection(null, meta.rows, meta.totals);
+        writeSection(null, meta.rows, meta.totals, statusFilter === 'pending');
       }
 
       if (activeKind === 'qc') {
@@ -8903,6 +8966,7 @@ export const ResortingModule: React.FC = () => {
                   {...datePickerProps}
                   emptyMessage="No SQC records match the selected filters."
                   groupByMachine={statusFilter !== 'all'}
+                  pendingDateDefault={statusFilter === 'pending'}
                 />
               )}
               {selectedLog?.kind === 'qc' && (
@@ -8921,6 +8985,7 @@ export const ResortingModule: React.FC = () => {
                   emptyMessage="No QC HOLD records match the selected filters."
                   note="Note : Amber colour of the bottle is within specification."
                   groupByMachine={statusFilter !== 'all'}
+                  pendingDateDefault={statusFilter === 'pending'}
                 />
               )}
               {selectedLog?.kind === 'numbering' && (
@@ -8940,6 +9005,7 @@ export const ResortingModule: React.FC = () => {
                       {...datePickerProps}
                       emptyMessage="No NUMBERING records match the selected filters."
                       groupByMachine={statusFilter !== 'all'}
+                      pendingDateDefault={statusFilter === 'pending'}
                     />
                   </div>
                   <div className="hidden print:block">
@@ -8969,6 +9035,7 @@ export const ResortingModule: React.FC = () => {
                             onProgressChange={handleDisplayProgressChange}
                             {...datePickerProps}
                             emptyMessage="No pending NUMBERING records."
+                            pendingDateDefault
                           />
                           <div className="mb-2 mt-4 text-[11px] font-bold text-blue-900">Completed</div>
                           <DetailTable
