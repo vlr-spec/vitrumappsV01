@@ -4436,9 +4436,9 @@ export const QualityControlModule: React.FC = () => {
         const prodSlot = prodTimeline[time];
         const periodStart = slot?.start ?? (idx > 0 ? ordered[idx - 1] : time);
         const periodEnd = slot?.end ?? time;
-        const durationHours = prodSlot?.durationMinutes
-          ? prodSlot.durationMinutes / 60
-          : (slot ? slot.durationMinutes / 60 : 0);
+        const durationHours = slot
+          ? slot.durationMinutes / 60
+          : durationHoursFromEntry(entry, getDurationHoursForKey(ordered, time));
         (out[mStr] ??= {})[time] = {
           ...entry,
           report_id: date,
@@ -4860,9 +4860,7 @@ export const QualityControlModule: React.FC = () => {
             numeric(calcEffForEntry(
               e,
               report.gobCount,
-              report.productionTimeSlots[key]?.durationMinutes
-                ? report.productionTimeSlots[key].durationMinutes / 60
-                : report.durationByKey[key] ?? 1,
+              slot ? slot.durationMinutes / 60 : report.durationByKey[key] ?? 1,
             )),
             e?.remarks ?? '',
           ];
@@ -5240,9 +5238,7 @@ export const QualityControlModule: React.FC = () => {
             calcEffForEntry(
               e,
               report.gobCount,
-              report.productionTimeSlots[key]?.durationMinutes
-                ? report.productionTimeSlots[key].durationMinutes / 60
-                : report.durationByKey[key] ?? 1,
+              slot ? slot.durationMinutes / 60 : report.durationByKey[key] ?? 1,
             ),
             e?.remarks ?? '',
           ]);
@@ -6184,9 +6180,7 @@ export const QualityControlModule: React.FC = () => {
                       canSplit={(slot?.durationMinutes ?? 0) > 0}
                       rowSpan={shiftBlockCounts[shiftIdx] ?? 8}
                       durationHours={
-                        productionSlot?.durationMinutes
-                          ? productionSlot.durationMinutes / 60
-                          : durationByKey[time] ?? 1
+                        slot ? slot.durationMinutes / 60 : durationByKey[time] ?? 1
                       }
                       periodStart={slot?.start ?? entry?.period_start ?? prevKey}
                       periodEnd={slot?.end ?? entry?.period_end ?? time}

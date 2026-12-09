@@ -1702,6 +1702,11 @@ const PRM_STYLES = `
   overflow: visible !important; overflow-wrap: anywhere; padding-left: 6px !important;
 }
 .prm-num-defect span { margin: 0 2px 0 0; }
+.prm-disposal-defects {
+  text-align: left !important; white-space: normal !important;
+  overflow: visible !important; overflow-wrap: anywhere !important;
+}
+.prm-disposal-defects span { margin: 0 2px 1px 0; }
 .prm-num-bottle-gap td { height: 20px; padding: 0 !important; background: #ffffff !important; }
 .prm-num-mc-gap td {
   height: 30px; padding: 0 !important; background: #ffffff !important;
@@ -2439,7 +2444,61 @@ const QAF10_COLUMNS: ReadonlyArray<{ label: string; width: string }> = [
   { label: 'Remarks', width: '16%' },
 ];
 
-type ReportSubTab = 'sqc_qc' | 'numbering';
+type ReportSubTab = 'sqc_qc' | 'numbering' | 'disposal';
+
+const QAF24_COLUMNS: ReadonlyArray<{ label: string; width: string }> = [
+  { label: 'Sr.', width: '3.5%' },
+  { label: 'Date', width: '8%' },
+  { label: 'Items', width: '16%' },
+  { label: 'SQC / Stock', width: '5.5%' },
+  { label: 'Pcs/ pack', width: '4.5%' },
+  { label: 'Total Box', width: '5%' },
+  { label: 'Total Qty.', width: '6%' },
+  { label: 'OK Box', width: '4.5%' },
+  { label: 'OK Qty.', width: '6%' },
+  { label: 'Rej Box', width: '4.5%' },
+  { label: 'Rej. Qty.', width: '6%' },
+  { label: '% Rej.', width: '5%' },
+  { label: 'Person', width: '7.5%' },
+  { label: 'Defects', width: '18%' },
+];
+
+interface DisposalReportRow {
+  key: string;
+  sr: number;
+  date: string;
+  item: string;
+  sqcStock: string;
+  pcsPerPack: number;
+  totalBox: number;
+  totalQty: number;
+  okBox: number;
+  okQty: number;
+  rejBox: number;
+  rejQty: number;
+  rejPct: number;
+  person: string;
+  defects: string;
+}
+
+const isValidMonth = (value: string): boolean => /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
+const monthStartIso = (month: string): string => `${month}-01`;
+const monthEndIso = (month: string): string => {
+  const [year, mon] = month.split('-').map(Number);
+  const last = new Date(year, mon, 0).getDate();
+  return `${month}-${String(last).padStart(2, '0')}`;
+};
+const shiftMonthBy = (month: string, deltaMonths: number): string => {
+  const [year, mon] = isValidMonth(month) ? month.split('-').map(Number) : [new Date().getFullYear(), new Date().getMonth() + 1];
+  const d = new Date(year, mon - 1 + deltaMonths, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+};
+const formatMonthLabel = (month: string): string => {
+  if (!isValidMonth(month)) return month;
+  const [year, mon] = month.split('-').map(Number);
+  const d = new Date(year, mon - 1, 1);
+  return `${d.toLocaleString('en-US', { month: 'long' })} - ${year}`;
+};
 
 const qaf10BottleLabel = (row: MergedGroupRow): string =>
   bottleNameWithJobId({ jobId: row.jobId, bottleName: row.jobName });
@@ -2449,8 +2508,10 @@ const ReportControlBar: React.FC<{
   onSubTabChange: (next: ReportSubTab) => void;
   reportDate: string;
   onReportDateChange: (nextIso: string) => void;
+  reportMonth?: string;
+  onReportMonthChange?: (nextMonth: string) => void;
   summaryText: string;
-}> = ({ subTab, onSubTabChange, reportDate, onReportDateChange, summaryText }) => (
+}> = ({ subTab, onSubTabChange, reportDate, onReportDateChange, reportMonth = '', onReportMonthChange, summaryText }) => (
   <div className="prm-qaf10-bar print:hidden">
     <div className="prm-qaf10-bar-left">
       <div className="prm-qaf10-subtabs" role="group" aria-label="Report type">
@@ -2470,44 +2531,96 @@ const ReportControlBar: React.FC<{
         >
           Numbering
         </button>
+        <button
+          type="button"
+          aria-pressed={subTab === 'disposal'}
+          onClick={() => onSubTabChange('disposal')}
+          className={`prm-qaf10-subtab${subTab === 'disposal' ? ' prm-qaf10-subtab--active' : ''}`}
+        >
+          Disposal of Non Conformity
+        </button>
       </div>
-      <label htmlFor="prm-qaf10-date-picker" className="prm-qaf10-bar-label">
-        Production Date
-      </label>
-      <button
-        type="button"
-        className="prm-qaf10-nav-btn prm-qaf10-nav-arrow"
-        title="Previous day"
-        aria-label="Previous day"
-        onClick={() => onReportDateChange(shiftIsoByDays(reportDate, -1))}
-      >
-        ‹
-      </button>
-      <input
-        id="prm-qaf10-date-picker"
-        type="date"
-        className="prm-qaf10-date-input"
-        value={reportDate}
-        onChange={(e) => {
-          if (isValidIso(e.target.value)) onReportDateChange(e.target.value);
-        }}
-      />
-      <button
-        type="button"
-        className="prm-qaf10-nav-btn prm-qaf10-nav-arrow"
-        title="Next day"
-        aria-label="Next day"
-        onClick={() => onReportDateChange(shiftIsoByDays(reportDate, 1))}
-      >
-        ›
-      </button>
-      <button
-        type="button"
-        className="prm-qaf10-nav-btn"
-        onClick={() => onReportDateChange(todayIsoDate())}
-      >
-        Today
-      </button>
+      {subTab === 'disposal' ? (
+        <>
+          <label htmlFor="prm-qaf24-month-picker" className="prm-qaf10-bar-label">
+            Production Month
+          </label>
+          <button
+            type="button"
+            className="prm-qaf10-nav-btn prm-qaf10-nav-arrow"
+            title="Previous month"
+            aria-label="Previous month"
+            onClick={() => onReportMonthChange?.(shiftMonthBy(reportMonth, -1))}
+          >
+            ‹
+          </button>
+          <input
+            id="prm-qaf24-month-picker"
+            type="month"
+            className="prm-qaf10-date-input"
+            value={reportMonth}
+            onChange={(e) => {
+              if (isValidMonth(e.target.value)) onReportMonthChange?.(e.target.value);
+            }}
+          />
+          <button
+            type="button"
+            className="prm-qaf10-nav-btn prm-qaf10-nav-arrow"
+            title="Next month"
+            aria-label="Next month"
+            onClick={() => onReportMonthChange?.(shiftMonthBy(reportMonth, 1))}
+          >
+            ›
+          </button>
+          <button
+            type="button"
+            className="prm-qaf10-nav-btn"
+            onClick={() => onReportMonthChange?.(todayIsoDate().slice(0, 7))}
+          >
+            This Month
+          </button>
+        </>
+      ) : (
+        <>
+          <label htmlFor="prm-qaf10-date-picker" className="prm-qaf10-bar-label">
+            Production Date
+          </label>
+          <button
+            type="button"
+            className="prm-qaf10-nav-btn prm-qaf10-nav-arrow"
+            title="Previous day"
+            aria-label="Previous day"
+            onClick={() => onReportDateChange(shiftIsoByDays(reportDate, -1))}
+          >
+            ‹
+          </button>
+          <input
+            id="prm-qaf10-date-picker"
+            type="date"
+            className="prm-qaf10-date-input"
+            value={reportDate}
+            onChange={(e) => {
+              if (isValidIso(e.target.value)) onReportDateChange(e.target.value);
+            }}
+          />
+          <button
+            type="button"
+            className="prm-qaf10-nav-btn prm-qaf10-nav-arrow"
+            title="Next day"
+            aria-label="Next day"
+            onClick={() => onReportDateChange(shiftIsoByDays(reportDate, 1))}
+          >
+            ›
+          </button>
+          <button
+            type="button"
+            className="prm-qaf10-nav-btn"
+            onClick={() => onReportDateChange(todayIsoDate())}
+          >
+            Today
+          </button>
+        </>
+      )}
     </div>
     <div className="prm-qaf10-summary">{summaryText}</div>
   </div>
@@ -2952,6 +3065,161 @@ const NumberingReportSheet: React.FC<{
       <div className="prm-qaf10-cc">
         cc : Director / Design &amp; Dev. / Mould Workshop / Costing / Warehouse / Glass.
       </div>
+    </div>
+  );
+};
+
+const DisposalOfNonConformityReportSheet: React.FC<{
+  subTab: ReportSubTab;
+  onSubTabChange: (next: ReportSubTab) => void;
+  reportDate: string;
+  onReportDateChange: (nextIso: string) => void;
+  reportMonth: string;
+  onReportMonthChange: (next: string) => void;
+  rows: DisposalReportRow[];
+  defectCategoryByName: Map<string, string>;
+  loading: boolean;
+  loadError: string;
+}> = ({
+  subTab,
+  onSubTabChange,
+  reportDate,
+  onReportDateChange,
+  reportMonth,
+  onReportMonthChange,
+  rows,
+  defectCategoryByName,
+  loading,
+  loadError,
+}) => {
+  const monthLabel = formatMonthLabel(reportMonth);
+  const totalBoxes = rows.reduce((s, r) => s + r.totalBox, 0);
+  const totalQty = rows.reduce((s, r) => s + r.totalQty, 0);
+  const okBoxes = rows.reduce((s, r) => s + r.okBox, 0);
+  const okQty = rows.reduce((s, r) => s + r.okQty, 0);
+  const rejBoxes = rows.reduce((s, r) => s + r.rejBox, 0);
+  const rejQty = rows.reduce((s, r) => s + r.rejQty, 0);
+  const denom = okQty + rejQty;
+  const totalRejPct = denom > 0 ? (rejQty / denom) * 100 : 0;
+  const fmtPct = (pct: number, hasData: boolean) => (!hasData ? '-' : pct.toFixed(2));
+
+  // Comfortable on-screen density.
+  const n = rows.length;
+  const fontSize = n <= 18 ? 9.5 : n <= 28 ? 8.8 : n <= 40 ? 8.0 : n <= 55 ? 7.2 : n <= 70 ? 6.4 : n <= 90 ? 5.8 : 5.2;
+  const cellPadY = n <= 18 ? 4 : n <= 28 ? 3 : n <= 40 ? 2.5 : n <= 55 ? 2 : n <= 70 ? 1.5 : 1;
+  const cellPadX = n <= 40 ? 4 : n <= 70 ? 3 : 2;
+  const rowH = n <= 18 ? 22 : n <= 28 ? 20 : n <= 40 ? 18 : n <= 55 ? 16 : n <= 70 ? 14 : 12;
+  const headH = Math.max(rowH, 20);
+
+  // Aggressive print density: ~520px of usable A4-landscape height for rows.
+  const printRowH = Math.max(7, Math.min(21, 520 / Math.max(n, 1)));
+  const printFont = Math.max(4.6, Math.min(9.2, printRowH * 0.58));
+  const printPadY = Math.max(0, Math.min(2, printRowH * 0.07));
+  const printPadX = Math.max(0.5, Math.min(3, cellPadX * 0.6));
+
+  return (
+    <div className="prm-qaf10-sheet prm-disposal-sheet">
+      <style>{`@page { size: A4 landscape; margin: 0; }
+@media print {
+  .prm-disposal-sheet { min-height: 0 !important; }
+  .prm-disposal-caption { font-size: ${Math.max(printFont - 0.3, 5)}pt !important; margin-bottom: 2px !important; }
+  .prm-disposal-grid { font-size: ${printFont}pt !important; line-height: 1.05 !important; width: 100% !important; table-layout: fixed !important; }
+  .prm-disposal-grid th, .prm-disposal-grid td {
+    font-size: ${printFont}pt !important;
+    padding: ${printPadY}px ${printPadX}px !important;
+    line-height: 1.05 !important;
+    border-color: #000 !important;
+  }
+  .prm-disposal-grid thead th { padding: ${printPadY + 0.5}px ${printPadX}px !important; }
+  .prm-disposal-grid tbody tr { height: ${printRowH}px !important; }
+  .prm-disposal-grid tr { break-inside: avoid; page-break-inside: avoid; }
+}`}</style>
+      <ReportControlBar
+        subTab={subTab}
+        onSubTabChange={onSubTabChange}
+        reportDate={reportDate}
+        onReportDateChange={onReportDateChange}
+        reportMonth={reportMonth}
+        onReportMonthChange={onReportMonthChange}
+        summaryText={`Month: ${monthLabel} · Rows: ${rows.length} · Total Qty: ${totalQty} · OK Qty: ${okQty} · Rej Qty: ${rejQty}`}
+      />
+
+      {loading ? (
+        <p className="prm-status">Loading saved SQC / QC HOLD entries…</p>
+      ) : loadError ? (
+        <p className="prm-status prm-status--error">{loadError}</p>
+      ) : null}
+
+      <div className="prm-num-caption prm-disposal-caption">
+        <span>Disposal of Non Conformity (QA-F-24) — SQC / QC Hold entries.</span>
+        <span>Production Month : {monthLabel}</span>
+      </div>
+
+      <table className="prm-num-grid prm-disposal-grid" style={{ fontSize: `${fontSize}pt`, lineHeight: 1.15 }}>
+        <colgroup>
+          {QAF24_COLUMNS.map((col, idx) => (
+            <col key={`qaf24-col-${idx}`} style={{ width: col.width }} />
+          ))}
+        </colgroup>
+        <thead>
+          <tr>
+            <th className="prm-num-title" colSpan={14} style={{ padding: `${cellPadY + 2}px ${cellPadX}px` }}>
+              DISPOSAL OF NON CONFORMITY — {monthLabel}
+            </th>
+          </tr>
+          <tr>
+            {QAF24_COLUMNS.map((col) => (
+              <th key={col.label} style={{ padding: `${cellPadY}px ${cellPadX}px`, height: headH }}>{col.label}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.length === 0 ? (
+            <tr>
+              <td colSpan={14} style={{ textAlign: 'center', padding: '16px 8px', fontWeight: 700 }}>
+                No SQC / QC Hold entries for {monthLabel}.
+              </td>
+            </tr>
+          ) : rows.map((row) => (
+            <tr key={row.key} style={{ height: rowH }}>
+              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.sr}</td>
+              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', whiteSpace: 'nowrap' }}>{toDisplayDate(row.date)}</td>
+              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'left', whiteSpace: 'normal', overflowWrap: 'anywhere', overflow: 'visible' }} title={row.item}>{row.item}</td>
+              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.sqcStock}</td>
+              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.pcsPerPack || ''}</td>
+              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.totalBox || ''}</td>
+              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.totalQty || ''}</td>
+              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.okBox || ''}</td>
+              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.okQty || ''}</td>
+              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.rejBox || ''}</td>
+              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.rejQty || ''}</td>
+              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{fmtPct(row.rejPct, row.okQty + row.rejQty > 0)}</td>
+              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'left', whiteSpace: 'normal', overflowWrap: 'anywhere', overflow: 'visible' }}>{row.person}</td>
+              <td className="prm-disposal-defects" style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'left', whiteSpace: 'normal', overflowWrap: 'anywhere', overflow: 'visible' }} title={row.defects}>
+                {row.defects
+                  ? <DefectTags value={row.defects} categoryByName={defectCategoryByName} />
+                  : '-'}
+              </td>
+            </tr>
+          ))}
+          <tr className="prm-num-total" style={{ height: rowH }}>
+            <td style={{ padding: `${cellPadY}px ${cellPadX}px` }}></td>
+            <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'left' }}>Total</td>
+            <td style={{ padding: `${cellPadY}px ${cellPadX}px` }}></td>
+            <td style={{ padding: `${cellPadY}px ${cellPadX}px` }}></td>
+            <td style={{ padding: `${cellPadY}px ${cellPadX}px` }}></td>
+            <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{totalBoxes}</td>
+            <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{totalQty}</td>
+            <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{okBoxes}</td>
+            <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{okQty}</td>
+            <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{rejBoxes}</td>
+            <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{rejQty}</td>
+            <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{fmtPct(totalRejPct, denom > 0)}</td>
+            <td style={{ padding: `${cellPadY}px ${cellPadX}px` }}></td>
+            <td style={{ padding: `${cellPadY}px ${cellPadX}px` }}></td>
+          </tr>
+        </tbody>
+      </table>
     </div>
   );
 };
@@ -3764,7 +4032,9 @@ export const ResortingModule: React.FC = () => {
   });
   /** Selected production date (YYYY-MM-DD) for the Report tab. */
   const [reportDate, setReportDate] = useState<string>(() => todayIsoDate());
-  /** Sub-tab inside the Report tab: SQC / QC Hold (QA-F-10) or Numbering. */
+  /** Selected production month (YYYY-MM) for the Disposal of Non Conformity report. */
+  const [reportMonth, setReportMonth] = useState<string>(() => todayIsoDate().slice(0, 7));
+  /** Sub-tab inside the Report tab: SQC / QC Hold (QA-F-10), Numbering, or Disposal. */
   const [reportSubTab, setReportSubTab] = useState<ReportSubTab>('sqc_qc');
   /** Daily hourly production payload for resolving running machine bottle names on `reportDate`. */
   const [reportDailyHourly, setReportDailyHourly] = useState<{
@@ -5939,6 +6209,102 @@ export const ResortingModule: React.FC = () => {
     ? rfcFilteredRows.sort(compareAllDataInputRows)
     : rfcFilteredRows;
 
+  /** Month-filtered QA-F-24 data: completed SQC rows plus all QC Hold rows. */
+  const disposalReportData = useMemo(() => {
+    const month = isValidMonth(reportMonth) ? reportMonth : todayIsoDate().slice(0, 7);
+    const start = monthStartIso(month);
+    const end = monthEndIso(month);
+    const rows: DisposalReportRow[] = [];
+    /** Saved rows grouped by kind + source key, so completion matches the Completed tab. */
+    const savedBySource = new Map<string, Map<number, ResortingLogRecord>>();
+    for (const rec of savedResortingLogs) {
+      if (rec.kind !== 'sqc' && rec.kind !== 'qc') continue;
+      const mapKey = `${rec.kind}|${rec.source_key}`;
+      let byDepth = savedBySource.get(mapKey);
+      if (!byDepth) {
+        byDepth = new Map<number, ResortingLogRecord>();
+        savedBySource.set(mapKey, byDepth);
+      }
+      byDepth.set(rec.depth, rec);
+    }
+    /** Sum every saved depth so multi-session rows count fully. */
+    const savedTotalsFor = (row: ResortingDetailRow): ProgressSnapshot | null => {
+      const byDepth = savedBySource.get(`${row.kind}|${row.sourceKey}`);
+      const parent = byDepth?.get(0);
+      if (!parent) return null;
+      let okQty = parent.ok_qty;
+      let rejected = parent.rejected;
+      let balance = Math.max(0, parent.opening_packs - parent.ok_qty - parent.rejected);
+      let progress = parent.ok_qty + parent.rejected;
+      let depth = 0;
+      while (balance > 0 && progress > 0) {
+        depth += 1;
+        const child = byDepth?.get(depth);
+        if (!child) break;
+        okQty += child.ok_qty;
+        rejected += child.rejected;
+        balance = Math.max(0, child.opening_packs - child.ok_qty - child.rejected);
+        progress = child.ok_qty + child.rejected;
+      }
+      return { okQty, rejected, balance };
+    };
+    const pushRow = (
+      row: ResortingDetailRow,
+      kindLabel: 'SQC' | 'Stock',
+      person = '',
+      requireCompleted = true
+    ) => {
+      if (row.packs <= 0 && row.qty <= 0) return;
+      // Same production-date field the daily reports use, widened to a month.
+      if (!matchesDateRange(row.productionDate, start, end)) return;
+      const saved = savedTotalsFor(row);
+      // SQC waits for a saved completion; QC Hold data is listed even while
+      // pending so held stock is visible in the monthly disposal sheet.
+      if (requireCompleted && (!saved || saved.balance > 0)) return;
+      const progress = saved ?? { okQty: 0, rejected: 0, balance: row.packs };
+      const date = row.productionDate;
+      const totalBox = Math.max(0, asNum(row.packs));
+      const totalQty = Math.max(0, asNum(row.qty));
+      const okBox = Math.min(progress.okQty, totalBox);
+      const rejBox = Math.min(progress.rejected, Math.max(0, totalBox - okBox));
+      const okQty = Math.max(0, okBox * asNum(row.pcsPerPack));
+      const rejQty = Math.max(0, rejBox * asNum(row.pcsPerPack));
+      const denom = okQty + rejQty;
+      const rejPct = denom > 0 ? (rejQty / denom) * 100 : 0;
+      rows.push({
+        key: row.sourceKey,
+        sr: 0,
+        date,
+        item: bottleNameWithJobId(row),
+        sqcStock: kindLabel,
+        pcsPerPack: asNum(row.pcsPerPack),
+        totalBox,
+        totalQty,
+        okBox,
+        okQty,
+        rejBox,
+        rejQty,
+        rejPct,
+        person: asText(person),
+        defects: asText(row.reason),
+      });
+    };
+
+    for (const machineRows of sqcGroupsByMachine.values()) {
+      for (const row of machineRows) pushRow(detailRowFromSqcGroup(row), 'SQC');
+    }
+    for (const row of qcGroups) pushRow(detailRowFromQcGroup(row), 'Stock', row.checker, false);
+
+    rows.sort((a, b) => {
+      const d = a.date.localeCompare(b.date);
+      if (d !== 0) return d;
+      const i = a.item.localeCompare(b.item);
+      if (i !== 0) return i;
+      return a.key.localeCompare(b.key);
+    });
+    return rows.map((row, idx) => ({ ...row, sr: idx + 1 }));
+  }, [reportMonth, savedResortingLogs, sqcGroupsByMachine, qcGroups]);
+
   /** Date-filtered QA-F-10 report data (combined SQC + QC Hold for `reportDate`). */
   const qaf10ReportData = useMemo(() => {
     const machineGroups = new Map<MachineNo, QaF10BottleGroup[]>();
@@ -7226,6 +7592,126 @@ export const ResortingModule: React.FC = () => {
   const handleExport = async () => {
     if (exporting) return;
     if (selectedLog.kind === 'report') {
+      if (reportSubTab === 'disposal') {
+        setExporting(true);
+        try {
+          const exceljsModule: any = await import('exceljs');
+          const ExcelJS = exceljsModule.Workbook ? exceljsModule : exceljsModule.default;
+          const workbook = new ExcelJS.Workbook();
+          const sheet = workbook.addWorksheet('Disposal of Non Conformity');
+          const border = {
+            top: { style: 'thin' }, left: { style: 'thin' },
+            bottom: { style: 'thin' }, right: { style: 'thin' },
+          };
+          const headerFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCE6F1' } };
+          const colCount = QAF24_COLUMNS.length;
+          const monthLabel = formatMonthLabel(reportMonth);
+          const numOrBlank = (n: number) => (n > 0 ? n : '');
+          const fmtPct = (pct: number, hasData: boolean) => (!hasData ? '-' : pct.toFixed(2));
+
+          sheet.mergeCells(1, 1, 1, colCount);
+          const caption = sheet.getCell(1, 1);
+          caption.value = `DISPOSAL OF NON CONFORMITY — Production Month: ${monthLabel}`;
+          caption.font = { bold: true, size: 12, name: 'Calibri' };
+          caption.alignment = { horizontal: 'center', vertical: 'middle' };
+          caption.fill = headerFill;
+          for (let c = 1; c <= colCount; c += 1) sheet.getCell(1, c).border = border;
+          sheet.getRow(1).height = 24;
+
+          const head = sheet.addRow(QAF24_COLUMNS.map((c) => c.label));
+          head.height = 26;
+          head.eachCell({ includeEmpty: true }, (cell: any) => {
+            cell.font = { bold: true, size: 9.5, name: 'Calibri' };
+            cell.fill = headerFill;
+            cell.border = border;
+            cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+          });
+
+          disposalReportData.forEach((row) => {
+            const r = sheet.addRow([
+              row.sr,
+              toDisplayDate(row.date),
+              row.item,
+              row.sqcStock,
+              numOrBlank(row.pcsPerPack),
+              numOrBlank(row.totalBox),
+              numOrBlank(row.totalQty),
+              numOrBlank(row.okBox),
+              numOrBlank(row.okQty),
+              numOrBlank(row.rejBox),
+              numOrBlank(row.rejQty),
+              fmtPct(row.rejPct, row.okQty + row.rejQty > 0),
+              row.person || '',
+              row.defects || '-',
+            ]);
+            r.height = 20;
+            r.eachCell({ includeEmpty: true }, (cell: any, colNum: number) => {
+              cell.border = border;
+              cell.font = { bold: true, size: 9.5, name: 'Calibri' };
+              cell.alignment = {
+                horizontal: colNum === 3 || colNum === 13 || colNum === 14 ? 'left' : 'center',
+                vertical: 'middle',
+                wrapText: true,
+              };
+            });
+          });
+
+          const totalBoxes = disposalReportData.reduce((s, r) => s + r.totalBox, 0);
+          const totalQty = disposalReportData.reduce((s, r) => s + r.totalQty, 0);
+          const okBoxes = disposalReportData.reduce((s, r) => s + r.okBox, 0);
+          const okQty = disposalReportData.reduce((s, r) => s + r.okQty, 0);
+          const rejBoxes = disposalReportData.reduce((s, r) => s + r.rejBox, 0);
+          const rejQty = disposalReportData.reduce((s, r) => s + r.rejQty, 0);
+          const totalDenom = okQty + rejQty;
+          const totalRow = sheet.addRow([
+            '', 'Total', '', '', '',
+            totalBoxes, totalQty, okBoxes, okQty, rejBoxes, rejQty,
+            fmtPct(totalDenom > 0 ? (rejQty / totalDenom) * 100 : 0, totalDenom > 0),
+            '', '',
+          ]);
+          totalRow.height = 22;
+          totalRow.eachCell({ includeEmpty: true }, (cell: any, colNum: number) => {
+            cell.border = border;
+            cell.font = { bold: true, size: 10, name: 'Calibri' };
+            cell.fill = headerFill;
+            cell.alignment = { horizontal: colNum === 2 ? 'left' : 'center', vertical: 'middle' };
+          });
+
+          const qaf24Widths = [5, 13, 28, 9, 8, 9, 10, 8, 10, 8, 10, 8, 12, 34];
+          qaf24Widths.forEach((width, idx) => {
+            sheet.getColumn(idx + 1).width = width;
+          });
+          sheet.properties.pageSetUpPr = { fitToPage: true };
+          sheet.pageSetup = {
+            orientation: 'landscape',
+            paperSize: 9,
+            fitToPage: true,
+            fitToWidth: 1,
+            fitToHeight: 1,
+            margins: { left: 0.2, right: 0.2, top: 0.3, bottom: 0.3, header: 0.1, footer: 0.1 },
+          };
+
+          const buffer = await workbook.xlsx.writeBuffer();
+          const blob = new Blob([buffer as BlobPart], {
+            type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          });
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = `Disposal_of_Non_Conformity_${monthLabel.replace(' - ', '_')}.xlsx`;
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          URL.revokeObjectURL(url);
+          toast.success('Disposal of Non Conformity exported successfully', { duration: 2000 });
+        } catch (err) {
+          console.error('Failed to export Disposal of Non Conformity:', err);
+          toast.error('Could not export Disposal of Non Conformity.');
+        } finally {
+          setExporting(false);
+        }
+        return;
+      }
       if (reportSubTab === 'numbering') {
         setExporting(true);
         try {
@@ -8383,6 +8869,20 @@ export const ResortingModule: React.FC = () => {
                   machines={numberingReportSheetData.machines}
                   totals={numberingReportSheetData.totals}
                   bottleCount={numberingReportSheetData.bottleCount}
+                  defectCategoryByName={defectCategoryByName}
+                  loading={loading}
+                  loadError={loadError}
+                />
+              )}
+              {selectedLog?.kind === 'report' && reportSubTab === 'disposal' && (
+                <DisposalOfNonConformityReportSheet
+                  subTab={reportSubTab}
+                  onSubTabChange={setReportSubTab}
+                  reportDate={reportDate}
+                  onReportDateChange={setReportDate}
+                  reportMonth={reportMonth}
+                  onReportMonthChange={setReportMonth}
+                  rows={disposalReportData}
                   defectCategoryByName={defectCategoryByName}
                   loading={loading}
                   loadError={loadError}
