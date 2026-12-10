@@ -17,8 +17,8 @@
  * mid-day job change appears as a separate column group with its own hourly
  * values and its own daily average.
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Printer, RefreshCw } from 'lucide-react';
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { toast } from 'sonner';
 import { useERP } from '../../context/ERPContext';
 import {
   qualityRepository,
@@ -27,6 +27,9 @@ import {
   hasMeaningfulData,
 } from '../../services/qualityRepository';
 import { getGobCountFromDB } from '../../utils/calculations';
+import { getReportHeaderLines } from '../../utils/reportHeader';
+
+export type DailyMcSpeedWeightReportHandle = { exportCsv: () => void };
 
 const MACHINE_NOS = [1, 2, 3, 4];
 
@@ -56,8 +59,8 @@ const EMPTY_DAY: QualityDayHourly = {};
 
 const C = {
   border: '#e2e8f0',
-  headerBg: '#f8fafc',
-  headerText: '#1e293b',
+  headerBg: '#dbeafe',
+  headerText: '#1e3a8a',
   textMain: '#1e293b',
   textMuted: '#64748b',
   white: '#ffffff',
@@ -111,14 +114,6 @@ const bottleNameFor = (bottleId: string, bottles: { id: string; name: string }[]
 const entryBottle = (e: QualityHourlyEntry | undefined): string => String(e?.bottle_id ?? '').trim();
 const entryJob = (e: QualityHourlyEntry | undefined): string => String(e?.job_id ?? '').trim();
 
-// ─── Manual-split time segments ──────────────────────────────────────────
-// Split rows live under minute-granularity labels (e.g. "2:30 PM") and are
-// separate time segments of the hour they divide — never extra production
-// time. Durations come from production-timeline ordering over the full display
-// key set (all 24 hourly labels plus the splits actually present), so one
-// split hour's segments always sum to exactly 1 hour. With no splits every
-// duration is 1 and every figure below is bit-identical to before. The split
-// group id itself is grouping/history only and is never read here.
 const parseReportLabelToMinutes = (label: string): number | null => {
   const m = /^\s*(\d{1,2}):(\d{2})\s*([AaPp][Mm])\s*$/.exec(label);
   if (!m) return null;
@@ -290,48 +285,23 @@ interface RunColumn {
   avgSpeed: number | null;
 }
 
-const PRINT_HIDDEN_ATTR = 'data-dswr-print-hidden';
-
-const isolateReportForPrint = (area: HTMLElement): HTMLElement[] => {
-  const hidden: HTMLElement[] = [];
-  let node: HTMLElement | null = area;
-  while (node && node !== document.body) {
-    const parent: HTMLElement | null = node.parentElement;
-    if (!parent) break;
-    for (const sibling of Array.from(parent.children)) {
-      if (sibling === node || !(sibling instanceof HTMLElement)) continue;
-      if (sibling.hasAttribute(PRINT_HIDDEN_ATTR)) continue;
-      sibling.setAttribute(PRINT_HIDDEN_ATTR, '');
-      hidden.push(sibling);
-    }
-    node = parent;
-  }
-  return hidden;
-};
-
-const releaseReportForPrint = (hidden: HTMLElement[]): void => {
-  for (const el of hidden) el.removeAttribute(PRINT_HIDDEN_ATTR);
-};
-
 /**
  * Read-only hour-wise report for the selected production day. `date` is owned
  * by the Quality Module's Hourly Production Monitor controls; this report owns
  * no date state and renders no date buttons of its own.
  */
-export const DailyMcSpeedWeightReport: React.FC<{ date: Date }> = ({ date }) => {
+export const DailyMcSpeedWeightReport = forwardRef<DailyMcSpeedWeightReportHandle, { date: Date }>(({ date }, ref) => {
   const { machines, bottles } = useERP();
   const [hourly, setHourly] = useState<QualityDayHourly>({});
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState('');
 
-  const printAreaRef = useRef<HTMLDivElement | null>(null);
   const requestRef = useRef(0);
 
   const dateKey = toIso(date);
   const dateLabel = toDisplay(date);
-  const [dateDd, dateMm, dateYyyy] = dateLabel.split('-');
+  const reportHeader = useMemo(() => getReportHeaderLines(dateKey), [dateKey]);
 
   const loadDay = useCallback(async (targetKey: string) => {
     const token = (requestRef.current += 1);
@@ -365,35 +335,11 @@ export const DailyMcSpeedWeightReport: React.FC<{ date: Date }> = ({ date }) => 
     };
   }, [dateKey, loadDay]);
 
-  const handleRefresh = useCallback(() => {
-    if (refreshing) return;
-    setRefreshing(true);
-    void loadDay(dateKey).finally(() => setRefreshing(false));
-  }, [dateKey, loadDay, refreshing]);
-
-  const handlePrint = useCallback(() => {
-    const area = printAreaRef.current;
-    if (!area) return;
-    const hidden = isolateReportForPrint(area);
-    const restore = () => {
-      releaseReportForPrint(hidden);
-      window.removeEventListener('afterprint', restore);
-    };
-    window.addEventListener('afterprint', restore);
-    try {
-      window.print();
-    } catch {
-      restore();
-    }
-  }, []);
-
   const dayHourly: QualityDayHourly = loadedKey === dateKey ? hourly : EMPTY_DAY;
 
-  // Dynamic column groups: one Weight/Speed pair per machine run. A machine
-  // with no job change yields exactly one group, i.e. the plain
-  // Machine N → Weight, Speed columns from the requirement.
   const columns = useMemo<RunColumn[]>(() => {
-    const out: RunColumn[] = [];
+    type RunColumnWithStart = RunColumn & { startMinute: number; machineOrder: number };
+    const out: RunColumnWithStart[] = [];
     for (const machineNo of MACHINE_NOS) {
       const gob = machineGob(machineNo, machines);
       const byTime = dayHourly[String(machineNo)] ?? {};
@@ -403,8 +349,11 @@ export const DailyMcSpeedWeightReport: React.FC<{ date: Date }> = ({ date }) => 
         let sSum = 0;
         let sCount = 0;
         const times = new Set<string>();
+        let startMinute = Number.POSITIVE_INFINITY;
         for (const { slot, entry, durationHours } of run.points) {
           times.add(slot.time);
+          const t = toReportTimelineMinutes(slot.time);
+          if (t !== null && t < startMinute) startMinute = t;
           const w = hourlyWeight(entry, gob);
           if (w !== null) {
             wSum += w * durationHours;
@@ -425,10 +374,17 @@ export const DailyMcSpeedWeightReport: React.FC<{ date: Date }> = ({ date }) => 
           times,
           avgWeight: wCount > 0 ? wSum / wCount : null,
           avgSpeed: sCount > 0 ? sSum / sCount : null,
+          startMinute,
+          machineOrder: machineNo,
         });
       }
     }
-    return out;
+    out.sort((a, b) => {
+      if (a.startMinute !== b.startMinute) return a.startMinute - b.startMinute;
+      if (a.machineOrder !== b.machineOrder) return a.machineOrder - b.machineOrder;
+      return a.key.localeCompare(b.key);
+    });
+    return out.map(({ startMinute: _s, machineOrder: _m, ...col }) => col);
   }, [dayHourly, machines, bottles]);
 
   const gobByMachine = useMemo(() => {
@@ -439,10 +395,6 @@ export const DailyMcSpeedWeightReport: React.FC<{ date: Date }> = ({ date }) => 
 
   const hasData = columns.some((c) => c.times.size > 0);
 
-  // Grid rows: the 24 hourly labels plus any manual-split segments actually
-  // stored for this date (shown as their period range, e.g. "2:00–2:30 PM"),
-  // in display order (8:00 AM → 7:00 AM). With no splits this is exactly
-  // DISPLAY_TIMES.
   const gridRows = useMemo<{ key: string; label: string }[]>(() => {
     const splitKeys = new Set<string>();
     for (const n of MACHINE_NOS) {
@@ -454,7 +406,6 @@ export const DailyMcSpeedWeightReport: React.FC<{ date: Date }> = ({ date }) => 
       }
     }
     if (splitKeys.size === 0) return DISPLAY_TIMES.map((s) => ({ key: s.time, label: s.time }));
-    // Display timeline: minutes since 8:00 AM (the first displayed row).
     const toDisplayMinutes = (label: string): number | null => {
       const mins = parseReportLabelToMinutes(label);
       if (mins === null) return null;
@@ -476,10 +427,229 @@ export const DailyMcSpeedWeightReport: React.FC<{ date: Date }> = ({ date }) => 
     }));
   }, [dayHourly]);
 
+  // A4 Landscape fit-to-width Excel (.xlsx) export matching the exact hourly
+  // Speed & Weight values and grouped Machine / Bottle / Weight & Speed layout.
+  const handleExportExcel = useCallback(async () => {
+    if (loading) {
+      toast.error('Speed & Weight data is still loading. Please try again in a moment.');
+      return;
+    }
+    try {
+      const exceljsModule: any = await import('exceljs');
+      const ExcelJS = exceljsModule.Workbook ? exceljsModule : exceljsModule.default;
+
+      const workbook = new ExcelJS.Workbook();
+      const worksheet = workbook.addWorksheet(`Speed Weight ${dateKey}`);
+      worksheet.views = [{ showGridLines: false }];
+
+      const colCount = 1 + columns.length * 2;
+      worksheet.getColumn(1).width = 14;
+      for (let i = 0; i < columns.length; i++) {
+        worksheet.getColumn(2 + i * 2).width = 12;
+        worksheet.getColumn(3 + i * 2).width = 12;
+      }
+
+      const HEADER_FILL = 'FF1E293B';
+      const SUBHEADER_FILL = 'FFF1F5F9';
+      const SUMMARY_FILL = 'FFF0F4FA';
+      const BORDER_COLOR = 'FFCBD5E1';
+
+      const applyBorder = (cell: any) => {
+        cell.border = {
+          top: { style: 'thin', color: { argb: BORDER_COLOR } },
+          left: { style: 'thin', color: { argb: BORDER_COLOR } },
+          bottom: { style: 'thin', color: { argb: BORDER_COLOR } },
+          right: { style: 'thin', color: { argb: BORDER_COLOR } },
+        };
+      };
+
+      let rowNum = 1;
+
+      // Title row
+      worksheet.getRow(rowNum).getCell(1).value = reportHeader.company;
+      worksheet.mergeCells(rowNum, 1, rowNum, colCount);
+      const r1 = worksheet.getRow(rowNum);
+      r1.height = 26;
+      r1.getCell(1).font = { bold: true, size: 14, color: { argb: 'FF1E293B' } };
+      r1.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };
+      rowNum++;
+
+      // Subtitle row (Date + Report title)
+      worksheet.getRow(rowNum).getCell(1).value = `Date: ${dateLabel} — Daily M/C Speed and Weight Report`;
+      worksheet.mergeCells(rowNum, 1, rowNum, colCount);
+      const r2 = worksheet.getRow(rowNum);
+      r2.height = 20;
+      r2.getCell(1).font = { bold: true, size: 10.5, color: { argb: 'FF1E293B' } };
+      r2.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };
+      rowNum++;
+
+      // Row 1: TIME | MACHINE N (colSpan 2)
+      const h1 = worksheet.getRow(rowNum);
+      h1.height = 18;
+      h1.getCell(1).value = 'TIME';
+      worksheet.mergeCells(rowNum, 1, rowNum + 2, 1);
+      columns.forEach((c, idx) => {
+        const startCol = 2 + idx * 2;
+        h1.getCell(startCol).value = `MACHINE ${c.machineNo}`;
+        worksheet.mergeCells(rowNum, startCol, rowNum, startCol + 1);
+      });
+      for (let c = 1; c <= colCount; c++) {
+        const cell = h1.getCell(c);
+        cell.font = { bold: true, size: 8.5, color: { argb: 'FFFFFFFF' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: HEADER_FILL } };
+        cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+        applyBorder(cell);
+      }
+      rowNum++;
+
+      // Row 2: Bottle / Job label per run
+      const h2 = worksheet.getRow(rowNum);
+      h2.height = 18;
+      h2.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: HEADER_FILL } };
+      applyBorder(h2.getCell(1));
+      columns.forEach((c, idx) => {
+        const startCol = 2 + idx * 2;
+        const jobText = `${c.bottleName || '—'}${c.jobId ? ` (${c.jobId})` : ''}`;
+        h2.getCell(startCol).value = jobText;
+        worksheet.mergeCells(rowNum, startCol, rowNum, startCol + 1);
+        for (let offset = 0; offset < 2; offset++) {
+          const cell = h2.getCell(startCol + offset);
+          cell.font = { bold: true, size: 8, color: { argb: 'FF1E293B' } };
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: SUBHEADER_FILL } };
+          cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+          applyBorder(cell);
+        }
+      });
+      rowNum++;
+
+      // Row 3: WEIGHT | SPEED
+      const h3 = worksheet.getRow(rowNum);
+      h3.height = 16;
+      h3.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: HEADER_FILL } };
+      applyBorder(h3.getCell(1));
+      columns.forEach((_, idx) => {
+        const startCol = 2 + idx * 2;
+        ['WEIGHT', 'SPEED'].forEach((subLabel, offset) => {
+          const cell = h3.getCell(startCol + offset);
+          cell.value = subLabel;
+          cell.font = { bold: true, size: 8, color: { argb: 'FF1E293B' } };
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: SUBHEADER_FILL } };
+          cell.alignment = { horizontal: 'center', vertical: 'middle' };
+          applyBorder(cell);
+        });
+      });
+      rowNum++;
+
+      // Hourly rows
+      for (const row of gridRows) {
+        const excelRow = worksheet.getRow(rowNum);
+        excelRow.height = 16;
+
+        const timeCell = excelRow.getCell(1);
+        timeCell.value = row.label;
+        timeCell.font = { bold: true, size: 8, color: { argb: 'FF1E293B' } };
+        timeCell.alignment = { horizontal: 'center', vertical: 'middle' };
+        applyBorder(timeCell);
+
+        columns.forEach((c, idx) => {
+          const startCol = 2 + idx * 2;
+          const inRun = c.times.has(row.key);
+          const entry = inRun ? dayHourly[String(c.machineNo)]?.[row.key] : undefined;
+          const w = inRun ? hourlyWeight(entry, gobByMachine[c.machineNo]) : null;
+          const s = inRun ? hourlySpeed(entry) : null;
+
+          const wCell = excelRow.getCell(startCol);
+          wCell.value = w !== null ? Number(fmt1(w)) : '—';
+          if (typeof wCell.value === 'number') wCell.numFmt = '0.0';
+          wCell.font = { size: 8, color: { argb: 'FF1E293B' } };
+          wCell.alignment = { horizontal: 'center', vertical: 'middle' };
+          applyBorder(wCell);
+
+          const sCell = excelRow.getCell(startCol + 1);
+          sCell.value = s !== null ? Number(fmt1(s)) : '—';
+          if (typeof sCell.value === 'number') sCell.numFmt = '0.0';
+          sCell.font = { size: 8, color: { argb: 'FF1E293B' } };
+          sCell.alignment = { horizontal: 'center', vertical: 'middle' };
+          applyBorder(sCell);
+        });
+
+        rowNum++;
+      }
+
+      // Daily Avg footer row
+      const avgRow = worksheet.getRow(rowNum);
+      avgRow.height = 18;
+
+      const avgLabel = avgRow.getCell(1);
+      avgLabel.value = 'Daily Avg';
+      avgLabel.font = { bold: true, size: 8.5, color: { argb: 'FF1E293B' } };
+      avgLabel.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: SUMMARY_FILL } };
+      avgLabel.alignment = { horizontal: 'center', vertical: 'middle' };
+      applyBorder(avgLabel);
+
+      columns.forEach((c, idx) => {
+        const startCol = 2 + idx * 2;
+
+        const avgW = avgRow.getCell(startCol);
+        avgW.value = c.avgWeight !== null ? Number(fmt1(c.avgWeight)) : '—';
+        if (typeof avgW.value === 'number') avgW.numFmt = '0.0';
+        avgW.font = { bold: true, size: 8.5, color: { argb: 'FF1E293B' } };
+        avgW.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: SUMMARY_FILL } };
+        avgW.alignment = { horizontal: 'center', vertical: 'middle' };
+        applyBorder(avgW);
+
+        const avgS = avgRow.getCell(startCol + 1);
+        avgS.value = c.avgSpeed !== null ? Number(fmt1(c.avgSpeed)) : '—';
+        if (typeof avgS.value === 'number') avgS.numFmt = '0.0';
+        avgS.font = { bold: true, size: 8.5, color: { argb: 'FF1E293B' } };
+        avgS.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: SUMMARY_FILL } };
+        avgS.alignment = { horizontal: 'center', vertical: 'middle' };
+        applyBorder(avgS);
+      });
+
+      // A4 landscape fit-to-width print setup
+      worksheet.pageSetup = {
+        paperSize: 9, // A4
+        orientation: 'landscape',
+        fitToPage: true,
+        fitToWidth: 1,
+        fitToHeight: 0,
+        horizontalCentered: true,
+        margins: {
+          left: 0.25,
+          right: 0.25,
+          top: 0.5,
+          bottom: 0.6,
+          header: 0.2,
+          footer: 0.25,
+        },
+      };
+
+      const buffer = await workbook.xlsx.writeBuffer();
+      const blob = new Blob([buffer], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Daily_MC_Speed_Weight_Report_${dateKey}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast.success(`Exported Daily M/C Speed & Weight Report — ${dateLabel} to Excel`);
+    } catch (err) {
+      console.error(err);
+      toast.error('Failed to export Speed & Weight Excel. Please try again.');
+    }
+  }, [loading, columns, gridRows, dayHourly, gobByMachine, dateKey, dateLabel, reportHeader]);
+
+  useImperativeHandle(ref, () => ({ exportCsv: handleExportExcel }), [handleExportExcel]);
+
   const thStyle = (last = false): React.CSSProperties => ({
     padding: '7px 6px',
     color: C.headerText,
-    fontWeight: 600,
+    fontWeight: 700,
     fontSize: '11px',
     letterSpacing: '0.03em',
     textTransform: 'uppercase',
@@ -495,6 +665,7 @@ export const DailyMcSpeedWeightReport: React.FC<{ date: Date }> = ({ date }) => 
     borderBottom: `1px solid ${C.border}`,
     borderRight: `1px solid ${C.border}`,
     fontSize: '12.5px',
+    fontWeight: 600,
     color: C.textMain,
     textAlign: 'center',
     whiteSpace: 'nowrap',
@@ -514,23 +685,23 @@ export const DailyMcSpeedWeightReport: React.FC<{ date: Date }> = ({ date }) => 
   });
 
   return (
-    <div className="dswr-print-root" ref={printAreaRef} style={{ marginTop: '16px' }}>
+    <div className="dswr-print-root" style={{ marginTop: '4px' }}>
       <style>{`
         .dswr-table tbody tr:hover td { background-color: #f8fafc; }
         .dswr-table tbody tr.dswr-total:hover td { background-color: #f0f4fa; }
         @media print {
-          .dswr-table tbody tr:hover td { background-color: transparent; }
-          .dswr-table tbody tr.dswr-total:hover td { background-color: #f0f4fa; }
-          [${PRINT_HIDDEN_ATTR}] { display: none !important; }
+          @page { size: A4 landscape; margin: 5mm 6mm; }
           .dswr-print-root { margin-top: 0 !important; }
-          .dswr-print-root .dswr-card { border: none !important; border-radius: 0 !important; box-shadow: none !important; }
+          .dswr-print-root .dswr-card { border: none !important; border-radius: 0 !important; box-shadow: none !important; overflow: visible !important; }
           .dswr-print-root .dswr-table-scroll { overflow: visible !important; }
-          .dswr-print-root .dswr-table { width: 100% !important; min-width: 0 !important; }
+          .dswr-print-root .dswr-table { width: 100% !important; min-width: 0 !important; table-layout: fixed !important; border-collapse: collapse !important; }
           .dswr-print-root .dswr-table th,
-          .dswr-print-root .dswr-table td { padding: 2px 3px !important; font-size: 8px !important; line-height: 1.2 !important; white-space: normal !important; }
+          .dswr-print-root .dswr-table td { padding: 1px 2px !important; font-size: 6.5px !important; line-height: 1.1 !important; white-space: nowrap !important; }
           .dswr-print-root .dswr-table thead { display: table-header-group; }
           .dswr-print-root .dswr-table thead.qm-sticky-head th { position: static !important; }
-          .dswr-print-root .dswr-table tr { page-break-inside: avoid; page-break-after: auto; }
+          .dswr-print-root .dswr-table tr { page-break-inside: avoid; break-inside: avoid; }
+          .dswr-print-root .dswr-screen-meta { display: none !important; }
+          .dswr-print-root .dswr-print-meta { display: none !important; }
         }
       `}</style>
 
@@ -545,73 +716,31 @@ export const DailyMcSpeedWeightReport: React.FC<{ date: Date }> = ({ date }) => 
         }}
       >
         <div
-          className="dswr-head-row"
+          className="dswr-screen-meta"
           style={{
             display: 'flex',
             alignItems: 'center',
+            justifyContent: 'space-between',
             gap: '10px',
             padding: '9px 12px',
             backgroundColor: C.headerBg,
             borderBottom: `1px solid ${C.border}`,
           }}
         >
-
-          <div
-            style={{
-              borderRadius: '4px',
-              padding: '5px 12px',
-              fontSize: '12.5px',
-              fontWeight: 700,
-              color: '#1e293b',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            DATE :- {dateDd}/{dateMm}/{dateYyyy}
+          <div style={{ fontSize: '12px', fontWeight: 600, color: C.textMuted, whiteSpace: 'nowrap' }}>
+            Date: <span style={{ color: C.textMain }}>{dateLabel}</span>
           </div>
-
-          <div style={{ flex: 1, textAlign: 'center' }}>
-            <h2 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: '#1e293b' }}>
-              Daily M/C Speed and Weight Report
-            </h2>
+          <h2 style={{ margin: 0, fontSize: '14px', fontWeight: 700, color: '#1e293b', textAlign: 'center' }}>
+            Daily M/C Speed and Weight Report
+          </h2>
+          <div style={{ fontSize: '11px', color: C.textMuted, whiteSpace: 'nowrap' }}>
+            {hasData ? `${columns.length} run column${columns.length === 1 ? '' : 's'}` : 'No data'}
           </div>
+        </div>
 
-
-
-          <div className="no-print" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <button
-              type="button"
-              onClick={handlePrint}
-              title="Print this report"
-              style={{
-                display: 'flex', alignItems: 'center', gap: '6px', padding: '5px 12px',
-                fontSize: '12.5px', fontWeight: 500, color: '#1e293b', backgroundColor: '#ffffff',
-                border: '1px solid #d1d5db', borderRadius: '6px', cursor: 'pointer',
-                whiteSpace: 'nowrap', transition: 'background-color 0.15s',
-              }}
-              onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f8fafc'; }}
-              onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#ffffff'; }}
-            >
-              <Printer className="w-3.5 h-3.5" /> Print
-            </button>
-            <button
-              type="button"
-              onClick={handleRefresh}
-              disabled={refreshing}
-              title="Re-fetch the latest data for the selected date"
-              style={{
-                display: 'flex', alignItems: 'center', gap: '6px', padding: '5px 12px',
-                fontSize: '12.5px', fontWeight: 500, color: '#1e293b', backgroundColor: '#ffffff',
-                border: '1px solid #d1d5db', borderRadius: '6px', cursor: 'pointer',
-                whiteSpace: 'nowrap', transition: 'background-color 0.15s',
-                opacity: refreshing ? 0.6 : 1,
-              }}
-              onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f8fafc'; }}
-              onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#ffffff'; }}
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-              {refreshing ? 'Refreshing...' : 'Refresh'}
-            </button>
-          </div>
+        <div className="dswr-print-meta" style={{ display: 'none', padding: '4px 6px 6px', borderBottom: `1px solid ${C.border}`, textAlign: 'center' }}>
+          <div style={{ fontSize: '11px', fontWeight: 700, color: '#1e293b' }}>Daily M/C Speed and Weight Report</div>
+          <div style={{ fontSize: '9px', color: '#64748b', marginTop: '2px' }}>Date: {dateLabel}</div>
         </div>
 
         {loading && (
@@ -641,6 +770,8 @@ export const DailyMcSpeedWeightReport: React.FC<{ date: Date }> = ({ date }) => 
             minWidth: 0,
             width: '100%',
             maxWidth: '100%',
+            overflowX: 'auto',
+            overflowY: 'hidden',
             boxSizing: 'border-box',
           }}
         >
@@ -738,6 +869,8 @@ export const DailyMcSpeedWeightReport: React.FC<{ date: Date }> = ({ date }) => 
       </div>
     </div>
   );
-};
+});
+
+DailyMcSpeedWeightReport.displayName = 'DailyMcSpeedWeightReport';
 
 export default DailyMcSpeedWeightReport;

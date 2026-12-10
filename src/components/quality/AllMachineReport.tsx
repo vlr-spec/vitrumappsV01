@@ -1,11 +1,12 @@
-/**
+﻿/**
  * AllMachineReport.tsx — Monthly All-Machine Production Performance Report.
  *
  * Shows a date-wise side-by-side comparison of all four machines for the
  * selected month. All calculations reuse the same logic and data sources as
  * the existing Daily Production Performance Report (QualityReport).
  */
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useState } from 'react';
+import { toast } from 'sonner';
 import { useERP } from '../../context/ERPContext';
 import {
   qualityRepository,
@@ -14,6 +15,7 @@ import {
   hasMeaningfulData,
 } from '../../services/qualityRepository';
 import { getGobCountFromDB, calculateTheoreticalBottles } from '../../utils/calculations';
+import { getReportHeaderLines } from '../../utils/reportHeader';
 
 const MACHINE_NOS = [1, 2, 3, 4];
 const MAX_ROWS = 35;
@@ -35,8 +37,8 @@ const PRODUCTION_TIMES: { time: string; shift_id: number }[] = [
 
 const C = {
   border: '#e2e8f0',
-  headerBg: '#f8fafc',
-  headerText: '#1e293b',
+  headerBg: '#dbeafe',
+  headerText: '#1e3a8a',
   textMain: '#1e293b',
   textMuted: '#64748b',
   white: '#ffffff',
@@ -108,14 +110,6 @@ const bottleNameFor = (bottleId: string, bottles: { id: string; name: string }[]
 const entryBottle = (e: QualityHourlyEntry | undefined): string => String(e?.bottle_id ?? '').trim();
 const entryJob = (e: QualityHourlyEntry | undefined): string => String(e?.job_id ?? '').trim();
 
-// ─── Manual-split time segments ──────────────────────────────────────────
-// Split rows live under minute-granularity labels (e.g. "2:30 PM") and are
-// separate time segments of the hour they divide — never extra production
-// time. Durations come from production-timeline ordering over the full display
-// key set (all 24 hourly labels plus the splits actually present), so one
-// split hour's segments always sum to exactly 1 hour. With no splits every
-// duration is 1 and every figure below is bit-identical to before. The split
-// group id itself is grouping/history only and is never read here.
 const parseReportLabelToMinutes = (label: string): number | null => {
   const m = /^\s*(\d{1,2}):(\d{2})\s*([AaPp][Mm])\s*$/.exec(label);
   if (!m) return null;
@@ -279,7 +273,7 @@ const splitMachineRuns = (
 };
 
 const fmt3 = (n: number) => n.toFixed(3);
-const fmtEff = (n: number | null) => (n === null ? '—' : n.toFixed(1));
+const fmtEff = (n: number | null) => (n === null ? '' : n.toFixed(1));
 
 interface JobDisplay {
   bottleName: string;
@@ -309,13 +303,21 @@ const MONTH_NAMES = [
   'July', 'August', 'September', 'October', 'November', 'December',
 ];
 
-export const AllMachineReport: React.FC<{ date: Date }> = ({ date }) => {
+export type AllMachineReportHandle = { exportCsv: () => void };
+type Props = { date: Date; monthValue?: string };
+
+export const AllMachineReport = forwardRef<AllMachineReportHandle, Props>(({ date, monthValue }, ref) => {
   const { machines, bottles } = useERP();
   const [dayData, setDayData] = useState<Record<string, QualityDayHourly>>({});
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [selectedMonth, setSelectedMonth] = useState(date.getMonth());
-  const [selectedYear, setSelectedYear] = useState(date.getFullYear());
+
+  const fallbackMonth = `${date.getFullYear()}-${pad(date.getMonth() + 1)}`;
+  const activeMonth = monthValue && /^\d{4}-\d{2}$/.test(monthValue) ? monthValue : fallbackMonth;
+  const [selectedYear, selectedMonth] = useMemo(() => {
+    const [y, m] = activeMonth.split('-').map(Number);
+    return [y || date.getFullYear(), (m || (date.getMonth() + 1)) - 1] as const;
+  }, [activeMonth, date]);
 
   const dateRange = useMemo(() => {
     const start = new Date(selectedYear, selectedMonth, 1);
@@ -338,10 +340,17 @@ export const AllMachineReport: React.FC<{ date: Date }> = ({ date }) => {
       .then((results) => {
         if (cancelled) return;
         const data: Record<string, QualityDayHourly> = {};
+        const failures: string[] = [];
         keys.forEach((key, i) => {
           data[key] = results[i].hourly;
+          if (results[i].ok === false && results[i].error) {
+            failures.push(results[i].error!);
+          }
         });
         setDayData(data);
+        if (failures.length > 0 && failures.length === keys.length) {
+          setError(failures[0]);
+        }
         setLoading(false);
       })
       .catch((err) => {
@@ -364,12 +373,12 @@ export const AllMachineReport: React.FC<{ date: Date }> = ({ date }) => {
       const timelineSlotsByKey: Record<string, { startMinutes: number; endMinutes: number }> = {};
       for (const machineNo of MACHINE_NOS) {
         const byTime = dayHourly[String(machineNo)] ?? {};
-        for (const [key, entry] of Object.entries(byTime)) {
+        for (const [entryKey, entry] of Object.entries(byTime)) {
           if (entry?.period_start && entry?.period_end) {
             const start = toReportTimelineMinutes(entry.period_start);
             const end = toReportTimelineMinutes(entry.period_end);
             if (start !== null && end !== null && end >= start) {
-              timelineSlotsByKey[key] = { startMinutes: start, endMinutes: end };
+              timelineSlotsByKey[entryKey] = { startMinutes: start, endMinutes: end };
             }
           }
         }
@@ -466,23 +475,335 @@ export const AllMachineReport: React.FC<{ date: Date }> = ({ date }) => {
   }, [dateRange, dayData, machines, bottles]);
 
   const rows = allRows.slice(0, MAX_ROWS);
-
   const monthLabel = `${MONTH_NAMES[selectedMonth]} ${selectedYear}`;
+  const reportHeader = useMemo(
+    () => getReportHeaderLines(`${activeMonth}-01`),
+    [activeMonth]
+  );
 
-  const handleMonthChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const val = e.target.value;
-    if (!val) return;
-    const [y, m] = val.split('-').map(Number);
-    if (y && m) {
-      setSelectedYear(y);
-      setSelectedMonth(m - 1);
+  // A4 Landscape fit-to-width Excel (.xlsx) export matching the exact monthly
+  // draw numbers and spreadsheet layout.
+  const handleExportExcel = useCallback(async () => {
+    if (loading) {
+      toast.error('Monthly Draw data is still loading. Please try again in a moment.');
+      return;
     }
-  };
+    try {
+      const exceljsModule: any = await import('exceljs');
+      const ExcelJS = exceljsModule.Workbook ? exceljsModule : exceljsModule.default;
+
+      const workbook = new ExcelJS.Workbook();
+      const worksheet = workbook.addWorksheet(`Monthly Draw ${activeMonth}`);
+      worksheet.views = [{ showGridLines: false }];
+
+      // 1 (Date) + 4*4 (Machines 1-4: Job Name, Draw, Finish, %) + 3 (Total: Draw, Finish, %) = 20 cols
+      const colCount = 20;
+      const colWidths = [
+        11,
+        24, 9.5, 9.5, 7.5,
+        24, 9.5, 9.5, 7.5,
+        24, 9.5, 9.5, 7.5,
+        24, 9.5, 9.5, 7.5,
+        10, 10, 8,
+      ];
+      colWidths.forEach((w, idx) => {
+        worksheet.getColumn(idx + 1).width = w;
+      });
+
+      const HEADER_FILL = 'FF1E293B';
+      const SUBHEADER_FILL = 'FFF1F5F9';
+      const SUMMARY_FILL = 'FFF0F4FA';
+      const BORDER_COLOR = 'FFCBD5E1';
+
+      const applyBorder = (cell: any) => {
+        cell.border = {
+          top: { style: 'thin', color: { argb: BORDER_COLOR } },
+          left: { style: 'thin', color: { argb: BORDER_COLOR } },
+          bottom: { style: 'thin', color: { argb: BORDER_COLOR } },
+          right: { style: 'thin', color: { argb: BORDER_COLOR } },
+        };
+      };
+
+      let rowNum = 1;
+
+      // Title row
+      worksheet.getRow(rowNum).getCell(1).value = reportHeader.company;
+      worksheet.mergeCells(rowNum, 1, rowNum, colCount);
+      const r1 = worksheet.getRow(rowNum);
+      r1.height = 26;
+      r1.getCell(1).font = { bold: true, size: 14, color: { argb: 'FF1E293B' } };
+      r1.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };
+      rowNum++;
+
+      // Subtitle row (Month + Report title)
+      worksheet.getRow(rowNum).getCell(1).value = `Month: ${monthLabel} — All Machine — Monthly Production Performance`;
+      worksheet.mergeCells(rowNum, 1, rowNum, colCount);
+      const r2 = worksheet.getRow(rowNum);
+      r2.height = 20;
+      r2.getCell(1).font = { bold: true, size: 10.5, color: { argb: 'FF1E293B' } };
+      r2.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };
+      rowNum++;
+
+      // Group header row (Date | Machine No.1..4 | Total)
+      const groupRow = worksheet.getRow(rowNum);
+      groupRow.height = 18;
+      groupRow.getCell(1).value = 'DATE';
+      worksheet.mergeCells(rowNum, 1, rowNum + 1, 1);
+
+      let cCursor = 2;
+      for (const m of MACHINE_NOS) {
+        groupRow.getCell(cCursor).value = `MACHINE NO.${m}`;
+        worksheet.mergeCells(rowNum, cCursor, rowNum, cCursor + 3);
+        cCursor += 4;
+      }
+      groupRow.getCell(cCursor).value = 'TOTAL';
+      worksheet.mergeCells(rowNum, cCursor, rowNum, cCursor + 2);
+
+      for (let c = 1; c <= colCount; c++) {
+        const cell = groupRow.getCell(c);
+        cell.font = { bold: true, size: 8.5, color: { argb: 'FFFFFFFF' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: HEADER_FILL } };
+        cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+        applyBorder(cell);
+      }
+      rowNum++;
+
+      // Sub-column header row (Job Name, Draw, Finish, %)
+      const subRow = worksheet.getRow(rowNum);
+      subRow.height = 16;
+      subRow.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: HEADER_FILL } };
+      applyBorder(subRow.getCell(1));
+      cCursor = 2;
+      for (let mIdx = 0; mIdx < MACHINE_NOS.length; mIdx++) {
+        const labels = ['JOB NAME', 'DRAW', 'FINISH', '%'];
+        labels.forEach((lbl, offset) => {
+          const cell = subRow.getCell(cCursor + offset);
+          cell.value = lbl;
+          cell.font = { bold: true, size: 8, color: { argb: 'FF1E293B' } };
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: SUBHEADER_FILL } };
+          cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+          applyBorder(cell);
+        });
+        cCursor += 4;
+      }
+      ['DRAW', 'FINISH', '%'].forEach((lbl, offset) => {
+        const cell = subRow.getCell(cCursor + offset);
+        cell.value = lbl;
+        cell.font = { bold: true, size: 8, color: { argb: 'FF1E293B' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: SUBHEADER_FILL } };
+        cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+        applyBorder(cell);
+      });
+      rowNum++;
+
+      // Data rows
+      for (const row of rows) {
+        const excelRow = worksheet.getRow(rowNum);
+        const lineCount = Math.max(
+          1,
+          ...row.machines.map((m) =>
+            m.jobs.reduce((acc, j) => acc + (j.avgSpeed > 0 ? 2 : 1), 0)
+          )
+        );
+        excelRow.height = Math.max(18, lineCount * 13);
+
+        const dateCell = excelRow.getCell(1);
+        dateCell.value = row.dateLabel;
+        dateCell.font = { bold: true, size: 8, color: { argb: 'FF1E293B' } };
+        dateCell.alignment = { horizontal: 'center', vertical: 'middle' };
+        applyBorder(dateCell);
+
+        let colIdx = 2;
+        for (const m of row.machines) {
+          const jobText = m.jobs
+            .map((j) =>
+              j.avgSpeed > 0
+                ? `${j.bottleName}\nAvg Speed: ${j.avgSpeed.toFixed(1)}`
+                : j.bottleName
+            )
+            .join('\n');
+
+          const jobCell = excelRow.getCell(colIdx++);
+          jobCell.value = jobText;
+          jobCell.font = { size: 7.5, color: { argb: 'FF1E293B' } };
+          jobCell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
+          applyBorder(jobCell);
+
+          const drawCell = excelRow.getCell(colIdx++);
+          drawCell.value = m.draw > 0 ? Number(fmt3(m.draw)) : '';
+          if (typeof drawCell.value === 'number') drawCell.numFmt = '0.000';
+          drawCell.font = { size: 8, color: { argb: 'FF1E293B' } };
+          drawCell.alignment = { horizontal: 'center', vertical: 'middle' };
+          applyBorder(drawCell);
+
+          const finishCell = excelRow.getCell(colIdx++);
+          finishCell.value = m.finish > 0 ? Number(fmt3(m.finish)) : '';
+          if (typeof finishCell.value === 'number') finishCell.numFmt = '0.000';
+          finishCell.font = { size: 8, color: { argb: 'FF1E293B' } };
+          finishCell.alignment = { horizontal: 'center', vertical: 'middle' };
+          applyBorder(finishCell);
+
+          const pctStr = fmtEff(m.percent);
+          const pctCell = excelRow.getCell(colIdx++);
+          pctCell.value = pctStr ? Number(pctStr) : '';
+          if (typeof pctCell.value === 'number') pctCell.numFmt = '0.0';
+          pctCell.font = { size: 8, color: { argb: 'FF1E293B' } };
+          pctCell.alignment = { horizontal: 'center', vertical: 'middle' };
+          applyBorder(pctCell);
+        }
+
+        const tDrawCell = excelRow.getCell(colIdx++);
+        tDrawCell.value = row.totalDraw > 0 ? Number(fmt3(row.totalDraw)) : '';
+        if (typeof tDrawCell.value === 'number') tDrawCell.numFmt = '0.000';
+        tDrawCell.font = { bold: true, size: 8, color: { argb: 'FF1E293B' } };
+        tDrawCell.alignment = { horizontal: 'center', vertical: 'middle' };
+        applyBorder(tDrawCell);
+
+        const tFinishCell = excelRow.getCell(colIdx++);
+        tFinishCell.value = row.totalFinish > 0 ? Number(fmt3(row.totalFinish)) : '';
+        if (typeof tFinishCell.value === 'number') tFinishCell.numFmt = '0.000';
+        tFinishCell.font = { bold: true, size: 8, color: { argb: 'FF1E293B' } };
+        tFinishCell.alignment = { horizontal: 'center', vertical: 'middle' };
+        applyBorder(tFinishCell);
+
+        const tPctStr = fmtEff(row.totalPercent);
+        const tPctCell = excelRow.getCell(colIdx++);
+        tPctCell.value = tPctStr ? Number(tPctStr) : '';
+        if (typeof tPctCell.value === 'number') tPctCell.numFmt = '0.0';
+        tPctCell.font = { bold: true, size: 8, color: { argb: 'FF1E293B' } };
+        tPctCell.alignment = { horizontal: 'center', vertical: 'middle' };
+        applyBorder(tPctCell);
+
+        rowNum++;
+      }
+
+      // Total summary row
+      const sumRow = worksheet.getRow(rowNum);
+      sumRow.height = 18;
+      const sumLabelCell = sumRow.getCell(1);
+      sumLabelCell.value = 'TOTAL';
+      sumLabelCell.font = { bold: true, size: 8, color: { argb: 'FF1E293B' } };
+      sumLabelCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: SUMMARY_FILL } };
+      sumLabelCell.alignment = { horizontal: 'center', vertical: 'middle' };
+      applyBorder(sumLabelCell);
+
+      let sCol = 2;
+      for (const m of MACHINE_NOS) {
+        const machineTotal = rows.reduce(
+          (acc, r) => {
+            const md = r.machines.find((x) => x.machineNo === m);
+            return {
+              draw: acc.draw + (md?.draw ?? 0),
+              finish: acc.finish + (md?.finish ?? 0),
+            };
+          },
+          { draw: 0, finish: 0 }
+        );
+        const percent = machineTotal.draw > 0 ? (machineTotal.finish / machineTotal.draw) * 100 : null;
+
+        const blankJob = sumRow.getCell(sCol++);
+        blankJob.value = '';
+        blankJob.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: SUMMARY_FILL } };
+        applyBorder(blankJob);
+
+        const mDraw = sumRow.getCell(sCol++);
+        mDraw.value = machineTotal.draw > 0 ? Number(fmt3(machineTotal.draw)) : '';
+        if (typeof mDraw.value === 'number') mDraw.numFmt = '0.000';
+        mDraw.font = { bold: true, size: 8, color: { argb: 'FF1E293B' } };
+        mDraw.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: SUMMARY_FILL } };
+        mDraw.alignment = { horizontal: 'center', vertical: 'middle' };
+        applyBorder(mDraw);
+
+        const mFinish = sumRow.getCell(sCol++);
+        mFinish.value = machineTotal.finish > 0 ? Number(fmt3(machineTotal.finish)) : '';
+        if (typeof mFinish.value === 'number') mFinish.numFmt = '0.000';
+        mFinish.font = { bold: true, size: 8, color: { argb: 'FF1E293B' } };
+        mFinish.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: SUMMARY_FILL } };
+        mFinish.alignment = { horizontal: 'center', vertical: 'middle' };
+        applyBorder(mFinish);
+
+        const mPctStr = fmtEff(percent);
+        const mPct = sumRow.getCell(sCol++);
+        mPct.value = mPctStr ? Number(mPctStr) : '';
+        if (typeof mPct.value === 'number') mPct.numFmt = '0.0';
+        mPct.font = { bold: true, size: 8, color: { argb: 'FF1E293B' } };
+        mPct.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: SUMMARY_FILL } };
+        mPct.alignment = { horizontal: 'center', vertical: 'middle' };
+        applyBorder(mPct);
+      }
+
+      const grandDraw = rows.reduce((s, r) => s + r.totalDraw, 0);
+      const grandFinish = rows.reduce((s, r) => s + r.totalFinish, 0);
+      const grandPercent = grandDraw > 0 ? (grandFinish / grandDraw) * 100 : null;
+
+      const gDrawCell = sumRow.getCell(sCol++);
+      gDrawCell.value = grandDraw > 0 ? Number(fmt3(grandDraw)) : '';
+      if (typeof gDrawCell.value === 'number') gDrawCell.numFmt = '0.000';
+      gDrawCell.font = { bold: true, size: 8, color: { argb: 'FF1E293B' } };
+      gDrawCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: SUMMARY_FILL } };
+      gDrawCell.alignment = { horizontal: 'center', vertical: 'middle' };
+      applyBorder(gDrawCell);
+
+      const gFinishCell = sumRow.getCell(sCol++);
+      gFinishCell.value = grandFinish > 0 ? Number(fmt3(grandFinish)) : '';
+      if (typeof gFinishCell.value === 'number') gFinishCell.numFmt = '0.000';
+      gFinishCell.font = { bold: true, size: 8, color: { argb: 'FF1E293B' } };
+      gFinishCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: SUMMARY_FILL } };
+      gFinishCell.alignment = { horizontal: 'center', vertical: 'middle' };
+      applyBorder(gFinishCell);
+
+      const gPctStr = fmtEff(grandPercent);
+      const gPctCell = sumRow.getCell(sCol++);
+      gPctCell.value = gPctStr ? Number(gPctStr) : '';
+      if (typeof gPctCell.value === 'number') gPctCell.numFmt = '0.0';
+      gPctCell.font = { bold: true, size: 8, color: { argb: 'FF1E293B' } };
+      gPctCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: SUMMARY_FILL } };
+      gPctCell.alignment = { horizontal: 'center', vertical: 'middle' };
+      applyBorder(gPctCell);
+
+      // A4 landscape fit-to-width print setup
+      worksheet.pageSetup = {
+        paperSize: 9, // A4
+        orientation: 'landscape',
+        fitToPage: true,
+        fitToWidth: 1,
+        fitToHeight: 0,
+        horizontalCentered: true,
+        margins: {
+          left: 0.25,
+          right: 0.25,
+          top: 0.5,
+          bottom: 0.6,
+          header: 0.2,
+          footer: 0.25,
+        },
+      };
+
+      const buffer = await workbook.xlsx.writeBuffer();
+      const blob = new Blob([buffer], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Monthly_Draw_Report_${activeMonth}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast.success(`Exported Monthly Draw Report — ${monthLabel} to Excel`);
+    } catch (err) {
+      console.error(err);
+      toast.error('Failed to export Monthly Draw Excel. Please try again.');
+    }
+  }, [loading, rows, activeMonth, monthLabel, reportHeader]);
+
+  useImperativeHandle(ref, () => ({ exportCsv: handleExportExcel }), [handleExportExcel]);
 
   const thStyle = (last = false): React.CSSProperties => ({
     padding: '7px 6px',
     color: C.headerText,
-    fontWeight: 600,
+    fontWeight: 700,
     fontSize: '11px',
     letterSpacing: '0.03em',
     textTransform: 'uppercase',
@@ -498,6 +819,7 @@ export const AllMachineReport: React.FC<{ date: Date }> = ({ date }) => {
     borderBottom: `1px solid ${C.border}`,
     borderRight: `1px solid ${C.border}`,
     fontSize: '12.5px',
+    fontWeight: 600,
     color: C.textMain,
     textAlign: 'center',
     whiteSpace: 'nowrap',
@@ -515,61 +837,91 @@ export const AllMachineReport: React.FC<{ date: Date }> = ({ date }) => {
   });
 
   return (
-    <div style={{ marginTop: '16px' }}>
-      <div
-        style={{
-          backgroundColor: C.white,
-          border: `1px solid ${C.border}`,
-          borderRadius: '10px',
-          boxShadow: '0 1px 4px rgba(0,0,0,0.05)',
-          overflow: 'clip',
-        }}
-      >
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '10px',
-            padding: '9px 12px',
-            backgroundColor: C.headerBg,
-            borderBottom: `1px solid ${C.border}`,
-            flexWrap: 'wrap',
-          }}
-        >
-          <div style={{ flex: 1, textAlign: 'center' }}>
-            <h2 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: '#1e293b' }}>
-              All Machine — Monthly Production Performance
-            </h2>
+    <div className="amr-print-root" style={{ marginTop: '4px' }}>
+      <style>{`
+        .amr-table tbody tr:hover td { background-color: #f8fafc; }
+        .amr-table tbody tr.amr-total:hover td { background-color: #f0f4fa; }
+        @media print {
+          @page { size: A4 landscape; margin: 4mm 5mm; }
+          html, body {
+            width: 297mm;
+            height: 210mm;
+            margin: 0 !important;
+            padding: 0 !important;
+            overflow: hidden !important;
+          }
+          .amr-print-root {
+            margin: 0 !important;
+            padding: 0 !important;
+            width: 100% !important;
+            page-break-before: avoid !important;
+            break-before: avoid !important;
+            page-break-after: avoid !important;
+            break-after: avoid !important;
+          }
+          .amr-print-root .amr-card {
+            border: none !important;
+            border-radius: 0 !important;
+            box-shadow: none !important;
+            overflow: visible !important;
+            page-break-inside: avoid !important;
+            break-inside: avoid !important;
+          }
+          .amr-print-root .amr-table-wrap {
+            overflow: visible !important;
+            width: 100% !important;
+            max-width: 100% !important;
+          }
+          .amr-print-root .amr-table {
+            width: 100% !important;
+            min-width: 0 !important;
+            table-layout: auto !important;
+            border-collapse: collapse !important;
+            page-break-inside: avoid !important;
+            break-inside: avoid !important;
+          }
+          .amr-print-root .amr-table th,
+          .amr-print-root .amr-table td {
+            padding: 0.5px 2px !important;
+            font-size: 6px !important;
+            line-height: 1.05 !important;
+            white-space: nowrap !important;
+          }
+          .amr-print-root .amr-table td div {
+            margin-top: 0 !important;
+            line-height: 1.05 !important;
+          }
+          .amr-print-root .amr-table td div > div:nth-child(2) {
+            font-size: 6px !important;
+            margin-top: 0 !important;
+          }
+          .amr-print-root .amr-table thead {
+            display: table-header-group;
+          }
+          .amr-print-root .amr-table thead.qm-sticky-head th {
+            position: static !important;
+          }
+          .amr-print-root .amr-table tr {
+            page-break-inside: avoid !important;
+            break-inside: avoid !important;
+            height: auto !important;
+          }
+          .amr-print-root .amr-screen-meta {
+            display: none !important;
+          }
+        }
+      `}</style>
+      <div className="amr-card" style={{ backgroundColor: C.white, border: `1px solid ${C.border}`, borderRadius: '10px', boxShadow: '0 1px 4px rgba(0,0,0,0.05)', overflow: 'clip' }}>
+        <div className="amr-screen-meta" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', padding: '9px 12px', backgroundColor: C.headerBg, borderBottom: `1px solid ${C.border}` }}>
+          <div style={{ fontSize: '12px', fontWeight: 600, color: C.textMuted, whiteSpace: 'nowrap' }}>
+            Month: <span style={{ color: C.textMain }}>{monthLabel}</span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <label
-              style={{
-                fontSize: '12px',
-                fontWeight: 600,
-                color: C.textMuted,
-                whiteSpace: 'nowrap',
-              }}
-            >
-              Month:
-            </label>
-            <input
-              type="month"
-              value={`${selectedYear}-${pad(selectedMonth + 1)}`}
-              onChange={handleMonthChange}
-              style={{
-                border: '1px solid #cbd5e1',
-                borderRadius: '4px',
-                padding: '5px 10px',
-                fontSize: '12.5px',
-                fontWeight: 600,
-                color: '#1e293b',
-                backgroundColor: C.white,
-                cursor: 'pointer',
-                outline: 'none',
-              }}
-            />
+          <h2 style={{ margin: 0, fontSize: '14px', fontWeight: 700, color: '#1e293b', textAlign: 'center' }}>
+            All Machine — Monthly Production Performance
+          </h2>
+          <div style={{ fontSize: '11px', color: C.textMuted, whiteSpace: 'nowrap' }}>
+            {rows.length} day{rows.length === 1 ? '' : 's'}
           </div>
-          
         </div>
 
         {loading && (
@@ -593,16 +945,8 @@ export const AllMachineReport: React.FC<{ date: Date }> = ({ date }) => {
           </div>
         )}
 
-        <div
-          className="amr-table-wrap"
-          style={{
-            minWidth: 0,
-            width: '100%',
-            maxWidth: '100%',
-            boxSizing: 'border-box',
-          }}
-        >
-          <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: '1800px' }}>
+        <div className="amr-table-wrap" style={{ minWidth: 0, width: '100%', maxWidth: '100%', overflowX: 'auto', overflowY: 'hidden', boxSizing: 'border-box' }}>
+          <table className="amr-table" style={{ width: '100%', borderCollapse: 'collapse', minWidth: '1800px' }}>
             <thead className="qm-sticky-head">
               <tr style={{ backgroundColor: C.headerBg, height: AMR_HEAD_ROW1_H }}>
                 <th rowSpan={2} style={{ ...stickyThStyle(0), width: '80px', borderBottom: `2px solid ${C.border}` }}>Date</th>
@@ -647,17 +991,17 @@ export const AllMachineReport: React.FC<{ date: Date }> = ({ date }) => {
                           ))
                         ) : ''}
                       </td>
-                      <td style={td}>{m.draw > 0 ? fmt3(m.draw) : '—'}</td>
-                      <td style={td}>{m.finish > 0 ? fmt3(m.finish) : '—'}</td>
+                      <td style={td}>{m.draw > 0 ? fmt3(m.draw) : ''}</td>
+                      <td style={td}>{m.finish > 0 ? fmt3(m.finish) : ''}</td>
                       <td style={td}>{fmtEff(m.percent)}</td>
                     </React.Fragment>
                   ))}
-                  <td style={{ ...td, fontWeight: 600 }}>{row.totalDraw > 0 ? fmt3(row.totalDraw) : '—'}</td>
-                  <td style={{ ...td, fontWeight: 600 }}>{row.totalFinish > 0 ? fmt3(row.totalFinish) : '—'}</td>
+                  <td style={{ ...td, fontWeight: 600 }}>{row.totalDraw > 0 ? fmt3(row.totalDraw) : ''}</td>
+                  <td style={{ ...td, fontWeight: 600 }}>{row.totalFinish > 0 ? fmt3(row.totalFinish) : ''}</td>
                   <td style={{ ...tdLast, fontWeight: 600 }}>{fmtEff(row.totalPercent)}</td>
                 </tr>
               ))}
-              <tr style={{ backgroundColor: '#f0f4fa', borderTop: `2px solid ${C.border}` }}>
+              <tr className="amr-total" style={{ backgroundColor: '#f0f4fa', borderTop: `2px solid ${C.border}` }}>
                 <td style={{ ...td, fontWeight: 700 }}>Total</td>
                 {MACHINE_NOS.map((m) => {
                   const machineTotal = rows.reduce(
@@ -674,8 +1018,8 @@ export const AllMachineReport: React.FC<{ date: Date }> = ({ date }) => {
                   return (
                     <React.Fragment key={m}>
                       <td style={td} />
-                      <td style={{ ...td, fontWeight: 700 }}>{machineTotal.draw > 0 ? fmt3(machineTotal.draw) : '—'}</td>
-                      <td style={{ ...td, fontWeight: 700 }}>{machineTotal.finish > 0 ? fmt3(machineTotal.finish) : '—'}</td>
+                      <td style={{ ...td, fontWeight: 700 }}>{machineTotal.draw > 0 ? fmt3(machineTotal.draw) : ''}</td>
+                      <td style={{ ...td, fontWeight: 700 }}>{machineTotal.finish > 0 ? fmt3(machineTotal.finish) : ''}</td>
                       <td style={{ ...td, fontWeight: 700 }}>{fmtEff(percent)}</td>
                     </React.Fragment>
                   );
@@ -686,8 +1030,8 @@ export const AllMachineReport: React.FC<{ date: Date }> = ({ date }) => {
                   const grandPercent = grandDraw > 0 ? (grandFinish / grandDraw) * 100 : null;
                   return (
                     <>
-                      <td style={{ ...td, fontWeight: 700 }}>{grandDraw > 0 ? fmt3(grandDraw) : '—'}</td>
-                      <td style={{ ...td, fontWeight: 700 }}>{grandFinish > 0 ? fmt3(grandFinish) : '—'}</td>
+                      <td style={{ ...td, fontWeight: 700 }}>{grandDraw > 0 ? fmt3(grandDraw) : ''}</td>
+                      <td style={{ ...td, fontWeight: 700 }}>{grandFinish > 0 ? fmt3(grandFinish) : ''}</td>
                       <td style={{ ...tdLast, fontWeight: 700 }}>{fmtEff(grandPercent)}</td>
                     </>
                   );
@@ -705,6 +1049,8 @@ export const AllMachineReport: React.FC<{ date: Date }> = ({ date }) => {
       </div>
     </div>
   );
-};
+});
+
+AllMachineReport.displayName = 'AllMachineReport';
 
 export default AllMachineReport;

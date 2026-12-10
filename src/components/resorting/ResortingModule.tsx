@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CalendarDays, CornerDownRight, Download, Package, Plus, Printer, RefreshCw, Save, Search, Trash2, X } from 'lucide-react';
 import { toast, Toaster } from 'sonner';
@@ -1274,7 +1274,18 @@ const setBatchProgress = (
 };
 
 const PRM_STYLES = `
+@media screen {
+  /* .app-body (overflow-hidden) and .app-main (overflow-y-auto without a fixed
+     height) break position: sticky inside .prm-root when viewport scrolls. */
+  .app-body:has(.prm-root),
+  .app-main:has(.prm-root) {
+    overflow: visible !important;
+  }
+}
 .prm-root {
+  --prm-toolbar-top: 64px;
+  --prm-filter-top: 124px;
+  --prm-sticky-th-top: 174px;
   padding: 20px 24px 32px;
   max-width: 1920px;
   margin: 0 auto;
@@ -1287,8 +1298,8 @@ const PRM_STYLES = `
 /* ── Toolbar ─────────────────────────────────────────────────────────────── */
 .prm-toolbar {
   position: sticky;
-  top: 0;
-  z-index: 40;
+  top: var(--prm-toolbar-top);
+  z-index: 30;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1300,7 +1311,14 @@ const PRM_STYLES = `
   border-radius: 12px;
   padding: 12px 16px;
   margin-bottom: 20px;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+  box-shadow: 0 -20px 0 #f8fafc, 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+.prm-filter-bar {
+  position: sticky;
+  top: var(--prm-filter-top);
+  z-index: 25;
+  background: #ffffff;
+  box-shadow: -24px 0 0 #ffffff, 24px 0 0 #ffffff, 0 -22px 0 #ffffff, 0 2px 0 #ffffff, 0 1px 2px rgba(15, 23, 42, 0.05);
 }
 .prm-category-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .prm-category-tab {
@@ -1366,6 +1384,23 @@ const PRM_STYLES = `
   overflow: hidden; word-break: break-word;
 }
 .prm-grid th { font-weight: 700; background: #f8fafc; }
+/* Header cells lock below the toolbar stack. Multi-row report headers get a
+   per-row measured offset so title / group / column rows stack without gaps. */
+.prm-grid thead th,
+.prm-num-grid thead th,
+.prm-qaf10-grid thead th {
+  position: sticky;
+  top: var(--prm-th-top, var(--prm-sticky-th-top, var(--prm-filter-top)));
+  z-index: 20;
+  background-clip: padding-box;
+}
+.prm-grid--sqc thead th {
+  box-shadow: inset 0 -1px 0 #cbd5e1;
+}
+.prm-qaf10-grid thead th,
+.prm-num-grid thead th {
+  box-shadow: inset 0 -1px 0 #000000;
+}
 .prm-grid-group { font-weight: 700; }
 .prm-grid thead tr.prm-grid-group th:first-child { border-top-left-radius: 6px; }
 .prm-grid thead tr.prm-grid-group th:last-child { border-top-right-radius: 6px; }
@@ -1457,7 +1492,7 @@ const PRM_STYLES = `
 /* Larger custom calendar: easier to see/click, still absolutely positioned. */
 .prm-date-popover {
   position: absolute; top: calc(100% - 1px); left: 50%; transform: translateX(-50%);
-  z-index: 30; width: 240px; padding: 8px; box-sizing: border-box;
+  z-index: 9999; width: 240px; padding: 8px; box-sizing: border-box;
   background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px;
   box-shadow: 0 6px 18px rgba(15, 23, 42, 0.2);
   font-size: 12px; line-height: 1.2; color: #0f172a; text-align: center;
@@ -1569,9 +1604,13 @@ const PRM_STYLES = `
 
 /* ── QA-F-10 Combined Report View (Report tab only) ──────────────────────── */
 .prm-qaf10-bar {
+  position: sticky;
+  top: var(--prm-filter-top, 124px);
+  z-index: 25;
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
   gap: 8px 16px; margin-bottom: 12px; padding: 8px 12px;
   border: 1px solid #cbd5e1; border-radius: 8px; background: #f8fafc;
+  box-shadow: -24px 0 0 #ffffff, 24px 0 0 #ffffff, 0 -22px 0 #ffffff, 0 2px 0 #ffffff;
 }
 .prm-qaf10-bar-left { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .prm-qaf10-subtabs {
@@ -1727,6 +1766,15 @@ const PRM_STYLES = `
 @page { size: A4 portrait; margin: 0; }
 @media print {
   .prm-root { padding: 10mm !important; max-width: none !important; margin: 0 !important; }
+  /* Never let sticky offsets leak into the printed / PDF sheet. */
+  .prm-toolbar, .prm-filter-bar, .prm-qaf10-bar,
+  .prm-grid thead, .prm-grid thead th,
+  .prm-num-grid thead, .prm-num-grid thead th,
+  .prm-qaf10-grid thead, .prm-qaf10-grid thead th {
+    position: static !important;
+    top: auto !important;
+    box-shadow: none !important;
+  }
   .prm-toolbar, .prm-status, .prm-sheet-caption, .prm-filter-bar, .prm-qaf10-bar, .prm-date-popover,
   .prm-date-clear, .prm-date-value svg { display: none !important; }
   .prm-sheet {
@@ -3766,7 +3814,7 @@ const AllDataReadOnlySheet: React.FC<{
   // The editable sheets reserve column 0 for the checkbox; read-only views omit it.
   const displayColumns = columns[0]?.checkbox ? columns.slice(1) : columns;
   return (
-    <div className="prm-report-left w-full min-w-0 overflow-x-auto">
+    <div className="prm-report-left w-full min-w-0 overflow-visible">
       <div className="mb-2 flex items-center justify-between">
         <div className="text-sm font-bold text-slate-800">{title}</div>
       </div>
@@ -4061,6 +4109,86 @@ export const ResortingModule: React.FC = () => {
     date: string;
     hourly: QualityDayHourly;
   } | null>(null);
+  /** Module root: measures the outer app header and sticky toolbar/filter stack. */
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const toolbar = root.querySelector<HTMLElement>('.prm-toolbar');
+    if (!toolbar) return;
+
+    const findVerticalScroller = (el: HTMLElement): HTMLElement | null => {
+      let cur = el.parentElement;
+      while (cur && cur !== document.body && cur !== document.documentElement) {
+        const oy = window.getComputedStyle(cur).overflowY;
+        if ((oy === 'auto' || oy === 'scroll') && cur.scrollHeight > cur.clientHeight + 1) {
+          return cur;
+        }
+        cur = cur.parentElement;
+      }
+      return null;
+    };
+
+    const measure = () => {
+      const scroller = findVerticalScroller(root);
+      const appHeader = document.querySelector<HTMLElement>('.app-header, header');
+      let toolbarTop = 0;
+      if (appHeader) {
+        const headerRect = appHeader.getBoundingClientRect();
+        const headerPos = window.getComputedStyle(appHeader).position;
+        if (!scroller) {
+          if (headerPos === 'sticky' || headerPos === 'fixed') {
+            toolbarTop = Math.max(0, Math.round(headerRect.height));
+          }
+        } else {
+          const scrollerRect = scroller.getBoundingClientRect();
+          if ((headerPos === 'sticky' || headerPos === 'fixed') && scroller.contains(appHeader)) {
+            toolbarTop = Math.max(0, Math.round(headerRect.height));
+          } else if (headerRect.bottom > scrollerRect.top) {
+            toolbarTop = Math.max(0, Math.round(headerRect.bottom - scrollerRect.top));
+          }
+        }
+      }
+
+      const toolbarHeight = Math.floor(toolbar.getBoundingClientRect().height);
+      const secondary = root.querySelector<HTMLElement>('.prm-filter-bar, .prm-qaf10-bar');
+      const secondaryHeight = secondary ? Math.floor(secondary.getBoundingClientRect().height) : 0;
+      const filterTop = toolbarTop + toolbarHeight;
+      const stickyThTop = filterTop + secondaryHeight;
+
+      root.style.setProperty('--prm-toolbar-top', `${toolbarTop}px`);
+      root.style.setProperty('--prm-filter-top', `${filterTop}px`);
+      root.style.setProperty('--prm-sticky-th-top', `${stickyThTop}px`);
+
+      // Stack multi-row report headers: each thead row starts where the
+      // previous one ends, so sticky title / group / column rows never overlap
+      // (flooring avoids sub-pixel slivers where rows would peek through).
+      root
+        .querySelectorAll<HTMLElement>('.prm-grid thead, .prm-num-grid thead, .prm-qaf10-grid thead')
+        .forEach((thead) => {
+          let offset = stickyThTop;
+          thead.querySelectorAll<HTMLElement>('tr').forEach((row) => {
+            row.style.setProperty('--prm-th-top', `${Math.floor(offset)}px`);
+            offset += row.getBoundingClientRect().height;
+          });
+        });
+    };
+
+    measure();
+    const appHeader = document.querySelector<HTMLElement>('.app-header, header');
+    const secondary = root.querySelector<HTMLElement>('.prm-filter-bar, .prm-qaf10-bar');
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    if (observer) {
+      if (appHeader) observer.observe(appHeader);
+      observer.observe(toolbar);
+      if (secondary) observer.observe(secondary);
+    }
+    window.addEventListener('resize', measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [selectedLog.kind, reportSubTab, statusFilter, loading, completedPage, allDataLoaded]);
   // Any filter, search or tab change returns the Completed/All Data table to page 1.
   useEffect(() => {
     setCompletedPage(1);
@@ -8567,7 +8695,7 @@ export const ResortingModule: React.FC = () => {
   };
 
   return (
-    <div className="prm-root">
+    <div className="prm-root" ref={rootRef}>
       <style>{PRM_STYLES}</style>
       <Toaster position="bottom-right" richColors />
 
@@ -9074,7 +9202,7 @@ export const ResortingModule: React.FC = () => {
                 />
               )}
               {selectedLog?.kind === 'pdi' && statusFilter === 'pending' && (
-                <div className="prm-report-left w-full min-w-0 overflow-x-auto">
+                <div className="prm-report-left w-full min-w-0 overflow-visible">
                   <div className="mb-2 flex items-center justify-between">
                     <div className="text-sm font-bold text-slate-800">PDI</div>
                     <button type="button" className="prm-action-btn prm-action-btn--outline" onClick={() => setPdiRows((p) => [...p, emptyPdiRow()])} disabled={!canEdit}>
@@ -9201,7 +9329,7 @@ export const ResortingModule: React.FC = () => {
                 />
               )}
               {selectedLog?.kind === 'packingConversion' && statusFilter === 'pending' && (
-                <div className="prm-report-left w-full min-w-0 overflow-x-auto">
+                <div className="prm-report-left w-full min-w-0 overflow-visible">
                   <div className="mb-2 flex items-center justify-between">
                     <div className="text-sm font-bold text-slate-800">Packing Conversion</div>
                     <button type="button" className="prm-action-btn prm-action-btn--outline" onClick={() => setPackingConversionRows((p) => [...p, emptyPackingConversionRow()])} disabled={!canEdit}>
@@ -9364,7 +9492,7 @@ export const ResortingModule: React.FC = () => {
                 />
               )}
               {selectedLog?.kind === 'repacking' && statusFilter === 'pending' && (
-                <div className="prm-report-left w-full min-w-0 overflow-x-auto">
+                <div className="prm-report-left w-full min-w-0 overflow-visible">
                   <div className="mb-2 flex items-center justify-between">
                     <div className="text-sm font-bold text-slate-800">Repacking</div>
                     <button type="button" className="prm-action-btn prm-action-btn--outline" onClick={() => setRepackingRows((p) => [...p, emptyRepackingRow()])} disabled={!canEdit}>
@@ -9461,7 +9589,7 @@ export const ResortingModule: React.FC = () => {
                 />
               )}
               {selectedLog?.kind === 'rfc' && statusFilter === 'pending' && (
-                <div className="prm-report-left w-full min-w-0 overflow-x-auto">
+                <div className="prm-report-left w-full min-w-0 overflow-visible">
                   <div className="mb-2 flex items-center justify-between">
                     <div className="text-sm font-bold text-slate-800">Returned Stock</div>
                     <button type="button" className="prm-action-btn prm-action-btn--outline" onClick={() => setRfcRows((p) => [...p, emptyRfcRow()])} disabled={!canEdit}>

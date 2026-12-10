@@ -2664,6 +2664,19 @@ export const QualityControlModule: React.FC = () => {
   // rendered on paper. The scope tells @media print which single view to show:
   // the selected report, or the Speed & Weight / Monthly Draw view.
   const [printScope, setPrintScope] = useState<'report' | 'other' | null>(null);
+
+  // Monthly Draw month selector (kept separate so it doesn't affect day-based tabs).
+  const [monthlyDrawMonth, setMonthlyDrawMonth] = useState(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  });
+  const monthlyDrawLabel = (() => {
+    const [y, m] = monthlyDrawMonth.split('-').map(Number);
+    const names = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+    return (y && m) ? `${names[m - 1]} ${y}` : monthlyDrawMonth;
+  })();
+  const dswrExportRef = useRef<{ exportCsv: () => void } | null>(null);
+  const amrExportRef = useRef<{ exportCsv: () => void } | null>(null);
   // Latest UI-only snapshot of the report rows, supplied by RePackingReport.
   // Kept in a ref so handing it over never triggers a re-render.
   const reportDataRef = useRef<RePackingExportData | null>(null);
@@ -5610,7 +5623,7 @@ export const QualityControlModule: React.FC = () => {
           {COMPANY_NAME}
         </h2>
         <p style={{ margin: '2px 0 0', fontSize: '11px', color: '#64748b' }}>
-          Date: {dateLabel} — {printHeaderDetail}
+          {activeMachine === 0 ? `Month: ${monthlyDrawLabel}` : `Date: ${dateLabel}`} | {printHeaderDetail}
         </p>
       </div>
       {/* Page title row — stable Quality Module header (never scrolls away) */}
@@ -5690,17 +5703,42 @@ export const QualityControlModule: React.FC = () => {
             </>
           )}
 
-          {/* Speed & Weight / Monthly Draw: native print only. */}
+          {/* Speed & Weight / Monthly Draw: print + export. */}
           {(activeMachine === 5 || activeMachine === 0) && (
-            <button
-              onClick={handlePrintOther}
-              title={`Print ${activeMachine === 5 ? 'Speed & Weight' : 'Monthly Draw'} Report`}
-              style={actionPrintStyle}
-              onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f8fafc'; }}
-              onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#ffffff'; }}
-            >
-              <Printer className="w-3.5 h-3.5" /> Print
-            </button>
+            <>
+              <button
+                onClick={handlePrintOther}
+                title={`Print ${activeMachine === 5 ? 'Speed & Weight' : 'Monthly Draw'} Report`}
+                style={actionPrintStyle}
+                onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f8fafc'; }}
+                onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#ffffff'; }}
+              >
+                <Printer className="w-3.5 h-3.5" /> Print
+              </button>
+              <button
+                onClick={() => {
+                  if (activeMachine === 5) {
+                    if (!dswrExportRef.current) {
+                      toast.error('Speed & Weight report is not ready yet.');
+                      return;
+                    }
+                    dswrExportRef.current.exportCsv();
+                  } else {
+                    if (!amrExportRef.current) {
+                      toast.error('Monthly Draw report is not ready yet.');
+                      return;
+                    }
+                    amrExportRef.current.exportCsv();
+                  }
+                }}
+                title={`Export ${activeMachine === 5 ? 'Speed & Weight' : 'Monthly Draw'} to Excel`}
+                style={actionExportStyle}
+                onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#1d4ed8'; }}
+                onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#2563eb'; }}
+              >
+                <Download className="w-3.5 h-3.5" /> Export
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -5907,7 +5945,7 @@ export const QualityControlModule: React.FC = () => {
           </div>
           <div style={{ flex: '1 0 auto', minWidth: '8px' }} />
 
-          {/* Date filter — pick any date directly (shared by HRP + Speed & Weight) */}
+          {/* Date filter — day picker for day tabs, month selector for Monthly Draw */}
             <label
               style={{
                 display: 'flex', alignItems: 'center', gap: '5px', padding: '3px 8px',
@@ -5918,22 +5956,37 @@ export const QualityControlModule: React.FC = () => {
               }}
               onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
               onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = C.white; }}
-              title={dateLabel}
+              title={activeMachine === 0 ? monthlyDrawLabel : dateLabel}
             >
               <CalendarDays className="w-3.5 h-3.5" />
-              <input
-                type="date"
-                value={dateKey}
-                onChange={(e) => pickDate(e.target.value)}
-                style={{
-                  border: 'none', outline: 'none', background: 'transparent',
-                  fontSize: '12px', fontWeight: 600, color: '#1e293b',
-                  padding: '2px 0', cursor: 'pointer',
-                }}
-              />
+              {activeMachine === 0 ? (
+                <input
+                  type="month"
+                  aria-label="Select Month"
+                  value={monthlyDrawMonth}
+                  onChange={(e) => { if (/^\d{4}-\d{2}$/.test(e.target.value)) setMonthlyDrawMonth(e.target.value); }}
+                  style={{
+                    border: 'none', outline: 'none', background: 'transparent',
+                    fontSize: '12px', fontWeight: 600, color: '#1e293b',
+                    padding: '2px 0', cursor: 'pointer',
+                  }}
+                />
+              ) : (
+                <input
+                  type="date"
+                  value={dateKey}
+                  onChange={(e) => pickDate(e.target.value)}
+                  style={{
+                    border: 'none', outline: 'none', background: 'transparent',
+                    fontSize: '12px', fontWeight: 600, color: '#1e293b',
+                    padding: '2px 0', cursor: 'pointer',
+                  }}
+                />
+              )}
             </label>
 
-          {/* Date navigation */}
+          {/* Date navigation (hidden for Monthly Draw month view) */}
+          {activeMachine !== 0 && (
           <div style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '0 6px' }}>
             <button
               onClick={() => shiftDate(-1)}
@@ -5946,10 +5999,8 @@ export const QualityControlModule: React.FC = () => {
               onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
               onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
             >
-              <span style={{ fontSize: '14px', lineHeight: 1 }}>‹</span> Previous Day
+              <span style={{ fontSize: '14px', lineHeight: 1 }}>&lt;</span> Previous Day
             </button>
-
-            
 
             <button
               onClick={() => setNavDate(new Date())}
@@ -5979,9 +6030,10 @@ export const QualityControlModule: React.FC = () => {
               onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
               onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
             >
-              Next Day <span style={{ fontSize: '14px', lineHeight: 1 }}>›</span>
+              Next Day <span style={{ fontSize: '14px', lineHeight: 1 }}>&gt;</span>
             </button>
           </div>
+          )}
         </div>
       </div>
 
@@ -6306,13 +6358,13 @@ export const QualityControlModule: React.FC = () => {
 
         {activeMachine === 5 && (
           <div className="qm-active-view">
-            <DailyMcSpeedWeightReport date={navDate} />
+            <DailyMcSpeedWeightReport ref={dswrExportRef} date={navDate} />
           </div>
         )}
 
         {activeMachine === 0 && (
           <div className="qm-active-view">
-            <AllMachineReport date={navDate} />
+            <AllMachineReport ref={amrExportRef} date={navDate} monthValue={monthlyDrawMonth} />
           </div>
         )}
 
