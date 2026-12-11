@@ -3,22 +3,26 @@ export const API_BASE_URL = API_BASE;
 
 const REQUEST_TIMEOUT_MS = 30000;
 
+export type ApiFetchOptions = RequestInit & { timeoutMs?: number };
+
 /**
  * A helper function to make authenticated requests to our FastAPI backend.
  * All calls go through here so we have one place to manage headers and error handling.
  */
-export const apiFetch = async (endpoint: string, options: RequestInit = {}) => {
+export const apiFetch = async (endpoint: string, options: ApiFetchOptions = {}) => {
     const cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
     const url = endpoint.startsWith("http") ? endpoint : `${API_BASE}${cleanEndpoint}`;
 
+    const { timeoutMs, ...fetchOptions } = options;
+
     const headers = {
-        "Content-Type": "application/json",
+        ...(options.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
         ...(localStorage.getItem('authToken') ? { Authorization: `Bearer ${localStorage.getItem('authToken')}` } : {}),
         ...options.headers,
     };
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(new DOMException('Request timed out', 'TimeoutError')), REQUEST_TIMEOUT_MS);
+    const timeoutId = setTimeout(() => controller.abort(new DOMException('Request timed out', 'TimeoutError')), timeoutMs ?? REQUEST_TIMEOUT_MS);
     if (options.signal) {
         if (options.signal.aborted) controller.abort();
         else options.signal.addEventListener('abort', () => controller.abort(), { once: true });
@@ -26,7 +30,7 @@ export const apiFetch = async (endpoint: string, options: RequestInit = {}) => {
 
     let response: Response;
     try {
-        response = await fetch(url, { ...options, headers, signal: controller.signal });
+        response = await fetch(url, { ...fetchOptions, headers, signal: controller.signal });
     } catch (error) {
         if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
             throw new Error('The request timed out. Please check your connection and try again.');

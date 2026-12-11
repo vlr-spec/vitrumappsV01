@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     # browser tabs do not accumulate valid tokens forever.
     SESSION_IDLE_TIMEOUT_DAYS: int = 30
 
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=(".env", "Backend/.env"), extra="ignore")
 
     @property
     def normalized_database_url(self) -> str:

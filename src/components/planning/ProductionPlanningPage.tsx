@@ -7,6 +7,7 @@ import { planningRepository } from '../../services/planningRepository';
 import { ProductionJobRow } from '../../data/planningSchema';
 import { ProductionJob } from '../../types';
 import {
+  AlertCircle,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -21,6 +22,8 @@ import {
   Printer,
   RefreshCw,
   Save,
+  Upload,
+  X,
 } from 'lucide-react';
 import {
   BottleEntry,
@@ -58,6 +61,8 @@ import { EditSavePayload, DateRow } from '../../types/planning';
 import { EditMachineModal } from './EditMachineModal';
 import { EndJobModal } from './EndJobModal';
 import { ConfirmationModal } from '../common/ConfirmationModal';
+import { ImportPlanModal } from './ImportPlanModal';
+import { PlanImportReport } from '../../services/planningRepository';
 import ExcelJS, { Row, Cell, Column } from 'exceljs';
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -360,9 +365,15 @@ function loadFromStorage(): { machineLists: MachineLists; completedJobMap: Compl
 }
 
 export const ProductionPlanningPage: React.FC = () => {
-  const { jobs, bottles, holidays, productionHistory, refreshPlanner, reloadJobsForWindow, selectedMonth, setSelectedMonth, setFromDate, setToDate } = useERP();
+  const { jobs, bottles, holidays, productionHistory, refreshPlanner, reloadJobsForWindow, selectedMonth, setSelectedMonth, setFromDate, setToDate, flags, reloadFlags } = useERP();
   const { hasPermission } = useAuth();
   const canEdit = hasPermission(MODULES.PRODUCTION_PLANNING, 'edit');
+
+  // Excel Import & Flagged Cells
+  const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+  const [selectedImportFile, setSelectedImportFile] = useState<File | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [currentFlagJumpIdx, setCurrentFlagJumpIdx] = useState(0);
 
   // Filters
   const [dayTick, setDayTick] = useState(0);
@@ -436,6 +447,15 @@ export const ProductionPlanningPage: React.FC = () => {
     });
     return s;
   }, [dateRows, holidayMap]);
+
+  // Synchronize import flags whenever date range changes
+  useEffect(() => {
+    const from = appliedFromDate || defaultPlanningRange.startIso;
+    const to = appliedToDate || defaultPlanningRange.endIso;
+    if (from && to) {
+      void reloadFlags(from, to);
+    }
+  }, [appliedFromDate, appliedToDate, defaultPlanningRange.startIso, defaultPlanningRange.endIso, reloadFlags]);
 
   const [machineLists, setMachineLists] = useState<MachineLists>(INITIAL_MACHINE_LISTS);
   const [completedJobMap, setCompletedJobMap] = useState<CompletedJobMap>({});
@@ -1244,6 +1264,11 @@ export const ProductionPlanningPage: React.FC = () => {
       // grid is refreshed from the cache instead of re-fetching the entire
       // planning dataset.
       refreshPlanner();
+      const curFrom = appliedFromDate || defaultPlanningRange.startIso;
+      const curTo = appliedToDate || defaultPlanningRange.endIso;
+      if (curFrom && curTo) {
+        void reloadFlags(curFrom, curTo);
+      }
     } catch (e) {
       console.error("[SAVE] ERROR:", e);
       setAutoSaveStatus('error');
@@ -2356,8 +2381,8 @@ doc.text(title, 14, 25);
   };
 
   // Format a bottle count in lakhs, e.g. 341000 → "3.41L".
-  const formatLakh = (qty: number) => {
-    if (qty <= 0) return '—';
+  const formatLakh = (qty: number | null | undefined) => {
+    if (qty == null || isNaN(qty) || qty <= 0) return '—';
     return `${(qty / 100000).toFixed(2)}L`;
   };
 
@@ -2516,9 +2541,9 @@ doc.text(title, 14, 25);
     let totalDraw = 0;
 
     for (let mIdx = 0; mIdx < machineLists.length; mIdx++) {
-                             const endJobBreakdown = getEndJobBreakdown(rowIdx, mIdx);
+      const endJobBreakdown = getEndJobBreakdown(rowIdx, mIdx);
       if (endJobBreakdown) {
-        totalDraw += endJobBreakdown.totalDraw;
+        totalDraw += (Number(endJobBreakdown.totalDraw) || 0);
         continue;
       }
 
@@ -2547,10 +2572,10 @@ doc.text(title, 14, 25);
         });
       }
 
-      totalDraw += calculateDailyDrawForEntries(dayValue, machineEntries);
+      totalDraw += (Number(calculateDailyDrawForEntries(dayValue, machineEntries)) || 0);
     }
 
-    return Number(totalDraw.toFixed(2));
+    return isNaN(totalDraw) ? 0 : Number(totalDraw.toFixed(2));
   };
 
   const editingEntry = (() => {
@@ -2580,6 +2605,138 @@ doc.text(title, 14, 25);
     const currentMonthKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
     return normalizeMonthKey(selectedMonth) === currentMonthKey;
   }, [selectedMonth]);
+
+  // List of all currently visible flagged cells needing bottle selection
+  const flaggedCells = useMemo(() => {
+    const list: { isoDate: string; mIdx: number; rowIdx: number; text: string }[] = [];
+    if (!flags || Object.keys(flags).length === 0) return list;
+
+    dateRows.forEach((dr, rowIdx) => {
+      const dateFlags = flags[dr.isoDate];
+      if (!dateFlags) return;
+      for (let mIdx = 0; mIdx < 4; mIdx++) {
+        const flag = dateFlags[String(mIdx + 1)];
+        if (!flag) continue;
+        const running = machineLists[mIdx]?.[rowIdx];
+        const completed = completedJobMap[`${mIdx}-${rowIdx}`] ?? [];
+        const hasJob = (running && !running.isBlank && !!running.product && running.product !== 'None') || completed.length > 0;
+        if (!hasJob) {
+          list.push({ isoDate: dr.isoDate, mIdx, rowIdx, text: flag.original_text });
+        }
+      }
+    });
+    return list;
+  }, [flags, dateRows, machineLists, completedJobMap]);
+
+  const handleJumpToNextFlag = () => {
+    if (flaggedCells.length === 0) return;
+    const nextIdx = (currentFlagJumpIdx + 1) % flaggedCells.length;
+    setCurrentFlagJumpIdx(nextIdx);
+    const target = flaggedCells[nextIdx];
+    const cellEl = document.getElementById(`cell-${target.rowIdx}-${target.mIdx}`);
+    if (cellEl) {
+      cellEl.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+      cellEl.classList.add('ring-2', 'ring-red-500');
+      setTimeout(() => cellEl.classList.remove('ring-2', 'ring-red-500'), 1500);
+    }
+  };
+
+  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    // Reset file input so picking the same file again still fires onChange
+    e.target.value = '';
+    if (isDirty || isSaving || autoSaveTimerRef.current !== null) {
+      toast.info('Please wait for your unsaved changes to be saved before importing.');
+      return;
+    }
+    setSelectedImportFile(file);
+    setIsImportModalOpen(true);
+  };
+
+  const handleImportSuccess = (report: PlanImportReport) => {
+    setIsImportModalOpen(false);
+    setSelectedImportFile(null);
+    const replacedPart = (report.overwritten_days && report.overwritten_days > 0)
+      ? `, ${report.overwritten_days} days replaced`
+      : '';
+    toast.success(
+      `${report.imported} days imported (${report.filled_days ?? 0} filled from gaps${replacedPart}), ${report.flagged} need a bottle (highlighted in red)`
+    );
+
+    const currentFrom = appliedFromDate || defaultPlanningRange.startIso;
+    const currentTo = appliedToDate || defaultPlanningRange.endIso;
+
+    let targetDate = report.imported_from || null;
+    if (!targetDate) {
+      const allDates: string[] = [];
+      if (report.flagged_cells && report.flagged_cells.length > 0) {
+        report.flagged_cells.forEach(fc => {
+          if (fc.plan_date) allDates.push(fc.plan_date);
+        });
+      }
+      if (report.warnings && report.warnings.length > 0) {
+        report.warnings.forEach(w => {
+          const matches = w.match(/\b\d{4}-\d{2}-\d{2}\b/g);
+          if (matches) allDates.push(...matches);
+        });
+      }
+      if (allDates.length > 0) {
+        allDates.sort();
+        targetDate = allDates[0];
+      }
+    }
+
+    if (targetDate && (targetDate < currentFrom || targetDate > currentTo)) {
+      const targetMonth = targetDate.substring(0, 7);
+      switchToMonth(targetMonth);
+      return;
+    }
+
+    reloadJobsForWindow(currentFrom, currentTo);
+    reloadFlags(currentFrom, currentTo);
+    refreshPlanner();
+  };
+
+  const visibleFlagsCount = useMemo(() => {
+    if (!flags) return 0;
+    let count = 0;
+    dateRows.forEach(row => {
+      if (row.isoDate && flags[row.isoDate]) {
+        count += Object.keys(flags[row.isoDate]).length;
+      }
+    });
+    return count;
+  }, [flags, dateRows]);
+
+  const handleDismissFlag = async (planDate: string, machineNo: number) => {
+    if (!canEdit) return;
+    try {
+      await planningRepository.deletePlanImportFlag(planDate, machineNo);
+      const currentFrom = appliedFromDate || defaultPlanningRange.startIso;
+      const currentTo = appliedToDate || defaultPlanningRange.endIso;
+      void reloadFlags(currentFrom, currentTo);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to remove highlight');
+    }
+  };
+
+  const handleClearFlagsInRange = async () => {
+    if (!canEdit || visibleFlagsCount === 0) return;
+    const confirmed = window.confirm(
+      `Remove ${visibleFlagsCount} highlighted cells in this view? Bottles are not affected.`
+    );
+    if (!confirmed) return;
+    const currentFrom = appliedFromDate || defaultPlanningRange.startIso;
+    const currentTo = appliedToDate || defaultPlanningRange.endIso;
+    try {
+      const res = await planningRepository.deletePlanImportFlagsRange(currentFrom, currentTo);
+      toast.success(`Removed ${res.deleted} highlighted cell${res.deleted === 1 ? '' : 's'}`);
+      void reloadFlags(currentFrom, currentTo);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to clear highlights');
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -2716,8 +2873,8 @@ doc.text(title, 14, 25);
 
             <div className="border-t border-[#E5E7EB]" />
             <div className="px-4 py-2 flex flex-wrap items-center justify-between gap-2">
-              {/* Left: Column toggles */}
-              <div className="flex items-center gap-2">
+              {/* Left: Column toggles & Flagged Badge */}
+              <div className="flex items-center gap-2 flex-wrap">
                 <button
                   onClick={() => setShowSection(s => !s)}
                   className={`flex items-center gap-1.5 h-7 px-2.5 text-xs font-semibold rounded-full border transition-all
@@ -2751,6 +2908,21 @@ doc.text(title, 14, 25);
                   <span className={`w-1.5 h-1.5 rounded-full transition-colors ${showCut ? 'bg-white' : 'bg-[#D1D5DB]'}`} />
                   Cut Speed {showCut ? 'ON' : 'OFF'}
                 </button>
+
+                {flaggedCells.length > 0 && (
+                  <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-red-50 border border-red-200 text-red-700 text-xs ml-2">
+                    <AlertCircle size={13} className="text-red-500 shrink-0" />
+                    <span className="font-semibold">{flaggedCells.length}</span>
+                    <span>{flaggedCells.length === 1 ? 'cell needs a bottle' : 'cells need a bottle'}</span>
+                    <button
+                      type="button"
+                      onClick={handleJumpToNextFlag}
+                      className="ml-1 px-1.5 py-0.5 rounded bg-white hover:bg-red-100 border border-red-300 text-[11px] font-medium text-red-700 transition-colors"
+                    >
+                      Jump to next
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Right: Action buttons */}
@@ -2769,9 +2941,41 @@ doc.text(title, 14, 25);
                   <Download size={14} /> {isExporting ? 'Exporting...' : 'Export'}
                 </button>
 
+                {canEdit && (
+                  <>
+                    <input
+                      type="file"
+                      ref={fileInputRef}
+                      accept=".xlsx"
+                      className="hidden"
+                      onChange={handleFileSelect}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="h-9 flex items-center gap-2 px-4 text-sm font-medium border border-[#E5E7EB] rounded bg-white text-[#374151] hover:bg-[#F8FAFC] transition-colors">
+                      <Upload size={14} /> Import Excel
+                    </button>
+                  </>
+                )}
+
+                {canEdit && visibleFlagsCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleClearFlagsInRange}
+                    className="h-9 flex items-center gap-1.5 px-3 text-sm font-medium border border-rose-200 rounded bg-rose-50 text-rose-700 hover:bg-rose-100 transition-colors cursor-pointer"
+                    title="Clear all unmatched bottle highlights in the current view"
+                  >
+                    <X size={14} /> Clear highlights ({visibleFlagsCount})
+                  </button>
+                )}
+
                 <button
                   type="button"
-                  onClick={() => { reloadJobsForWindow(appliedFromDate, appliedToDate); }}
+                  onClick={() => {
+                    reloadJobsForWindow(appliedFromDate, appliedToDate);
+                    void reloadFlags(appliedFromDate, appliedToDate);
+                  }}
                   className="h-9 flex items-center gap-2 px-4 text-sm font-medium border border-[#E5E7EB] rounded bg-white text-[#374151] hover:bg-[#F8FAFC] transition-colors">
                   <RefreshCw size={14} /> Refresh
                 </button>
@@ -3095,12 +3299,21 @@ doc.text(title, 14, 25);
                            const endJobBreakdown = getEndJobBreakdown(rowIdx, mIdx);
                            const accentColor = isLowSec ? '#EF4444' : '#16A34A';
                            const cellBg = isHoliday ? 'bg-red-100' : isSunday ? 'bg-[#ffe4b7]/40' : 'bg-white';
+                           const dateKey = dateRows[rowIdx]?.isoDate;
+                           const machineKey = String(mIdx + 1);
+                           const flagEntry = dateKey ? flags?.[dateKey]?.[machineKey] : undefined;
+                           const flagText = flagEntry?.original_text;
+                           const needsBottle = (!hasProduct && completed.length === 0) && !!flagText;
 
                           return (
                             <React.Fragment key={mIdx}>
                               {/* BN */}
-                              <td className={`px-2 py-1.5 border-l-2 border-r border-[#E5E7EB] ${cellBg}`}
-                                style={{ borderLeftColor: accentColor }}>
+                              <td
+                                id={`cell-${rowIdx}-${mIdx}`}
+                                className={`px-2 py-1.5 border-l-2 border-r border-[#E5E7EB] ${cellBg} ${needsBottle ? 'cell-import-flag' : ''}`}
+                                style={{ borderLeftColor: needsBottle ? '#EF4444' : accentColor }}
+                                title={needsBottle ? `Imported as "${flagText}" – bottle not found. Please select a bottle.` : undefined}
+                              >
                                 {hasProduct || completed.length > 0 ? (
                                   <>
                                     <div className="flex items-center justify-between gap-1 mb-0.5">
@@ -3175,6 +3388,32 @@ doc.text(title, 14, 25);
                                       )} */}
                                     </div>
                                   </>
+                                ) : needsBottle ? (
+                                  <div className="flex items-center justify-between gap-1 py-0.5">
+                                    <span className="text-xs text-red-700 italic truncate flex-1 font-medium" title={flagText}>
+                                      {flagText}
+                                    </span>
+                                    {canEdit && (
+                                      <div className="flex items-center gap-1 shrink-0">
+                                        <button
+                                          onClick={() => openEdit(mIdx, rowIdx)}
+                                          title={`Select bottle for "${flagText}"`}
+                                          className="w-5 h-5 shrink-0 flex items-center justify-center rounded text-red-700 bg-red-100 hover:bg-red-200 border border-red-300 transition-colors cursor-pointer"
+                                        >
+                                          <Pencil size={8} />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleDismissFlag(dateKey!, mIdx + 1)}
+                                          title="Remove highlight"
+                                          aria-label={`Remove highlight for ${dateKey} machine ${mIdx + 1}`}
+                                          className="w-5 h-5 shrink-0 flex items-center justify-center rounded text-gray-400 bg-white hover:bg-gray-100 hover:text-red-700 border border-gray-300 transition-colors cursor-pointer"
+                                        >
+                                          <X size={9} />
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
                                 ) : (
                                   <div className="flex items-center gap-1 py-0.5">
                                     {canEdit && (
@@ -3445,6 +3684,11 @@ doc.text(title, 14, 25);
           setIsDirty(true);
           toast.success('Job removed.');
           setDeleteModal(null);
+          const curFrom = appliedFromDate || defaultPlanningRange.startIso;
+          const curTo = appliedToDate || defaultPlanningRange.endIso;
+          if (curFrom && curTo) {
+            void reloadFlags(curFrom, curTo);
+          }
         }}
         onCancel={() => setDeleteModal(null)}
       />
@@ -3626,6 +3870,21 @@ doc.text(title, 14, 25);
         // );
       // })()}
       null
+      )}
+
+      {/* Import Excel Modal */}
+      {isImportModalOpen && selectedImportFile && (
+        <ImportPlanModal
+          file={selectedImportFile}
+          isOpen={isImportModalOpen}
+          currentFrom={appliedFromDate || defaultPlanningRange.startIso}
+          currentTo={appliedToDate || defaultPlanningRange.endIso}
+          onClose={() => {
+            setIsImportModalOpen(false);
+            setSelectedImportFile(null);
+          }}
+          onSuccess={handleImportSuccess}
+        />
       )}
     </div>
   );

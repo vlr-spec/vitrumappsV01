@@ -59,8 +59,8 @@ class ProductionJobResponse(BaseModel):
     section: int
     weight: Decimal
     speeds: Decimal
-    draw: Decimal
-    quantity: Decimal
+    draw: Optional[Decimal] = None
+    quantity: Optional[Decimal] = None
     required_bottles: Optional[Decimal] = None
     estimated_completion: Optional[datetime] = None
     completion_time: Optional[datetime] = None
@@ -70,3 +70,40 @@ class ProductionJobResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class BottleSuggestion(BaseModel):
+    bottle_id: int
+    name: str
+
+
+class PlanImportFlagCell(BaseModel):
+    plan_date: date
+    machine_no: int
+    original_text: str
+    suggestions: List[BottleSuggestion] = []
+    reason: Optional[str] = "not_found"
+
+
+class PlanImportResolution(BaseModel):
+    plan_date: date
+    machine_no: int
+    bottle_id: int
+
+
+class PlanImportResponse(BaseModel):
+    dry_run: bool
+    imported: int
+    filled_days: int = 0
+    overwritten_days: int = 0
+    skipped_existing: int
+    flagged: int
+    resolved: int = 0
+    flagged_cells: List[PlanImportFlagCell]
+    warnings: List[str]
+    imported_from: Optional[str] = None
+    imported_to: Optional[str] = None
+
+
+class PlanImportFlagsResponse(BaseModel):
+    flags: dict[str, dict[str, dict[str, str]]]

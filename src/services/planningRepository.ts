@@ -23,11 +23,47 @@ import {
   PackagingMasterRow,
 } from '../data/planningSchema';
 
+export interface BottleSuggestion {
+  bottle_id: number | null;
+  name: string;
+}
+
+export interface PlanImportFlagCell {
+  plan_date: string;
+  machine_no: number;
+  original_text: string;
+  suggestions: (BottleSuggestion | string)[];
+  reason?: 'not_found' | 'not_configured';
+}
+
+export interface PlanImportResolutionPayload {
+  plan_date: string;
+  machine_no: number;
+  bottle_id: number;
+}
+
+export interface PlanImportReport {
+  dry_run: boolean;
+  imported: number;
+  filled_days?: number;
+  overwritten_days?: number;
+  skipped_existing: number;
+  flagged: number;
+  resolved?: number;
+  flagged_cells: PlanImportFlagCell[];
+  warnings: string[];
+  imported_from?: string | null;
+  imported_to?: string | null;
+}
+
+export type PlanningFlagsMap = Record<string, Record<string, { original_text: string }>>;
+
 // ─── In-Memory Cache ───────────────────────────────────────────────────────────
 let _machines: MachineMasterRow[] = [];
 let _bottles: BottleMasterRow[] = [];
 let _configs: BottleConfigurationRow[] = [];
 let _jobs: ProductionJobRow[] = [];
+let _flags: PlanningFlagsMap = {};
 let _holidays: { holiday_date: string; holiday_name: string }[] = [];
 let _initialized = false;
 let _cacheVersion = 0;
@@ -274,12 +310,18 @@ export const planningRepository = {
           ? `/api/production/jobs/?from_date=${fromDate}&to_date=${toDate}`
           : '/api/production/jobs/';
 
+      const flagsUrl =
+        fromDate && toDate
+          ? `/api/production/jobs/flags/?from_date=${fromDate}&to_date=${toDate}`
+          : '/api/production/jobs/flags/';
+
       const tasks: Promise<unknown>[] = [
         apiFetch('/api/production/machines/'),
         apiFetch('/api/production/products/bottles/'),
         apiFetch('/api/production/products/configurations/'),
         apiFetch(jobsUrl),
         apiFetch('/api/production/holidays/'),
+        apiFetch(flagsUrl),
       ];
       // Load the full job history once (on boot); later window-scoped fetches
       // only refresh _jobs so the cumulative Qty source stays complete.
@@ -300,7 +342,7 @@ export const planningRepository = {
         }
       }
 
-      const [machinesRes, bottlesRes, configsRes, jobsRes, holidaysRes, allJobsRes] = results;
+      const [machinesRes, bottlesRes, configsRes, jobsRes, holidaysRes, flagsRes, allJobsRes] = results;
       let applied = false;
 
       if (machinesRes.status === 'fulfilled') {
@@ -334,6 +376,10 @@ export const planningRepository = {
           holiday_date: toStr(h.holiday_date),
           holiday_name: toStr(h.holiday_name),
         }));
+        applied = true;
+      }
+      if (flagsRes && flagsRes.status === 'fulfilled' && flagsRes.value) {
+        _flags = (flagsRes.value as { flags: PlanningFlagsMap }).flags || {};
         applied = true;
       }
 
@@ -409,6 +455,73 @@ export const planningRepository = {
 
   getCachedHolidays(): { holiday_date: string; holiday_name: string }[] {
     return _holidays;
+  },
+
+  getFlags(): PlanningFlagsMap {
+    return _flags;
+  },
+
+  async fetchFlags(fromDate?: string, toDate?: string): Promise<PlanningFlagsMap> {
+    const flagsUrl =
+      fromDate && toDate
+        ? `/api/production/jobs/flags/?from_date=${fromDate}&to_date=${toDate}`
+        : '/api/production/jobs/flags/';
+    try {
+      const res = (await apiFetch(flagsUrl)) as { flags: PlanningFlagsMap } | null;
+      if (res?.flags) {
+        _flags = res.flags;
+        _cacheVersion++;
+      }
+      return _flags;
+    } catch (err) {
+      console.warn('planningRepository.fetchFlags() failed:', err);
+      return _flags;
+    }
+  },
+
+  async deletePlanImportFlag(planDate: string, machineNo: number): Promise<{ deleted: number }> {
+    const res = (await apiFetch(
+      `/api/production/jobs/flags/?plan_date=${planDate}&machine_no=${machineNo}`,
+      { method: 'DELETE' }
+    )) as { deleted: number };
+    _cacheVersion++;
+    return res;
+  },
+
+  async deletePlanImportFlagsRange(fromDate: string, toDate: string): Promise<{ deleted: number }> {
+    const res = (await apiFetch(
+      `/api/production/jobs/flags/?from_date=${fromDate}&to_date=${toDate}`,
+      { method: 'DELETE' }
+    )) as { deleted: number };
+    _cacheVersion++;
+    return res;
+  },
+
+  async importPlanExcel(
+    file: File,
+    dryRun: boolean = true,
+    mode: 'skip' | 'overwrite' = 'skip',
+    resolutions?: PlanImportResolutionPayload[],
+    signal?: AbortSignal,
+    timeoutMs: number = 120000
+  ): Promise<PlanImportReport> {
+    const formData = new FormData();
+    formData.append('file', file);
+    if (resolutions && resolutions.length > 0) {
+      formData.append('resolutions', JSON.stringify(resolutions));
+    }
+    const url = `/api/production/jobs/import/?dry_run=${dryRun}&mode=${mode}`;
+    const report = (await apiFetch(url, {
+      method: 'POST',
+      body: formData,
+      signal,
+      timeoutMs,
+    })) as PlanImportReport;
+
+    if (!dryRun) {
+      _cacheVersion++;
+    }
+    return report;
   },
 
   getJobPackaging(): JobPackagingRow[] {
