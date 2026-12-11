@@ -32,9 +32,11 @@ export const MODULES = {
  * Screen names that are not module_master rows but still belong to one.
  * Resorting owns Numbering, SQC/QC HOLD and Resorting Logs, so it follows
  * Quality Control (module_id = 2) -- there is no separate Resorting module.
+ * Hot & Cold Inspection is part of the same Quality Control area.
  */
 export const SCREEN_MODULE_ALIASES: Record<string, string> = {
   Resorting: MODULES.QUALITY_CONTROL,
+  'Hot & Cold Inspection': MODULES.QUALITY_CONTROL,
 };
 
 const resolveModuleName = (module: string): string => SCREEN_MODULE_ALIASES[module] ?? module;

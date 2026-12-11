@@ -218,6 +218,7 @@ const getDerivedJobWindow = (job: ProductionJob): { start: Date; end: Date } => 
 const MODULE_TO_SLUG: Record<string, string> = {
   'Production Planning': 'production',
   'Quality Control': 'quality-control',
+  'Hot & Cold Inspection': 'hot-cold-inspection',
   'Master Management': 'master-management',
   'Settings': 'settings',
   'Profile': 'profile',
@@ -229,6 +230,7 @@ const SLUG_TO_MODULE: Record<string, string> = {
   production: 'Production Planning',
   quality: 'Quality Control',
   'quality-control': 'Quality Control',
+  'hot-cold-inspection': 'Hot & Cold Inspection',
   'master-management': 'Master Management',
   machines: 'Master Management',
   settings: 'Settings',

@@ -5958,22 +5958,26 @@ export const QualityControlModule: React.FC = () => {
               onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = C.white; }}
               title={activeMachine === 0 ? monthlyDrawLabel : dateLabel}
             >
-              <CalendarDays className="w-3.5 h-3.5" />
+              <CalendarDays className="w-3.5 h-3.5" style={{ color: '#64748b', flexShrink: 0 }} />
               {activeMachine === 0 ? (
                 <input
                   type="month"
                   aria-label="Select Month"
+                  title={monthlyDrawLabel}
                   value={monthlyDrawMonth}
                   onChange={(e) => { if (/^\d{4}-\d{2}$/.test(e.target.value)) setMonthlyDrawMonth(e.target.value); }}
                   style={{
                     border: 'none', outline: 'none', background: 'transparent',
                     fontSize: '12px', fontWeight: 600, color: '#1e293b',
                     padding: '2px 0', cursor: 'pointer',
+                    minWidth: '118px',
                   }}
                 />
               ) : (
                 <input
                   type="date"
+                  aria-label="Select Date"
+                  title={dateLabel}
                   value={dateKey}
                   onChange={(e) => pickDate(e.target.value)}
                   style={{

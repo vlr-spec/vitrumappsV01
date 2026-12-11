@@ -15,6 +15,11 @@ import {
   hasMeaningfulData,
 } from '../../services/qualityRepository';
 import { getGobCountFromDB, calculateTheoreticalBottles } from '../../utils/calculations';
+import {
+  buildLayerOutTimeline,
+  buildProductionTimeline,
+  layerOutInputsFromSavedPeriods,
+} from '../../utils/layerOutTimeline';
 import { getReportHeaderLines } from '../../utils/reportHeader';
 
 const MACHINE_NOS = [1, 2, 3, 4];
@@ -157,14 +162,15 @@ const getReportOrderedKeys = (byTime: Record<string, QualityHourlyEntry | undefi
 const durationHoursForReportKey = (
   orderedKeys: string[],
   key: string,
-  slots?: Record<string, { startMinutes: number; endMinutes: number }>
+  slots?: Record<string, { startMinutes: number; endMinutes: number; durationMinutes?: number }>
 ): number => {
   const idx = orderedKeys.indexOf(key);
   if (idx <= 0) {
     if (slots && key in slots) {
       const s = slots[key];
-      if (s && s.endMinutes !== null && s.endMinutes !== undefined && s.startMinutes !== null && s.startMinutes !== undefined) {
-        return (s.endMinutes - s.startMinutes) / 60 || 1;
+      if (s && s.endMinutes != null && s.startMinutes != null) {
+        const d = (s.endMinutes - s.startMinutes) / 60;
+        if (d > 0) return d;
       }
     }
     return 1;
@@ -207,22 +213,41 @@ interface JobRun {
   points: HourPoint[];
 }
 
+/**
+ * Run identity mirrors QualityReport: bottle identity + speed identity.
+ * Speed changes split runs because expected production depends on speed.
+ * Missing bottle/speed inherit from adjacent records so partial rows don't break runs.
+ */
 const runKeysFor = (points: HourPoint[]): string[] => {
-  const keys = points.map((p) => {
+  const bottles = points.map((p) => {
     const bottle = entryBottle(p.entry);
     return bottle ? `b:${bottle}` : '';
   });
   let inherited = '';
-  for (let i = 0; i < keys.length; i++) {
-    if (keys[i]) inherited = keys[i];
-    else keys[i] = inherited;
+  for (let i = 0; i < bottles.length; i++) {
+    if (bottles[i]) inherited = bottles[i];
+    else bottles[i] = inherited;
   }
   inherited = '';
-  for (let i = keys.length - 1; i >= 0; i--) {
-    if (keys[i]) inherited = keys[i];
-    else keys[i] = inherited;
+  for (let i = bottles.length - 1; i >= 0; i--) {
+    if (bottles[i]) inherited = bottles[i];
+    else bottles[i] = inherited;
   }
-  return keys;
+  const speeds = points.map((p) => {
+    const speed = parseNum(p.entry.speed_per_min);
+    return speed > 0 ? `s:${speed}` : '';
+  });
+  inherited = '';
+  for (let i = 0; i < speeds.length; i++) {
+    if (speeds[i]) inherited = speeds[i];
+    else speeds[i] = inherited;
+  }
+  inherited = '';
+  for (let i = speeds.length - 1; i >= 0; i--) {
+    if (speeds[i]) inherited = speeds[i];
+    else speeds[i] = inherited;
+  }
+  return points.map((_, i) => `${bottles[i]}|${speeds[i]}`);
 };
 
 const splitMachineRuns = (
@@ -368,25 +393,40 @@ export const AllMachineReport = forwardRef<AllMachineReportHandle, Props>(({ dat
       const key = toIso(d);
       const dayHourly = dayData[key] ?? {};
 
-      // Compute timeline slots from period_start/period_end labels so the report
-      // uses actual intervals (including Lehr Out adjustments and splits).
-      const timelineSlotsByKey: Record<string, { startMinutes: number; endMinutes: number }> = {};
-      for (const machineNo of MACHINE_NOS) {
-        const byTime = dayHourly[String(machineNo)] ?? {};
-        for (const [entryKey, entry] of Object.entries(byTime)) {
-          if (entry?.period_start && entry?.period_end) {
-            const start = toReportTimelineMinutes(entry.period_start);
-            const end = toReportTimelineMinutes(entry.period_end);
-            if (start !== null && end !== null && end >= start) {
-              timelineSlotsByKey[entryKey] = { startMinutes: start, endMinutes: end };
-            }
-          }
-        }
-      }
-
       const machineDataList = MACHINE_NOS.map((machineNo) => {
         const gob = machineGob(machineNo, machines);
         const byTime = dayHourly[String(machineNo)] ?? {};
+        const orderedKeys = getReportOrderedKeys(byTime);
+
+        // Timeline logic aligned with QualityReport.tsx (Machine Wise Production and Efficiency):
+        // - rebuild Lehr Out / packing timeline from saved period_start/period_end
+        // - respect carry-in from previous day end into first row
+        // - build Production Timeline (packing shifted back by Lehr Out) for run MINUTES
+        const { perShift } = layerOutInputsFromSavedPeriods(byTime, orderedKeys);
+        let carryInStartMinutes: number | null = null;
+        const firstKey = orderedKeys[0];
+        const firstRow = firstKey ? byTime[firstKey] : undefined;
+        if (firstRow?.period_start && firstRow?.period_end) {
+          const start = toReportTimelineMinutes(firstRow.period_start);
+          const end = toReportTimelineMinutes(firstRow.period_end);
+          if (start !== null && end !== null) {
+            let diff = end - start;
+            if (diff <= 0) diff += 24 * 60;
+            if (diff > 0 && diff < 24 * 60) {
+              carryInStartMinutes = 1440 - diff;
+            }
+          }
+        }
+        const timelineSlots = buildLayerOutTimeline(orderedKeys, perShift, carryInStartMinutes);
+        const timelineSlotsByKey: Record<string, { startMinutes: number; endMinutes: number }> = {};
+        for (const [k, slot] of Object.entries(timelineSlots)) {
+          timelineSlotsByKey[k] = { startMinutes: slot.startMinutes, endMinutes: slot.endMinutes };
+        }
+
+        const shiftIdxByKey: Record<string, number> = {};
+        for (const k of orderedKeys) shiftIdxByKey[k] = Math.max(0, shiftIdForReportKey(k) - 1);
+        const productionTimeSlotsByKey = buildProductionTimeline(orderedKeys, timelineSlots, shiftIdxByKey, perShift);
+
         const runs = splitMachineRuns(machineNo, byTime, timelineSlotsByKey);
 
         let totalDraw = 0;
@@ -396,7 +436,6 @@ export const AllMachineReport = forwardRef<AllMachineReportHandle, Props>(({ dat
         for (const run of runs) {
           if (run.points.length === 0) continue;
 
-          let runTheoretical = 0;
           let runUnits = 0;
           let runWeightSum = 0;
           let runWeightHours = 0;
@@ -409,11 +448,7 @@ export const AllMachineReport = forwardRef<AllMachineReportHandle, Props>(({ dat
             const units = hourlyUnits(entry);
             const speed = parseNum(entry.speed_per_min);
             const weight = hourlyWeight(entry, gob);
-            // Duration-weighted theoretical production: a split hour's segments
-            // sum to exactly the unsplit hour (1 for hourly rows).
-            const theoretical = calculateTheoreticalBottles(speed, gob, durationHours);
 
-            runTheoretical += theoretical;
             runUnits += units;
 
             if (weight !== null) {
@@ -430,20 +465,47 @@ export const AllMachineReport = forwardRef<AllMachineReportHandle, Props>(({ dat
             }
           }
 
-          const runWeight =
+          // Runtime minutes from production timeline (same as QualityReport) so split/Lehr Out boundaries are respected.
+          let runtimeMinutes = 0;
+          const first = run.points[0];
+          const last = run.points[run.points.length - 1];
+          if (first && last) {
+            const firstSlot = productionTimeSlotsByKey[first.slot.time];
+            const lastSlot = productionTimeSlotsByKey[last.slot.time];
+            if (firstSlot && lastSlot) {
+              runtimeMinutes = Math.round(Math.max(0, Math.min(1440, lastSlot.endMinutes - firstSlot.startMinutes)));
+            } else {
+              const firstMin = toReportTimelineMinutes(first.slot.time) ?? 0;
+              const lastMin = toReportTimelineMinutes(last.slot.time) ?? firstMin;
+              const startMin = firstMin - first.durationHours * 60;
+              runtimeMinutes = Math.round(Math.max(0, Math.min(1440, lastMin - startMin)));
+            }
+          }
+
+          const weight =
             runWeightedUnits > 0
               ? runWeightedWeight / runWeightedUnits
               : runWeightHours > 0
                 ? runWeightSum / runWeightHours
                 : 0;
+          const speed = runSpeedHours > 0 ? runSpeedSum / runSpeedHours : 0;
 
-          totalDraw += (runWeight * runTheoretical) / 1_000_000;
-          totalFinish += (runWeight * runUnits) / 1_000_000;
+          // Align with QualityReport.tsx "Machine Wise Production and Efficiency":
+          // DRAW  = AS PER SPEED -> TOTAL DRAW  = (Weight * Speed * Gob * MIN) / 1,000,000
+          // FINISH= ACTUAL TOTAL   -> DRAW      = (Weight * Actual Units) / 1,000,000
+          // Use displayed-precision speed/weight like QualityReport for the As-Per-Speed target.
+          const displaySpeed = Number.isFinite(speed) ? parseFloat(speed.toFixed(1)) : 0;
+          const displayWeight = Number.isFinite(weight) ? parseFloat(weight.toFixed(1)) : 0;
+          const asPerSpeedUnits = displaySpeed * gob * runtimeMinutes;
+          const asPerSpeedDraw = (displayWeight * asPerSpeedUnits) / 1_000_000;
+          const actualDraw = (weight * runUnits) / 1_000_000;
 
-          const avgSpeed = runSpeedHours > 0 ? runSpeedSum / runSpeedHours : 0;
+          totalDraw += asPerSpeedDraw;
+          totalFinish += actualDraw;
+
           const bName = bottleNameFor(run.bottleId, bottles);
           if (bName) {
-            jobDisplays.push({ bottleName: bName, avgSpeed });
+            jobDisplays.push({ bottleName: bName, avgSpeed: speed });
           }
         }
 

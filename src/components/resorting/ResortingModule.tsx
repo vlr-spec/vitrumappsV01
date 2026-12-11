@@ -2502,7 +2502,7 @@ const QAF10_COLUMNS: ReadonlyArray<{ label: string; width: string }> = [
   { label: 'Remarks', width: '16%' },
 ];
 
-type ReportSubTab = 'sqc_qc' | 'numbering' | 'disposal';
+type ReportSubTab = 'sqc_qc' | 'numbering' | 'daily_numbering' | 'disposal';
 
 const QAF24_COLUMNS: ReadonlyArray<{ label: string; width: string }> = [
   { label: 'Sr.', width: '3.5%' },
@@ -2586,6 +2586,14 @@ const ReportControlBar: React.FC<{
           className={`prm-qaf10-subtab${subTab === 'numbering' ? ' prm-qaf10-subtab--active' : ''}`}
         >
           Numbering
+        </button>
+        <button
+          type="button"
+          aria-pressed={subTab === 'daily_numbering'}
+          onClick={() => onSubTabChange('daily_numbering')}
+          className={`prm-qaf10-subtab${subTab === 'daily_numbering' ? ' prm-qaf10-subtab--active' : ''}`}
+        >
+          Daily Numbering
         </button>
         <button
           type="button"
@@ -2949,6 +2957,21 @@ const NUMBERING_REPORT_COLUMNS: ReadonlyArray<{ label: string; width: string }> 
   { label: 'Cumm. Balance Qty.', width: '5.5%' },
 ];
 
+const DAILY_NUMBERING_REPORT_COLUMNS: ReadonlyArray<{ label: string; width: string }> = [
+  { label: 'M/c.', width: '4%' },
+  { label: 'Bottle Name', width: '16%' },
+  { label: 'Pcs / pack', width: '5%' },
+  { label: 'Defect', width: '18%' },
+  { label: 'Total Qty.', width: '8%' },
+  { label: 'Previous Balance Qty.', width: '8%' },
+  { label: 'Today OK Pack', width: '7%' },
+  { label: 'Today OK Qty', width: '7%' },
+  { label: 'Today Rej. Pack', width: '7%' },
+  { label: 'Today Rej. Qty', width: '7%' },
+  { label: '%', width: '6%' },
+  { label: 'Cumm. Balance Qty.', width: '7%' },
+];
+
 const numDisplay = (value: number): React.ReactNode => (value > 0 ? value : '\u00a0');
 
 const NumberingReportSheet: React.FC<{
@@ -2962,6 +2985,8 @@ const NumberingReportSheet: React.FC<{
   defectCategoryByName: Map<string, string>;
   loading: boolean;
   loadError: string;
+  /** When false, hides the shift-wise (I/II/III Pack/Qty) columns. */
+  showShifts?: boolean;
 }> = ({
   subTab,
   onSubTabChange,
@@ -2973,8 +2998,12 @@ const NumberingReportSheet: React.FC<{
   defectCategoryByName,
   loading,
   loadError,
+  showShifts = true,
 }) => {
   const displayDate = toDisplayDate(reportDate);
+  const columns = showShifts ? NUMBERING_REPORT_COLUMNS : DAILY_NUMBERING_REPORT_COLUMNS;
+  const colCount = columns.length;
+  const title = showShifts ? 'NUMBERING REPORT' : 'DAILY NUMBERING REPORT';
   return (
     <div className="prm-qaf10-sheet">
       <style>{'@page { size: A4 landscape; margin: 0; }'}</style>
@@ -2999,42 +3028,61 @@ const NumberingReportSheet: React.FC<{
 
       <table className="prm-num-grid prm-num-report-grid">
         <colgroup>
-          {NUMBERING_REPORT_COLUMNS.map((col, idx) => (
+          {columns.map((col, idx) => (
             <col key={`num-rep-col-${idx}`} style={{ width: col.width }} />
           ))}
         </colgroup>
         <thead>
           <tr>
-            <th className="prm-num-title prm-num-report-title" colSpan={18}>NUMBERING REPORT</th>
+            <th className="prm-num-title prm-num-report-title" colSpan={colCount}>{title}</th>
           </tr>
-          <tr>
-            <th rowSpan={3}>M/c.</th>
-            <th rowSpan={3}>Bottle Name</th>
-            <th rowSpan={3}>Pcs /<br />pack</th>
-            <th colSpan={6}>Shift wise ( Packets and Qty.)</th>
-            <th rowSpan={3}>Defect</th>
-            <th rowSpan={3}>Total<br />Qty.</th>
-            <th rowSpan={3}>Previous<br />Balance<br />Qty.</th>
-            <th rowSpan={3}>Today<br />OK Pack</th>
-            <th rowSpan={3}>Today<br />OK Qty</th>
-            <th rowSpan={3}>Today<br />Rej. Pack</th>
-            <th rowSpan={3}>Today<br />Rej. Qty</th>
-            <th rowSpan={3}>%</th>
-            <th rowSpan={3}>Cumm.<br />Balance<br />Qty.</th>
-          </tr>
-          <tr>
-            <th colSpan={2}>I</th>
-            <th colSpan={2}>II</th>
-            <th colSpan={2}>III</th>
-          </tr>
-          <tr>
-            <th>Pack</th>
-            <th>Qty.</th>
-            <th>Pack</th>
-            <th>Qty.</th>
-            <th>Pack</th>
-            <th>Qty.</th>
-          </tr>
+          {showShifts ? (
+            <>
+              <tr>
+                <th rowSpan={3}>M/c.</th>
+                <th rowSpan={3}>Bottle Name</th>
+                <th rowSpan={3}>Pcs /<br />pack</th>
+                <th colSpan={6}>Shift wise ( Packets and Qty.)</th>
+                <th rowSpan={3}>Defect</th>
+                <th rowSpan={3}>Total<br />Qty.</th>
+                <th rowSpan={3}>Previous<br />Balance<br />Qty.</th>
+                <th rowSpan={3}>Today<br />OK Pack</th>
+                <th rowSpan={3}>Today<br />OK Qty</th>
+                <th rowSpan={3}>Today<br />Rej. Pack</th>
+                <th rowSpan={3}>Today<br />Rej. Qty</th>
+                <th rowSpan={3}>%</th>
+                <th rowSpan={3}>Cumm.<br />Balance<br />Qty.</th>
+              </tr>
+              <tr>
+                <th colSpan={2}>I</th>
+                <th colSpan={2}>II</th>
+                <th colSpan={2}>III</th>
+              </tr>
+              <tr>
+                <th>Pack</th>
+                <th>Qty.</th>
+                <th>Pack</th>
+                <th>Qty.</th>
+                <th>Pack</th>
+                <th>Qty.</th>
+              </tr>
+            </>
+          ) : (
+            <tr>
+              <th>M/c.</th>
+              <th>Bottle Name</th>
+              <th>Pcs /<br />pack</th>
+              <th>Defect</th>
+              <th>Total<br />Qty.</th>
+              <th>Previous<br />Balance<br />Qty.</th>
+              <th>Today<br />OK Pack</th>
+              <th>Today<br />OK Qty</th>
+              <th>Today<br />Rej. Pack</th>
+              <th>Today<br />Rej. Qty</th>
+              <th>%</th>
+              <th>Cumm.<br />Balance<br />Qty.</th>
+            </tr>
+          )}
         </thead>
         <tbody>
           {MACHINE_NUMBERS.map((machineNo, machineIdx) => {
@@ -3049,7 +3097,7 @@ const NumberingReportSheet: React.FC<{
                   <tr>
                     <td className="prm-num-mc">{machineNo}</td>
                     <td className="prm-num-name">&nbsp;</td>
-                    {Array.from({ length: 16 }, (_, idx) => (
+                    {Array.from({ length: colCount - 2 }, (_, idx) => (
                       <td key={`num-rep-mc-${machineNo}-empty-${idx}`}>&nbsp;</td>
                     ))}
                   </tr>
@@ -3061,12 +3109,16 @@ const NumberingReportSheet: React.FC<{
                       )}
                       <td className="prm-num-name">{row.bottleName || '\u00a0'}</td>
                       <td>{numDisplay(row.pcsPerPack)}</td>
-                      <td>{numDisplay(row.shift1Pack)}</td>
-                      <td>{numDisplay(row.shift1Qty)}</td>
-                      <td>{numDisplay(row.shift2Pack)}</td>
-                      <td>{numDisplay(row.shift2Qty)}</td>
-                      <td>{numDisplay(row.shift3Pack)}</td>
-                      <td>{numDisplay(row.shift3Qty)}</td>
+                      {showShifts && (
+                        <>
+                          <td>{numDisplay(row.shift1Pack)}</td>
+                          <td>{numDisplay(row.shift1Qty)}</td>
+                          <td>{numDisplay(row.shift2Pack)}</td>
+                          <td>{numDisplay(row.shift2Qty)}</td>
+                          <td>{numDisplay(row.shift3Pack)}</td>
+                          <td>{numDisplay(row.shift3Qty)}</td>
+                        </>
+                      )}
                       <td className="prm-num-defect">
                         {row.defect ? (
                           <DefectTags value={row.defect} categoryByName={defectCategoryByName} />
@@ -3082,14 +3134,14 @@ const NumberingReportSheet: React.FC<{
                       <td>{row.isFallback ? '\u00a0' : row.cummBalanceQty > 0 ? row.cummBalanceQty : '0'}</td>
                     </tr>
                     <tr className="prm-num-bottle-gap">
-                      <td colSpan={17}>&nbsp;</td>
+                      <td colSpan={colCount - 1}>&nbsp;</td>
                     </tr>
                   </React.Fragment>
                 ))}
 
                 {machineIdx < MACHINE_NUMBERS.length - 1 && (
                   <tr className="prm-num-mc-gap">
-                    <td colSpan={18}>&nbsp;</td>
+                    <td colSpan={colCount}>&nbsp;</td>
                   </tr>
                 )}
               </React.Fragment>
@@ -3100,12 +3152,16 @@ const NumberingReportSheet: React.FC<{
             <td>&nbsp;</td>
             <td className="prm-num-name">Total</td>
             <td>&nbsp;</td>
-            <td>{totals.shift1Pack}</td>
-            <td>{totals.shift1Qty}</td>
-            <td>{totals.shift2Pack}</td>
-            <td>{totals.shift2Qty}</td>
-            <td>{totals.shift3Pack}</td>
-            <td>{totals.shift3Qty}</td>
+            {showShifts && (
+              <>
+                <td>{totals.shift1Pack}</td>
+                <td>{totals.shift1Qty}</td>
+                <td>{totals.shift2Pack}</td>
+                <td>{totals.shift2Qty}</td>
+                <td>{totals.shift3Pack}</td>
+                <td>{totals.shift3Qty}</td>
+              </>
+            )}
             <td>&nbsp;</td>
             <td>{totals.totalQty}</td>
             <td>{totals.prevBalanceQty}</td>
@@ -7894,13 +7950,14 @@ export const ResortingModule: React.FC = () => {
         }
         return;
       }
-      if (reportSubTab === 'numbering') {
+      if (reportSubTab === 'numbering' || reportSubTab === 'daily_numbering') {
+        const showShifts = reportSubTab === 'numbering';
         setExporting(true);
         try {
           const exceljsModule: any = await import('exceljs');
           const ExcelJS = exceljsModule.Workbook ? exceljsModule : exceljsModule.default;
           const workbook = new ExcelJS.Workbook();
-          const sheet = workbook.addWorksheet('Numbering Report');
+          const sheet = workbook.addWorksheet(showShifts ? 'Numbering Report' : 'Daily Numbering Report');
           const displayDate = toDisplayDate(reportDate);
           const border = {
             top: { style: 'thin' }, left: { style: 'thin' },
@@ -7908,53 +7965,70 @@ export const ResortingModule: React.FC = () => {
           };
           const headerFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCE6F1' } };
           const shiftFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
-          const colCount = 18;
+          const colCount = showShifts ? NUMBERING_REPORT_COLUMNS.length : DAILY_NUMBERING_REPORT_COLUMNS.length;
+          const defectCol = showShifts ? 10 : 4;
           const numOrEmpty = (n: number): number | '' => (n > 0 ? n : '');
 
-          sheet.mergeCells('A1:O1');
-          sheet.getCell('A1').value = 'Please find below the Daily Report of Bottles kept aside for Pallet Sorting. ( Numbering).';
-          sheet.getCell('A1').font = { bold: true, size: 11, name: 'Calibri' };
-          sheet.getCell('A1').alignment = { horizontal: 'left', vertical: 'middle' };
-          sheet.mergeCells('P1:R1');
-          sheet.getCell('P1').value = `Date : ${displayDate}`;
-          sheet.getCell('P1').font = { bold: true, size: 11, name: 'Calibri' };
-          sheet.getCell('P1').alignment = { horizontal: 'right', vertical: 'middle' };
+          sheet.mergeCells(1, 1, 1, colCount - 3);
+          sheet.getCell(1, 1).value = 'Please find below the Daily Report of Bottles kept aside for Pallet Sorting. ( Numbering).';
+          sheet.getCell(1, 1).font = { bold: true, size: 11, name: 'Calibri' };
+          sheet.getCell(1, 1).alignment = { horizontal: 'left', vertical: 'middle' };
+          sheet.mergeCells(1, colCount - 2, 1, colCount);
+          sheet.getCell(1, colCount - 2).value = `Date : ${displayDate}`;
+          sheet.getCell(1, colCount - 2).font = { bold: true, size: 11, name: 'Calibri' };
+          sheet.getCell(1, colCount - 2).alignment = { horizontal: 'right', vertical: 'middle' };
           sheet.getRow(1).height = 20;
 
-          sheet.mergeCells('A2:R2');
-          sheet.getCell('A2').value = 'NUMBERING REPORT';
-          sheet.getCell('A2').font = { bold: true, size: 13, name: 'Calibri' };
-          sheet.getCell('A2').alignment = { horizontal: 'center', vertical: 'middle' };
-          sheet.getCell('A2').fill = headerFill;
+          sheet.mergeCells(2, 1, 2, colCount);
+          sheet.getCell(2, 1).value = showShifts ? 'NUMBERING REPORT' : 'DAILY NUMBERING REPORT';
+          sheet.getCell(2, 1).font = { bold: true, size: 13, name: 'Calibri' };
+          sheet.getCell(2, 1).alignment = { horizontal: 'center', vertical: 'middle' };
+          sheet.getCell(2, 1).fill = headerFill;
           for (let c = 1; c <= colCount; c += 1) sheet.getCell(2, c).border = border;
           sheet.getRow(2).height = 22;
 
-          sheet.addRow([
-            'M/c.', 'Bottle Name', 'Pcs / pack',
-            'Shift wise ( Packets and Qty.)', '', '', '', '', '',
-            'Defect',
-            'Total Qty.', 'Previous Balance Qty.', 'Today OK Pack', 'Today OK Qty',
-            'Today Rej. Pack', 'Today Rej. Qty', '%', 'Cumm. Balance Qty.',
-          ]);
-          sheet.addRow([
-            '', '', '',
-            'I', '', 'II', '', 'III', '',
-            '', '', '', '', '', '', '', '', '',
-          ]);
-          sheet.addRow([
-            '', '', '',
-            'Pack', 'Qty.', 'Pack', 'Qty.', 'Pack', 'Qty.',
-            '', '', '', '', '', '', '', '', '',
-          ]);
-          [1, 2, 3, 10, 11, 12, 13, 14, 15, 16, 17, 18].forEach((c) => sheet.mergeCells(3, c, 5, c));
-          sheet.mergeCells(3, 4, 3, 9);
-          sheet.mergeCells(4, 4, 4, 5);
-          sheet.mergeCells(4, 6, 4, 7);
-          sheet.mergeCells(4, 8, 4, 9);
-          for (let r = 3; r <= 5; r += 1) {
-            sheet.getRow(r).height = 19;
+          if (showShifts) {
+            sheet.addRow([
+              'M/c.', 'Bottle Name', 'Pcs / pack',
+              'Shift wise ( Packets and Qty.)', '', '', '', '', '',
+              'Defect',
+              'Total Qty.', 'Previous Balance Qty.', 'Today OK Pack', 'Today OK Qty',
+              'Today Rej. Pack', 'Today Rej. Qty', '%', 'Cumm. Balance Qty.',
+            ]);
+            sheet.addRow([
+              '', '', '',
+              'I', '', 'II', '', 'III', '',
+              '', '', '', '', '', '', '', '', '',
+            ]);
+            sheet.addRow([
+              '', '', '',
+              'Pack', 'Qty.', 'Pack', 'Qty.', 'Pack', 'Qty.',
+              '', '', '', '', '', '', '', '', '',
+            ]);
+            [1, 2, 3, 10, 11, 12, 13, 14, 15, 16, 17, 18].forEach((c) => sheet.mergeCells(3, c, 5, c));
+            sheet.mergeCells(3, 4, 3, 9);
+            sheet.mergeCells(4, 4, 4, 5);
+            sheet.mergeCells(4, 6, 4, 7);
+            sheet.mergeCells(4, 8, 4, 9);
+            for (let r = 3; r <= 5; r += 1) {
+              sheet.getRow(r).height = 19;
+              for (let c = 1; c <= colCount; c += 1) {
+                const cell = sheet.getCell(r, c);
+                cell.font = { bold: true, size: 9.5, name: 'Calibri' };
+                cell.fill = headerFill;
+                cell.border = border;
+                cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+              }
+            }
+          } else {
+            sheet.addRow([
+              'M/c.', 'Bottle Name', 'Pcs / pack', 'Defect',
+              'Total Qty.', 'Previous Balance Qty.', 'Today OK Pack', 'Today OK Qty',
+              'Today Rej. Pack', 'Today Rej. Qty', '%', 'Cumm. Balance Qty.',
+            ]);
+            sheet.getRow(3).height = 22;
             for (let c = 1; c <= colCount; c += 1) {
-              const cell = sheet.getCell(r, c);
+              const cell = sheet.getCell(3, c);
               cell.font = { bold: true, size: 9.5, name: 'Calibri' };
               cell.fill = headerFill;
               cell.border = border;
@@ -7979,16 +8053,20 @@ export const ResortingModule: React.FC = () => {
               });
             }
             machineData.bottleRows.forEach((row, rowIdx) => {
-              const r = sheet.addRow([
+              const rowValues = [
                 rowIdx === 0 ? machineNo : '',
                 row.bottleName,
                 numOrEmpty(row.pcsPerPack),
-                numOrEmpty(row.shift1Pack),
-                numOrEmpty(row.shift1Qty),
-                numOrEmpty(row.shift2Pack),
-                numOrEmpty(row.shift2Qty),
-                numOrEmpty(row.shift3Pack),
-                numOrEmpty(row.shift3Qty),
+                ...(showShifts
+                  ? [
+                    numOrEmpty(row.shift1Pack),
+                    numOrEmpty(row.shift1Qty),
+                    numOrEmpty(row.shift2Pack),
+                    numOrEmpty(row.shift2Qty),
+                    numOrEmpty(row.shift3Pack),
+                    numOrEmpty(row.shift3Qty),
+                  ]
+                  : []),
                 row.defect || '',
                 numOrEmpty(row.totalQty),
                 numOrEmpty(row.prevBalanceQty),
@@ -7998,13 +8076,14 @@ export const ResortingModule: React.FC = () => {
                 numOrEmpty(row.todayRejQty),
                 row.rejPct !== null ? `${row.rejPct.toFixed(1)}%` : '',
                 row.isFallback ? '' : row.cummBalanceQty,
-              ]);
+              ];
+              const r = sheet.addRow(rowValues);
               r.height = 19;
               r.eachCell({ includeEmpty: true }, (cell: any, colNum: number) => {
                 cell.border = border;
                 cell.font = { bold: true, size: 9.5, name: 'Calibri' };
                 cell.alignment = {
-                  horizontal: colNum === 2 || colNum === 10 ? 'left' : 'center',
+                  horizontal: colNum === 2 || colNum === defectCol ? 'left' : 'center',
                   vertical: 'middle',
                   wrapText: true,
                 };
@@ -8032,9 +8111,13 @@ export const ResortingModule: React.FC = () => {
           const t = numberingReportSheetData.totals;
           const totalRow = sheet.addRow([
             '', 'Total', '',
-            t.shift1Pack, t.shift1Qty,
-            t.shift2Pack, t.shift2Qty,
-            t.shift3Pack, t.shift3Qty,
+            ...(showShifts
+              ? [
+                t.shift1Pack, t.shift1Qty,
+                t.shift2Pack, t.shift2Qty,
+                t.shift3Pack, t.shift3Qty,
+              ]
+              : []),
             '',
             t.totalQty, t.prevBalanceQty,
             t.todayOkPack, t.todayOkQty,
@@ -8053,27 +8136,33 @@ export const ResortingModule: React.FC = () => {
           sheet.addRow([]).height = 18;
           const signRow = sheet.addRow([]);
           signRow.getCell(1).value = 'Q.A. Executive';
-          signRow.getCell(16).value = 'HOD QA';
+          signRow.getCell(colCount - 2).value = 'HOD QA';
           sheet.mergeCells(signRow.number, 1, signRow.number, 3);
-          sheet.mergeCells(signRow.number, 16, signRow.number, 18);
+          sheet.mergeCells(signRow.number, colCount - 2, signRow.number, colCount);
           signRow.getCell(1).font = { bold: true, size: 10.5, name: 'Calibri' };
           signRow.getCell(1).alignment = { horizontal: 'left', vertical: 'middle' };
-          signRow.getCell(16).font = { bold: true, size: 10.5, name: 'Calibri' };
-          signRow.getCell(16).alignment = { horizontal: 'right', vertical: 'middle' };
+          signRow.getCell(colCount - 2).font = { bold: true, size: 10.5, name: 'Calibri' };
+          signRow.getCell(colCount - 2).alignment = { horizontal: 'right', vertical: 'middle' };
           const ccRow = sheet.addRow(['cc : Director / Design & Dev. / Mould Workshop / Costing / Warehouse / Glass.']);
           sheet.mergeCells(ccRow.number, 1, ccRow.number, colCount);
           ccRow.getCell(1).font = { size: 9.5, name: 'Calibri' };
 
-          sheet.columns = [
-            { width: 5 }, { width: 22 }, { width: 8 },
-            { width: 7 }, { width: 8 }, { width: 7 }, { width: 8 }, { width: 7 }, { width: 8 },
-            { width: 24 },
-            { width: 9 }, { width: 11 }, { width: 9 }, { width: 10 }, { width: 9 }, { width: 10 },
-            { width: 7 }, { width: 11 },
-          ];
+          sheet.columns = showShifts
+            ? [
+              { width: 5 }, { width: 22 }, { width: 8 },
+              { width: 7 }, { width: 8 }, { width: 7 }, { width: 8 }, { width: 7 }, { width: 8 },
+              { width: 24 },
+              { width: 9 }, { width: 11 }, { width: 9 }, { width: 10 }, { width: 9 }, { width: 10 },
+              { width: 7 }, { width: 11 },
+            ]
+            : [
+              { width: 6 }, { width: 24 }, { width: 9 }, { width: 28 },
+              { width: 10 }, { width: 12 }, { width: 10 }, { width: 11 },
+              { width: 10 }, { width: 11 }, { width: 8 }, { width: 12 },
+            ];
           sheet.pageSetup = {
             orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0,
-            paperSize: 9, printTitlesRow: '3:5',
+            paperSize: 9, printTitlesRow: showShifts ? '3:5' : '3:3',
             margins: { left: 0.2, right: 0.2, top: 0.3, bottom: 0.3, header: 0.1, footer: 0.1 },
           };
           sheet.properties.pageSetUpPr = { fitToPage: true };
@@ -8084,7 +8173,7 @@ export const ResortingModule: React.FC = () => {
           const url = URL.createObjectURL(blob);
           const a = document.createElement('a');
           a.href = url;
-          a.download = `Numbering_Report_${reportDate.replace(/-/g, '')}.xlsx`;
+          a.download = `${showShifts ? 'Numbering_Report' : 'Daily_Numbering_Report'}_${reportDate.replace(/-/g, '')}.xlsx`;
           document.body.appendChild(a);
           a.click();
           a.remove();
@@ -9063,6 +9152,21 @@ export const ResortingModule: React.FC = () => {
                   defectCategoryByName={defectCategoryByName}
                   loading={loading}
                   loadError={loadError}
+                />
+              )}
+              {selectedLog?.kind === 'report' && reportSubTab === 'daily_numbering' && (
+                <NumberingReportSheet
+                  subTab={reportSubTab}
+                  onSubTabChange={setReportSubTab}
+                  reportDate={reportDate}
+                  onReportDateChange={setReportDate}
+                  machines={numberingReportSheetData.machines}
+                  totals={numberingReportSheetData.totals}
+                  bottleCount={numberingReportSheetData.bottleCount}
+                  defectCategoryByName={defectCategoryByName}
+                  loading={loading}
+                  loadError={loadError}
+                  showShifts={false}
                 />
               )}
               {selectedLog?.kind === 'report' && reportSubTab === 'disposal' && (

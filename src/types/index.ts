@@ -118,6 +118,7 @@ export type ActiveModule =
   | 'Production Planning'
   | 'Master Management'
   | 'Quality Control'
+  | 'Hot & Cold Inspection'
   | 'Resorting'
   | 'Settings'
   | 'Profile'

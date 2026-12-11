@@ -14,6 +14,7 @@ import {
   ChevronRight,
   Boxes,
   FileBarChart,
+  ScanSearch,
 } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
 import { ActiveModule } from '../../types';
@@ -38,12 +39,13 @@ const NAV_ITEMS: MenuNavItem[] = [
   { id: 'Master Management', label: 'Master Management', icon: Cpu, module: 'Master Management' },
   { id: 'Quality Control', label: 'Hourly Production', icon: ClipboardCheck, module: 'Quality Control' },
   { id: 'Resorting', label: 'Resorting', icon: FileBarChart, module: 'Quality Control' },
+  { id: 'Hot & Cold Inspection', label: 'Hot & Cold Inspection', icon: ScanSearch, module: 'Quality Control' },
   { id: 'Settings', label: 'Settings', icon: Sliders },
   { id: 'Profile', label: 'Profile', icon: User },
 ];
 
 /** module_master rows already represented by a dedicated nav entry above. */
-const STATIC_MODULE_NAMES = new Set(['Production Planning', 'Master Management', 'Quality Control', 'Resorting']);
+const STATIC_MODULE_NAMES = new Set(['Production Planning', 'Master Management', 'Quality Control', 'Hot & Cold Inspection', 'Resorting']);
 
 export const Sidebar: React.FC = () => {
   const { activeModule, setActiveModule } = useERP();

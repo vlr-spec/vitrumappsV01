@@ -11,6 +11,7 @@ import { DashboardModule } from './components/dashboard/DashboardModule';
 import { PlanningModule } from './components/planning/PlanningModule';
 import { MachinesModule } from './components/master-management/MachinesModule';
 import { QualityControlModule } from './components/quality/ProductionQualityMonitor';
+import { ColdandHotEndInspectionReport } from './components/Cold_HotEndInsepection/ColdandHotEndInspectionReport';
 import { ResortingModule } from './components/resorting/ResortingModule';
 import { SettingsModule } from './components/settings/SettingsModule';
 import { ProfileModule } from './components/profile/ProfileModule';
@@ -27,6 +28,7 @@ const BUILT_IN_MODULES = [
   'Production Planning',
   'Master Management',
   'Quality Control',
+  'Hot & Cold Inspection',
   'Resorting',
   'Settings',
   'Profile',
@@ -50,6 +52,7 @@ const MainLayout: React.FC = () => {
             {activeModule === 'Production Planning' && <PlanningModule />}
             {activeModule === 'Master Management' && <MachinesModule />}
             {activeModule === 'Quality Control' && <QualityControlModule />}
+            {activeModule === 'Hot & Cold Inspection' && <ColdandHotEndInspectionReport />}
             {activeModule === 'Resorting' && <ResortingModule />}
             {activeModule === 'Settings' && <SettingsModule />}
             {activeModule === 'Profile' && <ProfileModule />}
