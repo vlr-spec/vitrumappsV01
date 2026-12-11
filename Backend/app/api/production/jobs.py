@@ -21,7 +21,6 @@ from app.models.job import (
 from app.models.machine import MachineMaster
 from app.models.product import BottleConfiguration
 from app.models.audit_log import AuditLog
-<<<<<<< HEAD
 from app.schemas.job import (
     ProductionJobResponse,
     ProductionJobCreate,
@@ -34,9 +33,6 @@ from app.schemas.job import (
     PlanImportFlagsResponse,
 )
 from app.services.plan_import import execute_plan_import
-from app.api.permissions import require_module_read, require_module_edit, MODULE_PRODUCTION_PLANNING
-=======
-from app.schemas.job import ProductionJobResponse, ProductionJobCreate, ExtendJobRequest, ProductionJobBulkRequest, ProductionJobBulkDeleteRequest, ProductionJobBulkDeleteResponse
 from app.api.permissions import (
     require_module_read,
     require_module_edit,
@@ -44,7 +40,6 @@ from app.api.permissions import (
     MODULE_PRODUCTION_PLANNING,
     MODULE_QUALITY_CONTROL,
 )
->>>>>>> af2639d89a2cf1dd1cf2ea04065bbec90d62bbd8
 from app.models.auth import AuthUser
 
 router = APIRouter(prefix="/jobs", tags=["Production Jobs"])
