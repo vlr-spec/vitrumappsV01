@@ -98,6 +98,12 @@ class HourlyProduction(Base):
     packing_category_2 = Column(String(100), nullable=True)
     packing_size_2 = Column(Integer, nullable=True)
     cartons_2 = Column(Integer, nullable=True)
+    # TYPE 3 packaging entry. Same independent, echo/persist-only pattern as
+    # TYPE 2: it never replaces or feeds the TYPE 1/2 values used by
+    # production calculations and reports.
+    packing_category_3 = Column(String(100), nullable=True)
+    packing_size_3 = Column(Integer, nullable=True)
+    cartons_3 = Column(Integer, nullable=True)
     bottles_in_nos = Column(Integer, nullable=True)
     efficiency_percent = Column(Numeric(5, 2), nullable=True)
     weight_efficiency = Column(Numeric(10, 2), nullable=True)

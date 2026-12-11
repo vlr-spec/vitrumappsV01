@@ -14,6 +14,10 @@ from app.api.production import packaging
 from app.api.production import quality_defects
 from app.api.production import quality_daily
 from app.api.production import repacking
+from app.api.production import resorting
+from app.api.production import packing_conversions
+from app.api.production import returned_stock
+from app.api.production import pdi
 from app.api import auth
 from app.api.auth import get_current_user
 
@@ -30,7 +34,10 @@ from app.models.audit_log import AuditLog
 from app.models.holiday import HolidayMaster
 from app.models.packaging import PackagingMaster
 from app.models.quality import DefectMaster, HourlyProductionReport, ShiftMaster, ShiftAssignment, HourlyProduction, HourlyProductionDefect
-from app.models.repacking import RepackingNumbering, RepackingSqcQcHold
+from app.models.repacking import RepackingNumbering, RepackingSqcQcHold, RepackingEntry
+from app.models.packing_conversion import PackingConversionHeader, PackingConversionLeg
+from app.models.returned_stock import ReturnedStockHeader, ReturnedStockDefect
+from app.models.pdi import PdiEntry
 
 # Auth schema models live on their own base so Base.metadata.create_all never
 # touches the server-provisioned auth.users / module_master / permissions tables.
@@ -109,11 +116,11 @@ def _ensure_hourly_production_is_locked_column() -> None:
 
 
 def _ensure_hourly_production_type2_packing_columns() -> None:
-    """Adds the independent TYPE 2 packing columns when the database predates them.
+    """Adds the independent TYPE 2/3 packing columns when the database predates them.
 
     TYPE 1 keeps using packing_category / packing_size / cartons unchanged. The
-    TYPE 2 columns are nullable and are only read/written by the Hourly
-    Production Report, so pre-existing rows simply have no TYPE 2 entry.
+    TYPE 2 and TYPE 3 columns are nullable and are only read/written by the
+    Hourly Production Report, so pre-existing rows simply have no entry.
     """
     schema = settings.hpr_schema
     table_name = "hourly_production"
@@ -121,6 +128,9 @@ def _ensure_hourly_production_type2_packing_columns() -> None:
         "packing_category_2": "VARCHAR(100)",
         "packing_size_2": "INTEGER",
         "cartons_2": "INTEGER",
+        "packing_category_3": "VARCHAR(100)",
+        "packing_size_3": "INTEGER",
+        "cartons_3": "INTEGER",
     }
     try:
         columns = {c["name"] for c in inspect(engine).get_columns(table_name, schema=schema or None)}
@@ -185,6 +195,10 @@ app.include_router(packaging.router, prefix="/api/production", dependencies=[Dep
 app.include_router(quality_defects.router, prefix="/api/production/quality/defects", dependencies=[Depends(get_current_user)])
 app.include_router(quality_daily.router, prefix="/api/production/quality/daily", dependencies=[Depends(get_current_user)])
 app.include_router(repacking.router, prefix="/api/production/repacking", dependencies=[Depends(get_current_user)])
+app.include_router(resorting.router, prefix="/api/production/repacking", dependencies=[Depends(get_current_user)])
+app.include_router(packing_conversions.router, prefix="/api/production/repacking", dependencies=[Depends(get_current_user)])
+app.include_router(returned_stock.router, prefix="/api/production/repacking", dependencies=[Depends(get_current_user)])
+app.include_router(pdi.router, prefix="/api/production/repacking", dependencies=[Depends(get_current_user)])
 app.include_router(auth.router)
 
 

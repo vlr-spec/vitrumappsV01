@@ -1,16 +1,31 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Printer, Download, CalendarDays, ChevronUp, ChevronDown, Eye, EyeOff } from 'lucide-react';
+import { Printer, Download, CalendarDays, ChevronDown, Eye, EyeOff } from 'lucide-react';
 import { toast, Toaster } from 'sonner';
 import { useERP } from '../../context/ERPContext';
 import { useAuth, MODULES } from '../../context/AuthContext';
 import { planningRepository } from '../../services/planningRepository';
-import { qualityRepository, QualityHourlyEntry, QualityHourlyStore, QualityShiftMap, QualityDayLoad, QualityDayHourly, hasMeaningfulData } from '../../services/qualityRepository';
+import { qualityRepository, QualityHourlyStore, QualityShiftMap, QualityDayLoad, QualityDayHourly, hasMeaningfulData } from '../../services/qualityRepository';
+import type { QualityHourlyEntry as RepositoryQualityHourlyEntry } from '../../services/qualityRepository';
 import { COMPANY_NAME, getReportHeaderLines } from '../../utils/reportHeader';
 import { calculateTheoreticalBottles } from '../../utils/calculations';
+import {
+  groupDefectsByType,
+  styleForDefectCategory,
+  type DefectGroup,
+} from '../../utils/defectCategories';
 import QualityReport from './QualityReport';
 import AllMachineReport from './AllMachineReport';
 import DailyMcSpeedWeightReport from './DailyMcSpeedWeightReport';
-import RePackingReport from './numbering-SQC-QC-Hold';
+import RePackingReport, { type RePackingExportData } from './numbering-SQC-QC-Hold';
+
+// TYPE 3 packaging is a UI-only extension of the hourly row. Keeping the extra
+// fields local means the shared qualityRepository request/response contract is
+// left exactly as-is.
+type QualityHourlyEntry = RepositoryQualityHourlyEntry & {
+  packing_category_3?: string[];
+  packing_size_3?: string;
+  cartons_3?: string;
+};
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Shift master — mirrors the production.shift_master table
@@ -34,11 +49,9 @@ const DB_MACHINE_MASTER = [
 
 
 
-const GROUP_STYLE: Record<string, { color: string; bg: string; border: string }> = {
-  Critical: { color: '#be123c', bg: '#fff1f2', border: '#fecdd3' },
-  Major: { color: '#b45309', bg: '#fffbeb', border: '#fde68a' },
-  Minor: { color: '#1d4ed8', bg: '#eff6ff', border: '#bfdbfe' },
-};
+// Defect category styles/grouping come from utils/defectCategories so every
+// active database category (including `Other`) is handled identically across
+// the Quality Monitor, Re-Packing forms and Reports.
 
 // ═══════════════════════════════════════════════════════════════════════════
 // 24 hourly slots keyed to shift_id
@@ -433,7 +446,7 @@ const EffBadge: React.FC<{ val: string }> = ({ val }) => {
 const DefectDropdown: React.FC<{
   selected: string[];
   onChange: (v: string[]) => void;
-  defectGroups: { group: 'Critical' | 'Major' | 'Minor'; items: string[] }[];
+  defectGroups: DefectGroup[];
   isLoading?: boolean;
   disabled?: boolean;
 }> = ({ selected, onChange, defectGroups, isLoading = false, disabled = false }) => {
@@ -492,8 +505,8 @@ const DefectDropdown: React.FC<{
         ) : (
           <>
             {visible.map((d) => {
-              const grp = defectGroups.find((g) => g.items.includes(d))?.group ?? 'Minor';
-              const s = GROUP_STYLE[grp] ?? GROUP_STYLE.Minor;
+              const grp = defectGroups.find((g) => g.items.includes(d))?.group;
+              const s = styleForDefectCategory(grp);
               return (
                 <span
                   key={d}
@@ -584,7 +597,7 @@ const DefectDropdown: React.FC<{
               </div>
             )}
             {filtered.map((g) => {
-              const s = GROUP_STYLE[g.group];
+              const s = styleForDefectCategory(g.group);
               return (
                 <div key={g.group}>
                   <div
@@ -1244,13 +1257,14 @@ const layerOutInputsFromSavedPeriods = (
   return { perShift, carryMinutes };
 };
 
-type DefectGroup = { group: 'Critical' | 'Major' | 'Minor'; items: string[] };
-
 const hasMonitorData = (e?: QualityHourlyEntry | null): boolean =>
   hasMeaningfulData(e)
   || (e?.packing_category_2?.length ?? 0) > 0
   || !!e?.packing_size_2
-  || !!e?.cartons_2;
+  || !!e?.cartons_2
+  || (e?.packing_category_3?.length ?? 0) > 0
+  || !!e?.packing_size_3
+  || !!e?.cartons_3;
 
 /**
  * Bottles produced by one packaging group. Returns null when that group has no
@@ -1270,21 +1284,22 @@ const packagingBottles = (packSizeRaw?: string, cartonsRaw?: string): number | n
 };
 
 /**
- * Combined production for the row: TYPE 1 + TYPE 2. An empty group contributes
- * zero; when neither group has a usable entry the row has no calculated total
- * yet (null), preserving the previous blank-cell behaviour.
+ * Combined production for the row: TYPE 1 + TYPE 2 + TYPE 3. An empty group
+ * contributes zero; when no group has a usable entry the row has no calculated
+ * total yet (null), preserving the previous blank-cell behaviour.
  */
 const calcTotalBottlesInNos = (e?: QualityHourlyEntry): number | null => {
   const type1 = packagingBottles(e?.packing_size, e?.cartons);
   const type2 = packagingBottles(e?.packing_size_2, e?.cartons_2);
-  if (type1 === null && type2 === null) {
+  const type3 = packagingBottles(e?.packing_size_3, e?.cartons_3);
+  if (type1 === null && type2 === null && type3 === null) {
     if (e?.bottles_in_nos !== undefined && e?.bottles_in_nos !== '') {
       const bn = parseInt(e.bottles_in_nos, 10);
       if (Number.isFinite(bn)) return bn;
     }
     return null;
   }
-  return (type1 ?? 0) + (type2 ?? 0);
+  return (type1 ?? 0) + (type2 ?? 0) + (type3 ?? 0);
 };
 
 const calcBottlesInNos = (e?: QualityHourlyEntry): string => {
@@ -1293,8 +1308,8 @@ const calcBottlesInNos = (e?: QualityHourlyEntry): string => {
 };
 
 /**
- * Efficiency % of an hourly row = combined actual bottles (TYPE 1 + TYPE 2)
- * ÷ that row's theoretical "As Per Speed" bottles × 100, where the theoretical
+ * Efficiency % of an hourly row = combined actual bottles (TYPE 1 + TYPE 2 +
+ * TYPE 3) ÷ that row's theoretical "As Per Speed" bottles × 100, where the theoretical
  * quantity uses the machine's own Gob count (see calculateTheoreticalBottles)
  * scaled by the row's actual period duration. Hourly rows keep duration 1
  * (unchanged result); split-affected rows use (period_end − period_start).
@@ -1373,6 +1388,7 @@ interface MachineReportModel {
   stats: {
     totalCartons: number;
     totalCartonsType2: number;
+    totalCartonsType3: number;
     totalBottles: number;
     avgEff: string;
   };
@@ -1459,6 +1475,7 @@ const buildMachineReportModel = (
 
   let totalCartons = 0;
   let totalCartonsType2 = 0;
+  let totalCartonsType3 = 0;
   let totalBottles = 0;
   let totalActualUnits = 0;
   let totalTargetUnits = 0;
@@ -1468,13 +1485,19 @@ const buildMachineReportModel = (
     if (!isNaN(ct)) totalCartons += ct;
     const ct2 = parseInt(e?.cartons_2 ?? '');
     if (!isNaN(ct2)) totalCartonsType2 += ct2;
+    const ct3 = parseInt(e?.cartons_3 ?? '');
+    if (!isNaN(ct3)) totalCartonsType3 += ct3;
     const pieces = calcTotalBottlesInNos(e);
     if (pieces !== null) totalBottles += pieces;
     // Day Avg / Summary is total actual production units ÷ total As-Per-Speed
-    // target units. A row contributes only when both its actual count and its
-    // speed/duration-based target are valid; a real zero actual still
-    // contributes 0 to the numerator.
-    const durationHours = durationByKey[k] ?? 1;
+    // target units, on the same PRODUCTION TIME basis as the Machine Wise
+    // Production and Efficiency report: the row's Production Timeline minutes
+    // (Lehr Out adjusted), not its raw Packing/Layer-Out duration. A row
+    // contributes only when both its actual count and its speed/duration-based
+    // target are valid; a real zero actual still contributes 0 to the numerator.
+    const durationHours = productionTimeSlots[k]?.durationMinutes
+      ? productionTimeSlots[k].durationMinutes / 60
+      : durationByKey[k] ?? 1;
     const speed = parseFloat(e?.speed_per_min ?? '');
     const theoretical = Number.isFinite(speed) && speed > 0 && Number.isFinite(durationHours) && durationHours > 0
       ? calculateTheoreticalBottles(speed, gobCount, durationHours)
@@ -1499,6 +1522,7 @@ const buildMachineReportModel = (
     stats: {
       totalCartons,
       totalCartonsType2,
+      totalCartonsType3,
       totalBottles,
       avgEff: totalTargetUnits > 0 ? ((totalActualUnits / totalTargetUnits) * 100).toFixed(1) : '—',
     },
@@ -1551,21 +1575,23 @@ const activeJobEntryTime = (rows: Record<string, QualityHourlyEntry | undefined>
 };
 
 // ── Hourly Production bottle dropdown ───────────────────────────────────────
-// One selectable bottle. `value` is the bottle id that is actually stored and
-// saved (the configured/parent bottle, so configuration mappings and saved
-// production data keep working unchanged); `label` is the name shown to the
-// operator. A parent with several mapped children lists ONE option showing
-// ONLY the child (packing) names joined with " / " — the parent's bottle_name
-// is never displayed (no duplicate bottle options); a bottle without children
-// shows its own name. `key` and `value` are both the parent id by design.
+// Every parent bottle is its own option, and every mapped child is also its own
+// independent option. Each option saves its own id as `value` and shows its own
+// name as `label`. The configured parent id/name is kept on every child option
+// so search still matches the parent (and so the parent link is available
+// wherever the bottle's configuration needs resolving). The mapping itself is
+// never altered here.
 interface BottleOption {
+  /** Unique option key — the option bottle's own id (parent or child). */
   key: string;
+  /** Bottle id saved into the hourly row (the selected parent/child's own id). */
   value: string;
+  /** Name shown in the dropdown and hourly row (the selected parent/child's own name). */
   label: string;
-  /** The configured/parent bottle name — used by the search filter only. */
-  bottleName: string;
-  /** All mapped child names joined with " / " — the "Packing Name(s)"; empty when unmapped. */
-  packingName: string;
+  /** Configured/parent bottle id, retained so a child still resolves to its parent config. */
+  parentBottleId: string;
+  /** Configured/parent bottle name — matched by the search filter for child options. */
+  parentBottleName: string;
 }
 
 /**
@@ -1617,12 +1643,14 @@ const BottleSearchSelect: React.FC<{
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return options;
-    // Searchable by both packing name and bottle name (the label already
-    // contains both, but match the parts explicitly too).
+    // Each option is one parent or child bottle: match its own name/id AND its
+    // parent's name/id, so typing part of a parent surfaces the parent plus
+    // every child option mapped under it.
     return options.filter((o) =>
       o.label.toLowerCase().includes(q) ||
-      o.bottleName.toLowerCase().includes(q) ||
-      o.packingName.toLowerCase().includes(q)
+      o.value.toLowerCase().includes(q) ||
+      o.parentBottleName.toLowerCase().includes(q) ||
+      o.parentBottleId.toLowerCase().includes(q)
     );
   }, [options, query]);
 
@@ -2007,7 +2035,7 @@ const QualityTimeRow = React.memo<{
   entry?: QualityHourlyEntry;
   gobCount: number;
   hasM: boolean;
-  /** Searchable bottle options (value = configured/parent id, label = child name). */
+  /** Searchable bottle options (one per mapped child; value = that child's id). */
   bottleOptions: BottleOption[];
   allDefectNames: string[];
   defectGroups: DefectGroup[];
@@ -2033,6 +2061,8 @@ const QualityTimeRow = React.memo<{
   columnLocked?: boolean;
   /** True when the Production Timeline column is visible (shared by all four machine tabs). */
   showProductionTime?: boolean;
+  /** True when the third Pack Type / Pack Size / Cartons group is visible. */
+  showThirdPacking?: boolean;
   /** Layer Out Time (min) for this shift, shown once in the merged shift cell. */
   layerOutValue?: string;
   /** Validation message for an invalid Layer Out Time entry. */
@@ -2076,6 +2106,7 @@ const QualityTimeRow = React.memo<{
   toggleRowLock,
   columnLocked = false,
   showProductionTime = false,
+  showThirdPacking = false,
   layerOutValue,
   layerOutError,
   onLayerOutChange,
@@ -2430,10 +2461,9 @@ const QualityTimeRow = React.memo<{
             ) : (
               // New-job row: the dropdown is how the job's bottle is picked.
               // The pick is confirmed first, so the previous bottle stays
-              // displayed until the user clicks Yes. `value` is the bottle id
-              // actually saved (the configured/parent bottle); the visible
-              // label is the mapped child bottle name, so configuration
-              // mappings and saved data are untouched.
+              // displayed until the user clicks Yes. Each mapped child is its
+              // own option: `value` is that child's bottle id (saved as-is) and
+              // `label` is that child's name (shown in this row).
               <BottleSearchSelect
                 value={entry?.bottle_id ?? ''}
                 options={bottleOptions}
@@ -2568,6 +2598,27 @@ const QualityTimeRow = React.memo<{
         <NumInput value={entry?.cartons_2 ?? ''} disabled={fieldsDisabled} onChange={(v) => patchEntry(time, { cartons_2: v })} />
       </td>
 
+      {/* TYPE 3 packaging entry — independent fields, shown on demand. */}
+      {showThirdPacking && (
+        <>
+          <td style={{ ...tdCenter, padding: '4px 2px' }}>
+            <PackingMultiSelect
+              selected={entry?.packing_category_3 ?? []}
+              disabled={fieldsDisabled}
+              onChange={(v) => patchEntry(time, { packing_category_3: v })}
+            />
+          </td>
+
+          <td style={{ ...tdCenter, padding: '4px 4px' }}>
+            <NumInput value={entry?.packing_size_3 ?? ''} disabled={fieldsDisabled} onChange={(v) => patchEntry(time, { packing_size_3: v })} />
+          </td>
+
+          <td style={{ ...tdCenter, padding: '4px 4px' }}>
+            <NumInput value={entry?.cartons_3 ?? ''} disabled={fieldsDisabled} onChange={(v) => patchEntry(time, { cartons_3: v })} />
+          </td>
+        </>
+      )}
+
       <td style={{ ...tdCenter, fontWeight: 500 }}>
         {calcBottlesInNos(entry)}
       </td>
@@ -2598,14 +2649,40 @@ export const QualityControlModule: React.FC = () => {
   // Production Timeline column visibility — UI-only, shared by all four
   // machine tabs for the whole session (default hidden). No data is changed.
   const [showProductionTimeline, setShowProductionTimeline] = useState(false);
-  // Re-Packing Report layout (NUMBERING ↔ SQC/QC HOLD). Controlled from the
-  // main navigation bar so both views are directly reachable from the top
-  // nav — purely UI navigation state, no data logic affected.
-  const [repLayout, setRepLayout] = useState<'numbering' | 'sqc'>('numbering');
+  // Third packaging group visibility — UI-only, toggled from the Remarks header
+  // and shared by all four machine tabs (default hidden).
+  const [showThirdPacking, setShowThirdPacking] = useState(false);
+  // Floating label for the Remarks-header eye button, shown only while the
+  // cursor is directly over that button.
+  const [thirdPackingToggleHovered, setThirdPackingToggleHovered] = useState(false);
+  // Re-Packing Report layout (SQC/QC HOLD ↔ NUMBERING). Shared by the top-right
+  // report selector and the navigation-bar report tabs so both views stay in
+  // sync — purely UI navigation state, no data logic affected.
+  const [selectedReportType, setSelectedReportType] = useState<'sqc' | 'numbering'>('sqc');
   const [navDate, setNavDate] = useState<Date>(() => new Date());
-  // Collapses the stable navigation bar (same Hide/Show pattern as the
-  // planning module's Filters card). Layout only — no data logic affected.
-  const [showNavbar, setShowNavbar] = useState(true);
+  // The navigation bar is always visible; only the print flow changes what is
+  // rendered on paper. The scope tells @media print which single view to show:
+  // the selected report, or the Speed & Weight / Monthly Draw view.
+  const [printScope, setPrintScope] = useState<'report' | 'other' | null>(null);
+
+  // Monthly Draw month selector (kept separate so it doesn't affect day-based tabs).
+  const [monthlyDrawMonth, setMonthlyDrawMonth] = useState(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  });
+  const monthlyDrawLabel = (() => {
+    const [y, m] = monthlyDrawMonth.split('-').map(Number);
+    const names = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+    return (y && m) ? `${names[m - 1]} ${y}` : monthlyDrawMonth;
+  })();
+  const dswrExportRef = useRef<{ exportCsv: () => void } | null>(null);
+  const amrExportRef = useRef<{ exportCsv: () => void } | null>(null);
+  // Latest UI-only snapshot of the report rows, supplied by RePackingReport.
+  // Kept in a ref so handing it over never triggers a re-render.
+  const reportDataRef = useRef<RePackingExportData | null>(null);
+  const handleReportDataReady = useCallback((data: RePackingExportData) => {
+    reportDataRef.current = data;
+  }, []);
 
   const isToday = toIso(navDate) === toIso(new Date());
   const dateKey = toIso(navDate);
@@ -2646,12 +2723,12 @@ export const QualityControlModule: React.FC = () => {
   const [loadingDefects, setLoadingDefects] = useState<boolean>(true);
 
   // Parent → child bottle map, read from the existing parent/child mapping API
-  // (production.bottle_master.group_id). It is used ONLY to display a child
-  // bottle's name in the Hourly Production dropdown in place of its parent's
-  // name; the parent bottle id stays the value that is saved, so configuration
-  // mappings, machine-specific configurations, production calculations and
-  // already-saved rows are all untouched. Fetched once per module mount; on
-  // failure the dropdown simply falls back to the parent's own name.
+  // (production.bottle_master.group_id). It supplies one dropdown option per
+  // mapped child (id saved, name shown) and keeps each option's parent id/name
+  // for search. The mapping/group_id data itself is never written here; the
+  // parent bottles still come from the machine's existing configuration.
+  // Fetched once per module mount; on failure the dropdown simply offers the
+  // parent's own name as before.
   const [childrenByParent, setChildrenByParent] = useState<Map<string, { id: string; name: string }[]>>(
     () => new Map()
   );
@@ -2767,14 +2844,9 @@ export const QualityControlModule: React.FC = () => {
     let active = true;
     qualityRepository.getDefects(true).then((defects) => {
       if (!active) return;
-      const groups: { group: 'Critical' | 'Major' | 'Minor'; items: string[] }[] = (['Critical', 'Major', 'Minor'] as const).map((grp) => ({
-        group: grp,
-        items: defects
-          .filter((d) => d.defect_type === grp)
-          .sort((a, b) => a.defect_sr - b.defect_sr)
-          .map((d) => d.defect_name),
-      }));
-      setDefectGroups(groups);
+      // Group whatever active categories the master table returned — `Other`
+      // and any future category need no code change here.
+      setDefectGroups(groupDefectsByType(defects));
       setLoadingDefects(false);
     }).catch((err) => {
       if (active) {
@@ -2937,6 +3009,9 @@ export const QualityControlModule: React.FC = () => {
     packing_category_2: [],
     packing_size_2: '',
     cartons_2: '',
+    packing_category_3: [],
+    packing_size_3: '',
+    cartons_3: '',
     bottles_in_nos: '',
     efficiency_percentage: '',
     weight_efficiency: '',
@@ -3054,45 +3129,50 @@ export const QualityControlModule: React.FC = () => {
     [getBottlesForMachine, sectionKey]
   );
 
-  // Dropdown options for the Hourly Production grid (all four machines). One
-  // option per configured bottle — never duplicated when a bottle has several
-  // mapped children. A parent with children shows ONLY the child (packing)
-  // names joined with " / " — the parent's bottle_name is NOT displayed:
-  // e.g. parent "100 ml Brute" with children "130 ml 25 mm NECK" and
-  // "140 ml 28 mm NECK" is shown as
-  // "130 ml 25 mm NECK / 140 ml 28 mm NECK"; a bottle without
-  // children shows its own name. The option VALUE stays
-  // the configured/parent bottle id, so the job identity that is saved, the
-  // configuration mapping and every production calculation are unchanged —
-  // only the visible label differs.
+  // Dropdown options for the Hourly Production grid (all four machines). The
+  // parent is ALWAYS its own option, and every mapped child is also its own
+  // independent option — so a parent with 1, 2 or more children yields all of
+  // them as separate choices. Selecting any option saves that bottle's own
+  // bottle_id and shows its own name in the hourly row. The parent id/name ride
+  // along on child options for search (and for any configuration lookup that
+  // still needs the parent); the parent-child mapping, group_id and parent
+  // configuration rules stay exactly as they are.
   const bottleOptions = useMemo<BottleOption[]>(() => {
-    const opts: BottleOption[] = machineBottles.map((bottle) => {
-      const children = childrenByParent.get(bottle.id) ?? [];
-      const names = [...new Set(
-        children
-          .map((child) => String(child.name ?? '').trim())
-          .filter((n) => n.length > 0)
-      )].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
-      if (names.length === 0) {
-        return {
-          key: bottle.id,
-          value: bottle.id,
-          label: bottle.name,
-          bottleName: bottle.name,
-          packingName: '',
-        };
+    const opts: BottleOption[] = [];
+    const usedIds = new Set<string>();
+    const addOption = (option: BottleOption) => {
+      if (usedIds.has(option.value)) return;
+      usedIds.add(option.value);
+      opts.push(option);
+    };
+    for (const bottle of machineBottles) {
+      const parentId = String(bottle.id ?? '').trim();
+      if (!parentId) continue;
+      const parentName = String(bottle.name ?? '').trim() || parentId;
+
+      // Parent option first, then each mapped child as a separate option.
+      addOption({
+        key: parentId,
+        value: parentId,
+        label: parentName,
+        parentBottleId: parentId,
+        parentBottleName: parentName,
+      });
+      for (const child of childrenByParent.get(bottle.id) ?? []) {
+        const childId = String(child.id ?? '').trim();
+        if (!childId) continue;
+        addOption({
+          key: childId,
+          value: childId,
+          label: String(child.name ?? '').trim() || childId,
+          parentBottleId: parentId,
+          parentBottleName: parentName,
+        });
       }
-      const packingJoined = names.join(' / ');
-      return {
-        key: bottle.id,
-        value: bottle.id,
-        label: packingJoined,
-        bottleName: bottle.name,
-        packingName: packingJoined,
-      };
-    });
+    }
     return opts.sort((a, b) =>
-      a.label.localeCompare(b.label, undefined, { sensitivity: 'base' })
+      a.label.localeCompare(b.label, undefined, { sensitivity: 'base' }) ||
+      a.value.localeCompare(b.value)
     );
   }, [machineBottles, childrenByParent]);
 
@@ -3592,6 +3672,7 @@ export const QualityControlModule: React.FC = () => {
       ...base,
       packing_category: [...(base.packing_category ?? [])],
       packing_category_2: [...(base.packing_category_2 ?? [])],
+      packing_category_3: [...(base.packing_category_3 ?? [])],
       defect_ids: [...(base.defect_ids ?? [])],
       entry_id: '',
       report_id: dateKey,
@@ -3828,20 +3909,16 @@ export const QualityControlModule: React.FC = () => {
   // Bottle name shown as plain text next to a picked bottle. Resolved from the
   // full Bottle Master list (a bottle id is machine independent), so an entry
   // whose bottle is no longer configured on this machine still shows its name.
-  // A saved entry stores the configured/parent bottle id, so the mapped child
-  // bottle name is shown instead of the parent name — the same rule the
-  // dropdown uses, which keeps existing saved rows displaying child names.
-  // A parent with several children shows the alphabetically-first child name
-  // (matching the sorted dropdown); the saved value is still the parent id.
+  // A parent id resolves to the parent's own name; a child id resolves to that
+  // child's own name. The parent is no longer overwritten with a child's name.
   const bottleNameById = useMemo(() => {
     const byId = new Map<string, string>();
     for (const b of bottles) byId.set(b.id, b.name);
-    for (const [parentId, children] of childrenByParent) {
-      if (children.length > 0) {
-        const first = [...children].sort((a, b) =>
-          String(a.name ?? '').localeCompare(String(b.name ?? ''), undefined, { sensitivity: 'base' })
-        )[0];
-        byId.set(parentId, first.name);
+    for (const children of childrenByParent.values()) {
+      for (const child of children) {
+        const id = String(child.id ?? '').trim();
+        const name = String(child.name ?? '').trim();
+        if (id && name) byId.set(id, name);
       }
     }
     return byId;
@@ -3975,6 +4052,7 @@ export const QualityControlModule: React.FC = () => {
               ...source,
               packing_category: [...(source.packing_category ?? [])],
               packing_category_2: [...(source.packing_category_2 ?? [])],
+              packing_category_3: [...(source.packing_category_3 ?? [])],
               defect_ids: [...(source.defect_ids ?? [])],
               production_time: nextTime,
               entry_id: target?.entry_id ?? '',
@@ -4021,6 +4099,7 @@ export const QualityControlModule: React.FC = () => {
             ...source,
             packing_category: [...(source.packing_category ?? [])],
             packing_category_2: [...(source.packing_category_2 ?? [])],
+            packing_category_3: [...(source.packing_category_3 ?? [])],
             defect_ids: [...(source.defect_ids ?? [])],
             production_time: firstTime,
             report_id: nextDateKey,
@@ -4197,6 +4276,7 @@ export const QualityControlModule: React.FC = () => {
   const stats = useMemo(() => {
     let totalCartons = 0;
     let totalCartonsType2 = 0;
+    let totalCartonsType3 = 0;
     let totalBottles = 0;
     let totalActualUnits = 0;
     let totalTargetUnits = 0;
@@ -4220,13 +4300,19 @@ export const QualityControlModule: React.FC = () => {
       if (!isNaN(ct)) totalCartons += ct;
       const ct2 = parseInt(e?.cartons_2 ?? '');
       if (!isNaN(ct2)) totalCartonsType2 += ct2;
+      const ct3 = parseInt(e?.cartons_3 ?? '');
+      if (!isNaN(ct3)) totalCartonsType3 += ct3;
       const pieces = calcTotalBottlesInNos(e);
       if (pieces !== null) totalBottles += pieces;
       // Day Avg / Summary is total actual production units ÷ total
-      // As-Per-Speed target units. A row contributes only when both its actual
+      // As-Per-Speed target units, using the same PRODUCTION TIME duration as
+      // the Machine Wise report (Lehr Out adjusted), not the row's raw
+      // Packing/Layer-Out duration. A row contributes only when both its actual
       // count and its speed/duration-based target are valid; a real zero
       // actual still contributes 0 to the numerator.
-      const durationHours = durationByKey[k] ?? 1;
+      const durationHours = productionTimeSlots[k]?.durationMinutes
+        ? productionTimeSlots[k].durationMinutes / 60
+        : durationByKey[k] ?? 1;
       const speed = parseFloat(e?.speed_per_min ?? '');
       const theoretical = Number.isFinite(speed) && speed > 0 && Number.isFinite(durationHours) && durationHours > 0
         ? calculateTheoreticalBottles(speed, gobCount, durationHours)
@@ -4239,13 +4325,14 @@ export const QualityControlModule: React.FC = () => {
     return {
       totalCartons,
       totalCartonsType2,
+      totalCartonsType3,
       totalBottles,
       avgEff: totalTargetUnits > 0 ? ((totalActualUnits / totalTargetUnits) * 100).toFixed(1) : '—',
       totalSqc: sumNumericField('sqc'),
       totalQcHold: sumNumericField('qc_hold'),
       totalNum: sumNumericField('num'),
     };
-  }, [activeRows, activeMachine, displayKeys, durationByKey, gobCountFor]);
+  }, [activeRows, activeMachine, displayKeys, durationByKey, productionTimeSlots, gobCountFor]);
 
   // ── Save / Export / Print ────────────────────────────────────────────────
   /**
@@ -4295,6 +4382,29 @@ export const QualityControlModule: React.FC = () => {
       // at a layer-out boundary, split segments = their real span).
       const { orderedKeys: ordered, slots: timeline } =
         buildLayerOutTimelineForDateMachine(date, mStr, store, layerOutInputsRef.current);
+      const shiftMap: Record<string, number> = {};
+      const hourlyShift = new Map<string, number>(PRODUCTION_TIMES.map((pt) => [pt.time, pt.shift_id - 1]));
+      for (const k of ordered) {
+        if (hourlyShift.has(k)) {
+          shiftMap[k] = hourlyShift.get(k) ?? 0;
+        } else {
+          const tOwn = toTimelineMinutes(k);
+          let s = 0;
+          for (const pt of PRODUCTION_TIMES) {
+            const tPt = toTimelineMinutes(pt.time);
+            if (tPt !== null && tOwn !== null && tPt <= tOwn) s = pt.shift_id - 1;
+            else break;
+          }
+          const storedShift = timeMap[k]?.shift_id;
+          shiftMap[k] = storedShift ? Math.max(0, Math.min(2, storedShift - 1)) : s;
+        }
+      }
+      const prodTimeline = buildProductionTimeline(
+        ordered,
+        timeline,
+        shiftMap,
+        layerOutValuesForDateMachine(layerOutInputsRef.current, date, mStr),
+      );
       // Split-group inheritance: the hourly row immediately following a split
       // is that split's second segment, so it carries the split's group when
       // it has none of its own (e.g. it was created after the split). The
@@ -4336,9 +4446,12 @@ export const QualityControlModule: React.FC = () => {
         // a key cannot be parsed).
         const idx = ordered.indexOf(time);
         const slot = timeline[time];
+        const prodSlot = prodTimeline[time];
         const periodStart = slot?.start ?? (idx > 0 ? ordered[idx - 1] : time);
         const periodEnd = slot?.end ?? time;
-        const durationHours = slot ? slot.durationMinutes / 60 : 0;
+        const durationHours = slot
+          ? slot.durationMinutes / 60
+          : durationHoursFromEntry(entry, getDurationHoursForKey(ordered, time));
         (out[mStr] ??= {})[time] = {
           ...entry,
           report_id: date,
@@ -4587,27 +4700,6 @@ export const QualityControlModule: React.FC = () => {
     [dateKey, layerOutInputs, gobCountFor],
   );
 
-  // Exact Day Avg / SUMMARY PIECES EFF% of every machine, read from the same
-  // report builder that feeds Excel/Print. The active machine uses its live
-  // on-screen summary value so the Shift Efficiency table matches that row
-  // exactly; other machines come from their own stored day model.
-  const dayAvgSummaryEffByMachine = useMemo(() => {
-    const map: Record<number, string> = {};
-    for (const machineNo of [1, 2, 3, 4]) {
-      map[machineNo] = buildMachineReportModel(
-        machineNo,
-        dateKey,
-        productionStore,
-        layerOutInputs,
-        gobCountFor(machineNo),
-      ).stats.avgEff;
-    }
-    if (activeMachine >= 1 && activeMachine <= 4) {
-      map[activeMachine] = stats.avgEff;
-    }
-    return map;
-  }, [activeMachine, dateKey, gobCountFor, layerOutInputs, productionStore, stats.avgEff]);
-
   // Excel export — ONE workbook with FOUR worksheets (Machine 1 … Machine 4),
   // in machine order. Each sheet holds only its own machine's report with the
   // existing centered heading, table layout, shift colours and Day Avg /
@@ -4624,7 +4716,7 @@ export const QualityControlModule: React.FC = () => {
 
       const store = await reportStoreForDate();
       const reports = buildReportsForAllMachines(store);
-      const bottleNameFor = (id: string) => bottles.find((b) => b.id === id)?.name ?? id;
+      const bottleNameFor = (id: string) => bottleNameById.get(id) ?? id;
 
       // Report heading — company name + selected date and day + machine.
       const [day, month, year] = dateLabel.split('-');
@@ -4655,9 +4747,11 @@ export const QualityControlModule: React.FC = () => {
 
       // One shared set of widths for every machine worksheet. Machines 2/3
       // omit Weight M (17 columns) while machines 1/4 use all 18; these widths
-      // stay readable in both layouts (col 17 is Pieces EFF% or Remarks, col 18
-      // is Remarks).
-      const colWidths = [6.5, 9.5, 9.5, 24, 7.5, 7.5, 8, 8.5, 9, 10, 9.5, 8.5, 10, 9.5, 8.5, 8.5, 14, 20];
+      // stay readable in both layouts. When third packing is shown, the three
+      // TYPE 3 columns are appended after the TYPE 2 Cartons column.
+      const colWidths = showThirdPacking
+        ? [6.5, 9.5, 9.5, 24, 7.5, 7.5, 8, 8.5, 9, 10, 9.5, 8.5, 10, 9.5, 8.5, 10, 9.5, 8.5, 8.5, 14, 20]
+        : [6.5, 9.5, 9.5, 24, 7.5, 7.5, 8, 8.5, 9, 10, 9.5, 8.5, 10, 9.5, 8.5, 8.5, 14, 20];
 
       const tableHeaderFor = (hasM: boolean) => [
         'Shift',
@@ -4673,6 +4767,7 @@ export const QualityControlModule: React.FC = () => {
         'Pack Type',
         'Pack Size',
         'Cartons',
+        ...(showThirdPacking ? ['Pack Type', 'Pack Size', 'Cartons'] : []),
         'Bottles',
         'Pieces EFF%',
         'Remarks',
@@ -4769,8 +4864,17 @@ export const QualityControlModule: React.FC = () => {
             (e?.packing_category_2 ?? []).join(' / '),
             numeric(e?.packing_size_2 ?? ''),
             numeric(e?.cartons_2 ?? ''),
+            ...(showThirdPacking ? [
+              (e?.packing_category_3 ?? []).join(' / '),
+              numeric(e?.packing_size_3 ?? ''),
+              numeric(e?.cartons_3 ?? ''),
+            ] : []),
             numeric(calcBottlesInNos(e) || e?.bottles_in_nos || ''),
-            numeric(calcEffForEntry(e, report.gobCount, report.durationByKey[key] ?? 1)),
+            numeric(calcEffForEntry(
+              e,
+              report.gobCount,
+              slot ? slot.durationMinutes / 60 : report.durationByKey[key] ?? 1,
+            )),
             e?.remarks ?? '',
           ];
           rowNumber++;
@@ -4791,6 +4895,11 @@ export const QualityControlModule: React.FC = () => {
         wIdx++; // TYPE 2 Pack Type
         wIdx++; // TYPE 2 Pack Size
         summaryValues[wIdx++] = report.stats.totalCartonsType2;
+        if (showThirdPacking) {
+          wIdx++; // TYPE 3 Pack Type
+          wIdx++; // TYPE 3 Pack Size
+          summaryValues[wIdx++] = report.stats.totalCartonsType3;
+        }
         summaryValues[wIdx++] = report.stats.totalBottles;
         summaryValues[wIdx++] = `${report.stats.avgEff}%`;
         const summaryRowNumber = rowNumber;
@@ -4874,6 +4983,172 @@ export const QualityControlModule: React.FC = () => {
     }
   };
 
+  // Report-specific Excel export (SQC/QC HOLD or Numbering), driven by the
+  // top-right selector. Styling follows the same exceljs pattern as the
+  // production export: centred company heading, date/report subtitle, navy
+  // header row, thin borders, one worksheet per machine, A4 landscape.
+  const handleExportReport = async () => {
+    const data = reportDataRef.current;
+    if (!data || data.layout !== selectedReportType) {
+      toast.error('Report data is still loading. Please try again in a moment.');
+      return;
+    }
+    try {
+      const exceljsModule: any = await import('exceljs');
+      const ExcelJS = exceljsModule.Workbook ? exceljsModule : exceljsModule.default;
+
+      const isSqc = selectedReportType === 'sqc';
+      const reportName = isSqc ? 'SQC/QC HOLD Report' : 'Numbering Report';
+      const fileName = isSqc
+        ? `SQC_QC_HOLD_Report_${dateKey}.xlsx`
+        : `Numbering_Report_${dateKey}.xlsx`;
+      const columns = data.columns;
+      const colCount = columns.length;
+
+      // Keep real numbers as numbers so Excel can format/sort them; text stays
+      // untouched (same approach as handleExport).
+      const numeric = (value: string): any => {
+        const text = (value ?? '').trim();
+        if (!text) return '';
+        if (/^-?(?:\d+|\d*\.\d+)$/.test(text)) return Number(text);
+        return value;
+      };
+      const toArgb = (hex: string) => `FF${hex.replace('#', '').toUpperCase()}`;
+      const HEADER_FILL = 'FF1E293B';
+      const BORDER_COLOR = 'FFCBD5E1';
+      const ALT_FILL = toArgb('#f8fafc');
+      const widths = isSqc
+        ? [24, 8, 12, 13, 13, 10, 10, 12, 30, 10, 10, 16, 20]
+        : [24, 13, 8, 12, 10, 10, 30, 10, 10, 16, 20];
+
+      const workbook = new ExcelJS.Workbook();
+      for (const machine of data.machines) {
+        const worksheet = workbook.addWorksheet(`Machine ${machine.machineNo}`);
+        worksheet.views = [{ showGridLines: false }];
+        widths.forEach((width, i) => {
+          worksheet.getColumn(i + 1).width = width;
+        });
+
+        let rowNumber = 1;
+        worksheet.getRow(rowNumber).getCell(1).value = reportHeader.company;
+        worksheet.mergeCells(rowNumber, 1, rowNumber, colCount);
+        const titleRow = worksheet.getRow(rowNumber);
+        titleRow.height = 26;
+        titleRow.getCell(1).font = { bold: true, size: 14, color: { argb: 'FF1E293B' } };
+        titleRow.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };
+        rowNumber++;
+
+        worksheet.getRow(rowNumber).getCell(1).value = `Date: ${dateLabel} — ${reportName}`;
+        worksheet.mergeCells(rowNumber, 1, rowNumber, colCount);
+        const subtitleRow = worksheet.getRow(rowNumber);
+        subtitleRow.height = 20;
+        subtitleRow.getCell(1).font = { bold: true, size: 10.5, color: { argb: 'FF1E293B' } };
+        subtitleRow.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };
+        rowNumber++;
+
+        const headerRow = worksheet.getRow(rowNumber);
+        headerRow.values = columns;
+        headerRow.height = 32;
+        for (let c = 1; c <= colCount; c++) {
+          const cell = headerRow.getCell(c);
+          cell.font = { bold: true, size: 9, color: { argb: 'FFFFFFFF' } };
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: HEADER_FILL } };
+          cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+          cell.border = {
+            top: { style: 'thin', color: { argb: BORDER_COLOR } },
+            left: { style: 'thin', color: { argb: BORDER_COLOR } },
+            bottom: { style: 'thin', color: { argb: BORDER_COLOR } },
+            right: { style: 'thin', color: { argb: BORDER_COLOR } },
+          };
+        }
+        rowNumber++;
+
+        for (const row of machine.rows) {
+          const excelRow = worksheet.getRow(rowNumber);
+          excelRow.height = 18;
+          const fill = rowNumber % 2 === 0 ? ALT_FILL : 'FFFFFFFF';
+          for (let c = 1; c <= colCount; c++) {
+            const cell = excelRow.getCell(c);
+            cell.value = numeric(row[c - 1] ?? '');
+            cell.font = { size: 9, color: { argb: 'FF1E293B' } };
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fill } };
+            cell.alignment = {
+              horizontal: c === 1 || c === colCount ? 'left' : 'center',
+              vertical: 'middle',
+              wrapText: true,
+            };
+            cell.border = {
+              top: { style: 'thin', color: { argb: BORDER_COLOR } },
+              left: { style: 'thin', color: { argb: BORDER_COLOR } },
+              bottom: { style: 'thin', color: { argb: BORDER_COLOR } },
+              right: { style: 'thin', color: { argb: BORDER_COLOR } },
+            };
+          }
+          rowNumber++;
+        }
+
+        worksheet.pageSetup = {
+          paperSize: 9, // A4
+          orientation: 'landscape',
+          fitToPage: true,
+          fitToWidth: 1,
+          fitToHeight: 0,
+          horizontalCentered: true,
+          margins: {
+            left: 0.25,
+            right: 0.25,
+            top: 0.5,
+            bottom: 0.6,
+            header: 0.2,
+            footer: 0.25,
+          },
+        };
+        const footerText =
+          `&L&"Calibri,Regular"&8${reportName} — Machine ${machine.machineNo} — ${dateLabel}` +
+          '&R&"Calibri,Regular"&8Page &P of &N';
+        worksheet.headerFooter.oddFooter = footerText;
+        worksheet.headerFooter.evenFooter = footerText;
+      }
+
+      const buffer = await workbook.xlsx.writeBuffer();
+      const blob = new Blob([buffer], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast.success(`Exported ${reportName} — ${dateLabel} to Excel`);
+    } catch (error) {
+      console.error(error);
+      toast.error('Failed to export the report to Excel. Please try again.');
+    }
+  };
+
+  // Report Print: mark the print as report-scoped, then let @media print show
+  // only the selected RePackingReport. The browser dialog also offers PDF.
+  const handlePrintReport = () => setPrintScope('report');
+
+  // Speed & Weight / Monthly Draw: open the native print dialog for the active
+  // view; @media print hides every other tab and uses the matching header.
+  const handlePrintOther = () => setPrintScope('other');
+
+  useEffect(() => {
+    if (!printScope) return;
+    // Wait for the print-scope class to reach the DOM before opening the dialog.
+    const timer = window.setTimeout(() => window.print(), 0);
+    const clear = () => setPrintScope(null);
+    window.addEventListener('afterprint', clear);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('afterprint', clear);
+    };
+  }, [printScope]);
+
   const [isPrinting, setIsPrinting] = useState(false);
 
   // Generates ONE landscape PDF containing all four machine reports — one
@@ -4898,8 +5173,7 @@ export const QualityControlModule: React.FC = () => {
       const store = await reportStoreForDate();
       const reports = buildReportsForAllMachines(store);
 
-      const bottleNameFor = (id: string) =>
-        bottles.find((b) => b.id === id)?.name ?? id;
+      const bottleNameFor = (id: string) => bottleNameById.get(id) ?? id;
 
       // Report header — company name + selected date and day, centred.
       const [day, month, year] = dateLabel.split('-');
@@ -4930,6 +5204,7 @@ export const QualityControlModule: React.FC = () => {
           'Pack Type',
           'Pack Size',
           'Cartons',
+          ...(showThirdPacking ? ['Pack Type', 'Pack Size', 'Cartons'] : []),
           'Bottles',
           'Pieces EFF%',
           'Remarks',
@@ -4967,14 +5242,23 @@ export const QualityControlModule: React.FC = () => {
             (e?.packing_category_2 ?? []).join(' / '),
             e?.packing_size_2 ?? '',
             e?.cartons_2 ?? '',
+            ...(showThirdPacking ? [
+              (e?.packing_category_3 ?? []).join(' / '),
+              e?.packing_size_3 ?? '',
+              e?.cartons_3 ?? '',
+            ] : []),
             calcBottlesInNos(e) || e?.bottles_in_nos || '',
-            calcEffForEntry(e, report.gobCount, report.durationByKey[key] ?? 1),
+            calcEffForEntry(
+              e,
+              report.gobCount,
+              slot ? slot.durationMinutes / 60 : report.durationByKey[key] ?? 1,
+            ),
             e?.remarks ?? '',
           ]);
         }
 
         // Day Avg / Summary row — this machine's own totals only.
-        const colCount = report.hasM ? 18 : 17;
+        const colCount = (report.hasM ? 18 : 17) + (showThirdPacking ? 3 : 0);
         const summary: any[] = new Array(colCount).fill('');
         summary[0] = {
           content: 'Day Avg / Summary',
@@ -4993,6 +5277,11 @@ export const QualityControlModule: React.FC = () => {
         wIdx++; // TYPE 2 Pack Type
         wIdx++; // TYPE 2 Pack Size
         summary[wIdx++] = report.stats.totalCartonsType2.toLocaleString();
+        if (showThirdPacking) {
+          wIdx++; // TYPE 3 Pack Type
+          wIdx++; // TYPE 3 Pack Size
+          summary[wIdx++] = report.stats.totalCartonsType3.toLocaleString();
+        }
         summary[wIdx++] = report.stats.totalBottles.toLocaleString();
         summary[wIdx++] = `${report.stats.avgEff}%`;
         body.push(summary);
@@ -5002,9 +5291,13 @@ export const QualityControlModule: React.FC = () => {
         // A4 landscape is 297mm wide; with 7.5mm side margins the available
         // width is 282mm. Both width lists sum to exactly 282mm so the header
         // and every data column stay aligned across the full page width.
-        const colWidths = report.hasM
-          ? [12, 17, 17, 37, 12, 12, 12, 14, 13, 15, 14, 13, 15, 14, 13, 13, 13, 26]
-          : [12, 17, 17, 43, 12, 12, 14, 13, 15, 14, 13, 15, 14, 13, 13, 13, 32];
+        const colWidths = showThirdPacking
+          ? (report.hasM
+            ? [12, 17, 13, 27, 12, 12, 12, 14, 13, 15, 14, 13, 15, 14, 13, 10, 9, 9, 13, 13, 12]
+            : [12, 17, 13, 31, 12, 12, 14, 13, 15, 14, 13, 15, 14, 13, 10, 9, 9, 13, 13, 20])
+          : (report.hasM
+            ? [12, 17, 17, 37, 12, 12, 12, 14, 13, 15, 14, 13, 15, 14, 13, 13, 13, 26]
+            : [12, 17, 17, 43, 12, 12, 14, 13, 15, 14, 13, 15, 14, 13, 13, 13, 32]);
 
         const columnStyles: Record<number, any> = {};
         colWidths.forEach((w, i) => {
@@ -5157,8 +5450,19 @@ export const QualityControlModule: React.FC = () => {
         doc.text(`Page ${i} of ${pageCount}`, pageW - 10, pageH - FOOTER_Y_FROM_BOTTOM, { align: 'right' });
       }
 
-      doc.save(`Production_Quality_Monitor_All_Machines_${dateKey}.pdf`);
-      toast.success('Generated PDF for all 4 machines successfully.');
+      // Machine Production Print: open the generated landscape PDF in a new
+      // tab so the browser's PDF viewer offers Print / Save as PDF directly.
+      // The unchanged production PDF is kept as the download fallback when a
+      // pop-up blocker refuses the preview window.
+      const pdfUrl = doc.output('bloburl') as string;
+      const previewWindow = window.open(pdfUrl, '_blank');
+      if (previewWindow) {
+        toast.success('Production PDF opened — use Print / Save as PDF in the preview.');
+        window.setTimeout(() => URL.revokeObjectURL(pdfUrl), 60_000);
+      } else {
+        doc.save(`Production_Quality_Monitor_All_Machines_${dateKey}.pdf`);
+        toast.success('Generated PDF for all 4 machines successfully.');
+      }
     } catch (error) {
       console.error(error);
       toast.error('Failed to generate PDF. Please try again.');
@@ -5226,9 +5530,39 @@ export const QualityControlModule: React.FC = () => {
     transition: 'border-color 0.15s',
   };
 
+  // Shared action-bar button styles — only the visible controls change per tab.
+  const actionPrintStyle: React.CSSProperties = {
+    display: 'flex', alignItems: 'center', gap: '6px', padding: '6px 14px',
+    fontSize: '12.5px', fontWeight: 500, color: '#1e293b', backgroundColor: '#ffffff',
+    border: '1px solid #d1d5db', borderRadius: '6px', cursor: 'pointer',
+    transition: 'background-color 0.15s',
+  };
+  const actionExportStyle: React.CSSProperties = {
+    display: 'flex', alignItems: 'center', gap: '6px', padding: '6px 14px',
+    fontSize: '12.5px', fontWeight: 500, color: '#ffffff', backgroundColor: '#2563eb',
+    border: 'none', borderRadius: '6px', cursor: 'pointer', transition: 'background-color 0.15s',
+  };
+  const actionSelectorStyle: React.CSSProperties = {
+    height: '30px', padding: '0 8px', fontSize: '12.5px', fontWeight: 500,
+    color: '#1e293b', backgroundColor: '#ffffff', border: '1px solid #d1d5db',
+    borderRadius: '6px', cursor: 'pointer', outline: 'none',
+  };
+
+  // The print header follows the view actually on paper.
+  const printHeaderDetail =
+    printScope === 'report' || activeMachine === 6
+      ? selectedReportType === 'sqc'
+        ? 'SQC/QC HOLD Report'
+        : 'Numbering Report'
+      : activeMachine === 5
+        ? 'Speed & Weight Report'
+        : activeMachine === 0
+          ? 'Monthly Draw Report'
+          : `Machine: No. ${activeMachine}`;
+
   return (
     <div
-      className="print-container p-4 md:p-5 max-w-[1920px] mx-auto animate-in fade-in duration-200"
+      className={`print-container p-4 md:p-5 max-w-[1920px] mx-auto animate-in fade-in duration-200${printScope ? ` printing-${printScope}` : ''}`}
       style={{
         // Stable app-like shell: header + navbar are fixed-size siblings and
         // only the content area below scrolls, so switching Machine 1-4 /
@@ -5248,6 +5582,10 @@ export const QualityControlModule: React.FC = () => {
         .qm-navbar-scroll > button, .qm-navbar-scroll > label, .qm-navbar-scroll > div { flex-shrink: 0; }
         .qm-content-scroll { scrollbar-gutter: stable; }
         .qm-table-scroll { scrollbar-gutter: stable; }
+        /* One mounted report serves the selector's export + print flows. On
+           screen it is only shown on the report tab; print shows it on demand. */
+        .report-print-container { display: none !important; }
+        .report-print-container.report-visible { display: block !important; }
         @media print {
           @page { size: A4 landscape; margin: 6mm 7.5mm; }
           body { margin: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -5261,11 +5599,18 @@ export const QualityControlModule: React.FC = () => {
           .print-header { display: block !important; margin-bottom: 3px !important; padding-bottom: 3px !important; }
           .print-header h2 { font-size: 11px !important; margin: 0 !important; }
           .print-header p { font-size: 9px !important; margin: 0 !important; }
+          /* Report print: only the selected RePackingReport reaches the page. */
+          .printing-report .qm-content-scroll > *:not(.report-print-container) { display: none !important; }
+          .printing-report .report-print-container { display: block !important; }
+          /* Every other print (machine production, Speed & Weight, Monthly
+             Draw, or Ctrl+P) prints only the currently active view. */
+          .print-container:not(.printing-report) .qm-content-scroll > *:not(.qm-active-view) { display: none !important; }
           table { font-size: 7px !important; width: 100% !important; min-width: 0 !important; table-layout: fixed !important; border-collapse: collapse !important; page-break-inside: avoid !important; break-inside: avoid !important; }
           th, td { padding: 1px 2px !important; font-size: 7px !important; line-height: 1.1 !important; }
           thead tr th { font-size: 6.5px !important; }
-          input, select, textarea { border: none !important; background: transparent !important; padding: 0 !important; font-size: 7px !important; color: #1e293b !important; -webkit-appearance: none !important; appearance: none !important; }
-          tbody button { display: none !important; }
+          input, select, textarea { border: none !important; background: transparent !important; padding: 0 !important; font-size: 7px !important; color: #1e293b !important; -webkit-appearance: none !important; appearance: none !important; box-shadow: none !important; outline: none !important; }
+          select::-ms-expand { display: none !important; }
+          tbody button, td button { display: none !important; }
           tr { page-break-inside: avoid !important; break-inside: avoid !important; page-break-after: auto; }
           thead { display: table-header-group; }
           table, tbody { page-break-inside: avoid !important; break-inside: avoid !important; }
@@ -5278,7 +5623,7 @@ export const QualityControlModule: React.FC = () => {
           {COMPANY_NAME}
         </h2>
         <p style={{ margin: '2px 0 0', fontSize: '11px', color: '#64748b' }}>
-          Date: {dateLabel} — Machine: No. {activeMachine}
+          {activeMachine === 0 ? `Month: ${monthlyDrawLabel}` : `Date: ${dateLabel}`} | {printHeaderDetail}
         </p>
       </div>
       {/* Page title row — stable Quality Module header (never scrolls away) */}
@@ -5299,40 +5644,102 @@ export const QualityControlModule: React.FC = () => {
           )}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <button
-            type="button"
-            onClick={() => setShowNavbar((v) => !v)}
-            className="flex items-center gap-1.5 h-7 px-2.5 text-xs font-medium text-[#6B7280] border border-[#E5E7EB] rounded bg-white hover:bg-[#F8FAFC] transition-colors"
-            title={showNavbar ? 'Hide navigation bar' : 'Show navigation bar'}
-          >
-            {showNavbar ? 'Hide Navbar' : 'Show Navbar'}
-            {showNavbar ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-          </button>
-          <button
-            onClick={handlePrint}
-            style={{
-              display: 'flex', alignItems: 'center', gap: '6px', padding: '6px 14px',
-              fontSize: '12.5px', fontWeight: 500, color: '#1e293b', backgroundColor: '#ffffff',
-              border: '1px solid #d1d5db', borderRadius: '6px', cursor: 'pointer',
-              transition: 'background-color 0.15s',
-            }}
-            onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f8fafc'; }}
-            onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#ffffff'; }}
-          >
-            <Printer className="w-3.5 h-3.5" /> Print
-          </button>
-          <button
-            onClick={handleExport}
-            style={{
-              display: 'flex', alignItems: 'center', gap: '6px', padding: '6px 14px',
-              fontSize: '12.5px', fontWeight: 500, color: '#ffffff', backgroundColor: '#2563eb',
-              border: 'none', borderRadius: '6px', cursor: 'pointer', transition: 'background-color 0.15s',
-            }}
-            onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#1d4ed8'; }}
-            onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#2563eb'; }}
-          >
-            <Download className="w-3.5 h-3.5" /> Export
-          </button>
+          {/* Re-Packing Report tab: selector + report Print / Export only. */}
+          {activeMachine === 6 && (
+            <>
+              <select
+                aria-label="Select report for print and export"
+                value={selectedReportType}
+                onChange={(e) => setSelectedReportType(e.target.value as 'sqc' | 'numbering')}
+                title="Select report for Print and Export"
+                style={actionSelectorStyle}
+              >
+                <option value="sqc">SQC/QC HOLD Report</option>
+                <option value="numbering">Numbering Report</option>
+              </select>
+              <button
+                onClick={handlePrintReport}
+                title={`Print ${selectedReportType === 'sqc' ? 'SQC/QC HOLD' : 'Numbering'} Report`}
+                style={actionPrintStyle}
+                onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f8fafc'; }}
+                onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#ffffff'; }}
+              >
+                <Printer className="w-3.5 h-3.5" /> Print
+              </button>
+              <button
+                onClick={handleExportReport}
+                title={`Export ${selectedReportType === 'sqc' ? 'SQC/QC HOLD' : 'Numbering'} Report to Excel`}
+                style={actionExportStyle}
+                onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#1d4ed8'; }}
+                onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#2563eb'; }}
+              >
+                <Download className="w-3.5 h-3.5" /> Export
+              </button>
+            </>
+          )}
+
+          {/* Machine 1–4 tabs: production Print / Export only. */}
+          {activeMachine >= 1 && activeMachine <= 4 && (
+            <>
+              <button
+                onClick={handlePrint}
+                disabled={isPrinting}
+                title="Print / Save the machine production PDF"
+                style={{ ...actionPrintStyle, cursor: isPrinting ? 'wait' : 'pointer' }}
+                onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f8fafc'; }}
+                onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#ffffff'; }}
+              >
+                <Printer className="w-3.5 h-3.5" /> {isPrinting ? 'Preparing PDF…' : 'Print'}
+              </button>
+              <button
+                onClick={handleExport}
+                title="Export all 4 machines to Excel"
+                style={actionExportStyle}
+                onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#1d4ed8'; }}
+                onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#2563eb'; }}
+              >
+                <Download className="w-3.5 h-3.5" /> Export
+              </button>
+            </>
+          )}
+
+          {/* Speed & Weight / Monthly Draw: print + export. */}
+          {(activeMachine === 5 || activeMachine === 0) && (
+            <>
+              <button
+                onClick={handlePrintOther}
+                title={`Print ${activeMachine === 5 ? 'Speed & Weight' : 'Monthly Draw'} Report`}
+                style={actionPrintStyle}
+                onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f8fafc'; }}
+                onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#ffffff'; }}
+              >
+                <Printer className="w-3.5 h-3.5" /> Print
+              </button>
+              <button
+                onClick={() => {
+                  if (activeMachine === 5) {
+                    if (!dswrExportRef.current) {
+                      toast.error('Speed & Weight report is not ready yet.');
+                      return;
+                    }
+                    dswrExportRef.current.exportCsv();
+                  } else {
+                    if (!amrExportRef.current) {
+                      toast.error('Monthly Draw report is not ready yet.');
+                      return;
+                    }
+                    amrExportRef.current.exportCsv();
+                  }
+                }}
+                title={`Export ${activeMachine === 5 ? 'Speed & Weight' : 'Monthly Draw'} to Excel`}
+                style={actionExportStyle}
+                onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#1d4ed8'; }}
+                onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#2563eb'; }}
+              >
+                <Download className="w-3.5 h-3.5" /> Export
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -5403,8 +5810,7 @@ export const QualityControlModule: React.FC = () => {
         })}
       </div> */}
 
-      {/* Stable navigation bar — fixed-size sibling, never affected by content height */}
-      {showNavbar && (
+      {/* Stable navigation bar — always visible, fixed-size sibling, never affected by content height */}
       <div className="no-print qm-navbar-stable" style={{ flexShrink: 0, width: '100%', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box', backgroundColor: C.white, border: `1px solid ${C.border}`, borderRadius: '10px', boxShadow: '0 1px 4px rgba(0,0,0,0.05)', overflow: 'hidden' }}>
         {/* Machine tabs + date navigation (constant height regardless of selection) */}
         <div className="no-print qm-navbar-scroll" style={{ display: 'flex', alignItems: 'center', padding: '0 8px', backgroundColor: '#f8fafc', gap: '2px', flexShrink: 0, width: '100%', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box', minHeight: '57px', flexWrap: 'nowrap', overflowX: 'auto', overflowY: 'hidden' }}>
@@ -5440,44 +5846,44 @@ export const QualityControlModule: React.FC = () => {
                other nav buttons). Both open the Re-Packing Report (machine
                view 6) and select its layout. */}
            <button
-            onClick={() => { setRepLayout('sqc'); setActiveMachine(6); }}
+            onClick={() => { setSelectedReportType('sqc'); setActiveMachine(6); }}
             style={{
               padding: '7px 18px',
               margin: '8px 4px',
               fontSize: '13px',
-              fontWeight: activeMachine === 6 && repLayout === 'sqc' ? 600 : 400,
-              color: activeMachine === 6 && repLayout === 'sqc' ? '#ffffff' : C.textMuted,
-              backgroundColor: activeMachine === 6 && repLayout === 'sqc' ? '#2563eb' : 'transparent',
-              border: `1px solid ${activeMachine === 6 && repLayout === 'sqc' ? '#2563eb' : C.border}`,
+              fontWeight: activeMachine === 6 && selectedReportType === 'sqc' ? 600 : 400,
+              color: activeMachine === 6 && selectedReportType === 'sqc' ? '#ffffff' : C.textMuted,
+              backgroundColor: activeMachine === 6 && selectedReportType === 'sqc' ? '#2563eb' : 'transparent',
+              border: `1px solid ${activeMachine === 6 && selectedReportType === 'sqc' ? '#2563eb' : C.border}`,
               borderRadius: '6px',
               cursor: 'pointer',
               transition: 'all 0.15s',
               outline: 'none',
               whiteSpace: 'nowrap',
             }}
-            onMouseEnter={(e) => { if (!(activeMachine === 6 && repLayout === 'sqc')) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
-            onMouseLeave={(e) => { if (!(activeMachine === 6 && repLayout === 'sqc')) e.currentTarget.style.backgroundColor = 'transparent'; }}
+            onMouseEnter={(e) => { if (!(activeMachine === 6 && selectedReportType === 'sqc')) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
+            onMouseLeave={(e) => { if (!(activeMachine === 6 && selectedReportType === 'sqc')) e.currentTarget.style.backgroundColor = 'transparent'; }}
           >
             SQC/QC HOLD
           </button>
            <button
-            onClick={() => { setRepLayout('numbering'); setActiveMachine(6); }}
+            onClick={() => { setSelectedReportType('numbering'); setActiveMachine(6); }}
             style={{
               padding: '7px 18px',
               margin: '8px 4px',
               fontSize: '13px',
-              fontWeight: activeMachine === 6 && repLayout === 'numbering' ? 600 : 400,
-              color: activeMachine === 6 && repLayout === 'numbering' ? '#ffffff' : C.textMuted,
-              backgroundColor: activeMachine === 6 && repLayout === 'numbering' ? '#2563eb' : 'transparent',
-              border: `1px solid ${activeMachine === 6 && repLayout === 'numbering' ? '#2563eb' : C.border}`,
+              fontWeight: activeMachine === 6 && selectedReportType === 'numbering' ? 600 : 400,
+              color: activeMachine === 6 && selectedReportType === 'numbering' ? '#ffffff' : C.textMuted,
+              backgroundColor: activeMachine === 6 && selectedReportType === 'numbering' ? '#2563eb' : 'transparent',
+              border: `1px solid ${activeMachine === 6 && selectedReportType === 'numbering' ? '#2563eb' : C.border}`,
               borderRadius: '6px',
               cursor: 'pointer',
               transition: 'all 0.15s',
               outline: 'none',
               whiteSpace: 'nowrap',
             }}
-            onMouseEnter={(e) => { if (!(activeMachine === 6 && repLayout === 'numbering')) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
-            onMouseLeave={(e) => { if (!(activeMachine === 6 && repLayout === 'numbering')) e.currentTarget.style.backgroundColor = 'transparent'; }}
+            onMouseEnter={(e) => { if (!(activeMachine === 6 && selectedReportType === 'numbering')) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
+            onMouseLeave={(e) => { if (!(activeMachine === 6 && selectedReportType === 'numbering')) e.currentTarget.style.backgroundColor = 'transparent'; }}
           >
             NUMBERING
           </button>
@@ -5539,7 +5945,7 @@ export const QualityControlModule: React.FC = () => {
           </div>
           <div style={{ flex: '1 0 auto', minWidth: '8px' }} />
 
-          {/* Date filter — pick any date directly (shared by HRP + Speed & Weight) */}
+          {/* Date filter — day picker for day tabs, month selector for Monthly Draw */}
             <label
               style={{
                 display: 'flex', alignItems: 'center', gap: '5px', padding: '3px 8px',
@@ -5550,22 +5956,37 @@ export const QualityControlModule: React.FC = () => {
               }}
               onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
               onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = C.white; }}
-              title={dateLabel}
+              title={activeMachine === 0 ? monthlyDrawLabel : dateLabel}
             >
               <CalendarDays className="w-3.5 h-3.5" />
-              <input
-                type="date"
-                value={dateKey}
-                onChange={(e) => pickDate(e.target.value)}
-                style={{
-                  border: 'none', outline: 'none', background: 'transparent',
-                  fontSize: '12px', fontWeight: 600, color: '#1e293b',
-                  padding: '2px 0', cursor: 'pointer',
-                }}
-              />
+              {activeMachine === 0 ? (
+                <input
+                  type="month"
+                  aria-label="Select Month"
+                  value={monthlyDrawMonth}
+                  onChange={(e) => { if (/^\d{4}-\d{2}$/.test(e.target.value)) setMonthlyDrawMonth(e.target.value); }}
+                  style={{
+                    border: 'none', outline: 'none', background: 'transparent',
+                    fontSize: '12px', fontWeight: 600, color: '#1e293b',
+                    padding: '2px 0', cursor: 'pointer',
+                  }}
+                />
+              ) : (
+                <input
+                  type="date"
+                  value={dateKey}
+                  onChange={(e) => pickDate(e.target.value)}
+                  style={{
+                    border: 'none', outline: 'none', background: 'transparent',
+                    fontSize: '12px', fontWeight: 600, color: '#1e293b',
+                    padding: '2px 0', cursor: 'pointer',
+                  }}
+                />
+              )}
             </label>
 
-          {/* Date navigation */}
+          {/* Date navigation (hidden for Monthly Draw month view) */}
+          {activeMachine !== 0 && (
           <div style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '0 6px' }}>
             <button
               onClick={() => shiftDate(-1)}
@@ -5578,10 +5999,8 @@ export const QualityControlModule: React.FC = () => {
               onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
               onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
             >
-              <span style={{ fontSize: '14px', lineHeight: 1 }}>‹</span> Previous Day
+              <span style={{ fontSize: '14px', lineHeight: 1 }}>&lt;</span> Previous Day
             </button>
-
-            
 
             <button
               onClick={() => setNavDate(new Date())}
@@ -5611,18 +6030,18 @@ export const QualityControlModule: React.FC = () => {
               onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
               onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
             >
-              Next Day <span style={{ fontSize: '14px', lineHeight: 1 }}>›</span>
+              Next Day <span style={{ fontSize: '14px', lineHeight: 1 }}>&gt;</span>
             </button>
           </div>
+          )}
         </div>
       </div>
-      )}
 
       {/* Scrollable / dynamic content area — only this region changes size/scrolls */}
-      <div className="qm-content-scroll" style={{ flex: 1, minHeight: 0, minWidth: 0, width: '100%', maxWidth: '100%', boxSizing: 'border-box', overflow: 'auto', marginTop: showNavbar ? '12px' : '0', display: 'flex', flexDirection: 'column', gap: '12px', paddingBottom: '4px' }}>
+      <div className="qm-content-scroll" style={{ flex: 1, minHeight: 0, minWidth: 0, width: '100%', maxWidth: '100%', boxSizing: 'border-box', overflow: 'auto', marginTop: '12px', display: 'flex', flexDirection: 'column', gap: '12px', paddingBottom: '4px' }}>
 
         {activeMachine >= 1 && activeMachine <= 4 && (
-        <div className="qm-table-card" style={{ backgroundColor: C.white, border: `1px solid ${C.border}`, borderRadius: '10px', boxShadow: '0 1px 4px rgba(0,0,0,0.05)', overflow: 'clip', flexShrink: 0, minWidth: hasM ? '1278px' : '1218px', width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}>
+        <div className="qm-table-card qm-production-print-target qm-active-view" style={{ backgroundColor: C.white, border: `1px solid ${C.border}`, borderRadius: '10px', boxShadow: '0 1px 4px rgba(0,0,0,0.05)', overflow: 'clip', flexShrink: 0, minWidth: `${(hasM ? 1278 : 1218) + (showThirdPacking ? 114 : 0)}px`, width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}>
         {/* Table — no scroll container in this chain: the sticky header must
             resolve against .qm-content-scroll (the module's single scrollport),
             so it stays pinned for the whole 24-hour table and only disappears
@@ -5636,7 +6055,7 @@ export const QualityControlModule: React.FC = () => {
     maxWidth: '100%',
     boxSizing: 'border-box'
   }}
->          <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: hasM ? '1276px' : '1216px' }}>
+>          <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: `${(hasM ? 1276 : 1216) + (showThirdPacking ? 114 : 0)}px` }}>
             <thead className="qm-sticky-head">
               <tr style={{ backgroundColor: C.headerBg, height: QM_HEAD_ROW1_H }}>
                 <th rowSpan={2} style={{ ...stickyThStyle(0), width: '48px', borderBottom: `2px solid ${C.border}`, padding: '9px 4px' }}>Shift</th>
@@ -5677,15 +6096,80 @@ export const QualityControlModule: React.FC = () => {
                 <th colSpan={hasM ? 3 : 2} style={{ ...stickyThStyle(0), borderBottom: `1px solid ${C.border}` }}>Weight (gms)</th>
                 <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', borderBottom: `2px solid ${C.border}`, color: '#475569' }}>Avg</th>
                 <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', borderBottom: `2px solid ${C.border}` }}>{'Speed\n/Min'}</th>
-                <th rowSpan={2} style={{ ...stickyThStyle(0), width: '34px', backgroundColor: '#f8fbff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nType'}</th>
-                <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fbff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nSize'}</th>
-                <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fbff', borderBottom: `2px solid ${C.border}` }}>Cartons</th>
                 <th rowSpan={2} style={{ ...stickyThStyle(0), width: '34px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nType'}</th>
                 <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nSize'}</th>
                 <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>Cartons</th>
+                <th rowSpan={2} style={{ ...stickyThStyle(0), width: '34px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nType'}</th>
+                <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nSize'}</th>
+                <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>Cartons</th>
+                {showThirdPacking && (
+                  <>
+                    <th rowSpan={2} style={{ ...stickyThStyle(0), width: '34px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nType'}</th>
+                    <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nSize'}</th>
+                    <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>Cartons</th>
+                  </>
+                )}
                 <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', borderBottom: `2px solid ${C.border}` }}>{'Bottles\nin Pieces'}</th>
                 <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', borderBottom: `2px solid ${C.border}` }}>Pieces EFF%</th>
-                <th rowSpan={2} style={{ ...stickyThStyle(0), width: '160px', textAlign: 'left', borderBottom: `2px solid ${C.border}` }}>Remarks</th>
+                <th rowSpan={2} style={{ ...stickyThStyle(0), width: '160px', textAlign: 'left', borderBottom: `2px solid ${C.border}` }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <span>Remarks</span>
+                    <span style={{ position: 'relative', display: 'inline-flex' }}>
+                      <button
+                        type="button"
+                        onClick={() => setShowThirdPacking((v) => !v)}
+                        aria-label={showThirdPacking ? 'Hide third packing columns' : 'Show third packing columns'}
+                        aria-pressed={showThirdPacking}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          width: '20px',
+                          height: '20px',
+                          padding: 0,
+                          backgroundColor: 'transparent',
+                          border: 'none',
+                          borderRadius: '4px',
+                          color: '#64748b',
+                          cursor: 'pointer',
+                          lineHeight: 1,
+                        }}
+                        onMouseEnter={(e) => {
+                          e.currentTarget.style.backgroundColor = '#e2e8f0';
+                          setThirdPackingToggleHovered(true);
+                        }}
+                        onMouseLeave={(e) => {
+                          e.currentTarget.style.backgroundColor = 'transparent';
+                          setThirdPackingToggleHovered(false);
+                        }}
+                      >
+                        {showThirdPacking ? <EyeOff size={14} strokeWidth={2} /> : <Eye size={14} strokeWidth={2} />}
+                      </button>
+                      {thirdPackingToggleHovered && (
+                        <span
+                          style={{
+                            position: 'absolute',
+                            top: '100%',
+                            right: 0,
+                            marginTop: '4px',
+                            padding: '2px 6px',
+                            backgroundColor: '#1e293b',
+                            color: '#ffffff',
+                            fontSize: '10px',
+                            fontWeight: 500,
+                            lineHeight: 1.4,
+                            borderRadius: '4px',
+                            whiteSpace: 'nowrap',
+                            pointerEvents: 'none',
+                            zIndex: 10,
+                          }}
+                        >
+                          {showThirdPacking ? 'hide 3rd packing' : 'show third packing'}
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                </th>
               </tr>
               <tr style={{ backgroundColor: C.headerBg }}>
                 <th style={{ ...stickyThStyle(QM_HEAD_ROW2_TOP), width: '50px', fontSize: '10px', borderBottom: `2px solid ${C.border}`, color: '#475569' }}>F</th>
@@ -5740,13 +6224,16 @@ export const QualityControlModule: React.FC = () => {
                       displayTime={displayTime}
                       productionTime={productionTime}
                       showProductionTime={showProductionTimeline}
+                      showThirdPacking={showThirdPacking}
                       isSplitRow={split}
                       // Same dynamic check for EVERY row — including the first
                       // row. The interval comes from the Lehr-Out-adjusted
                       // timeline slot, so no time/key/index is special-cased.
                       canSplit={(slot?.durationMinutes ?? 0) > 0}
                       rowSpan={shiftBlockCounts[shiftIdx] ?? 8}
-                      durationHours={durationByKey[time] ?? 1}
+                      durationHours={
+                        slot ? slot.durationMinutes / 60 : durationByKey[time] ?? 1
+                      }
                       periodStart={slot?.start ?? entry?.period_start ?? prevKey}
                       periodEnd={slot?.end ?? entry?.period_end ?? time}
                       onSplit={openSplitDialog}
@@ -5814,6 +6301,15 @@ export const QualityControlModule: React.FC = () => {
                 <td style={{ padding: '8px 10px', textAlign: 'center', fontWeight: 700, color: '#1e293b', fontSize: '13px', borderRight: `1px solid ${C.border}` }}>
                   {stats.totalCartonsType2.toLocaleString()}
                 </td>
+                {showThirdPacking && (
+                  <>
+                    <td style={{ padding: '8px 6px', borderRight: `1px solid ${C.border}` }} />
+                    <td style={{ padding: '8px 6px', borderRight: `1px solid ${C.border}` }} />
+                    <td style={{ padding: '8px 10px', textAlign: 'center', fontWeight: 700, color: '#1e293b', fontSize: '13px', borderRight: `1px solid ${C.border}` }}>
+                      {stats.totalCartonsType3.toLocaleString()}
+                    </td>
+                  </>
+                )}
                 <td style={{ padding: '8px 10px', textAlign: 'center', fontWeight: 700, color: '#1e293b', fontSize: '13px', borderRight: `1px solid ${C.border}` }}>
                   {stats.totalBottles.toLocaleString()}
                 </td>
@@ -5846,7 +6342,7 @@ export const QualityControlModule: React.FC = () => {
                     Lock
                   </div>
                 </td>
-                <td colSpan={(hasM ? 17 : 16) - (showProductionTimeline ? 0 : 1)} style={{ padding: '8px 10px', fontSize: '11.5px', fontWeight: columnLocked ? 600 : 400, color: columnLocked ? '#b91c1c' : '#94a3b8' }}>
+                <td colSpan={(hasM ? 17 : 16) - (showProductionTimeline ? 0 : 1) + (showThirdPacking ? 3 : 0)} style={{ padding: '8px 10px', fontSize: '11.5px', fontWeight: columnLocked ? 600 : 400, color: columnLocked ? '#b91c1c' : '#94a3b8' }}>
                   {columnLocked ? 'Column locked — row checkboxes cannot be changed.' : ''}
                 </td>
               </tr>
@@ -5857,17 +6353,32 @@ export const QualityControlModule: React.FC = () => {
         )}
 
         {activeMachine >= 1 && activeMachine <= 4 && (
-          <QualityReport
-            date={navDate}
-            dayAvgSummaryEffByMachine={dayAvgSummaryEffByMachine}
-          />
+          <QualityReport date={navDate} />
         )}
 
-        {activeMachine === 5 && <DailyMcSpeedWeightReport date={navDate} />}
+        {activeMachine === 5 && (
+          <div className="qm-active-view">
+            <DailyMcSpeedWeightReport ref={dswrExportRef} date={navDate} />
+          </div>
+        )}
 
-        {activeMachine === 6 && <RePackingReport date={navDate} layout={repLayout} />}
+        {activeMachine === 0 && (
+          <div className="qm-active-view">
+            <AllMachineReport ref={amrExportRef} date={navDate} monthValue={monthlyDrawMonth} />
+          </div>
+        )}
 
-        {activeMachine === 0 && <AllMachineReport date={navDate} />}
+        {/* One report instance serves all three flows: the report tab shows it
+            normally, the selector's export reads its on-screen rows, and a
+            report print shows only this container via @media print. */}
+        <div className={`report-print-container qm-active-view${activeMachine === 6 ? ' report-visible' : ''}`}>
+          <RePackingReport
+            date={navDate}
+            layout={selectedReportType}
+            canEdit={canEdit}
+            onExportDataReady={handleReportDataReady}
+          />
+        </div>
 
       </div>
 

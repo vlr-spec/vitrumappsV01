@@ -17,6 +17,15 @@
  * existing endpoint and, whenever it is unavailable, falls back to rows derived
  * from the same hourly records the report above already loaded.
  *
+ * Its seven packaging columns are a read-only grouping of that same selected
+ * date's hourly records by machine + Job ID + bottle and by
+ * (pack type, pack size): cartons and packSize × cartons are summed for each
+ * line and stacked in aligned rows. The Overall Pack Type / Overall Cartons /
+ * Overall Total columns repeat that grouping cumulatively from each job's
+ * true start date, folding in earlier days fetched through the SAME
+ * qualityRepository.load() endpoint (cached per component session). No new
+ * endpoint, schema or production/efficiency calculation changes.
+ *
  * Print and Refresh are read-only affordances on top of the same data: Print
  * sends only this report to the printer, Refresh re-reads the same date through
  * the same qualityRepository call. Neither touches the report's calculations,
@@ -162,15 +171,47 @@ const parseNum = (v?: string | null): number => {
 };
 
 /**
+ * Bottles of one packaging group (TYPE 1, TYPE 2, or TYPE 3). null means the
+ * group was never filled in; an empty/null pack size or carton count
+ * contributes 0 when the other field of the group is present. This mirrors the
+ * Quality Monitor's "Bottles in Nos." cell, where Pack Type 2 and Pack Type 3
+ * are added to Pack Type 1 rather than omitted.
+ */
+const packagingBottles = (
+  packSizeRaw?: string | null,
+  cartonsRaw?: string | null
+): number | null => {
+  if (packSizeRaw === undefined && cartonsRaw === undefined) return null;
+  const cartons = parseInt(cartonsRaw ?? '', 10);
+  if (Number.isFinite(cartons) && cartons === 0) return 0;
+  const packSize = parseInt(packSizeRaw ?? '', 10);
+  if (Number.isFinite(packSize) && packSize > 0 && Number.isFinite(cartons) && cartons >= 0) {
+    return packSize * cartons;
+  }
+  return null;
+};
+
+/**
  * Actual production of one hourly HPR record, in bottles — the same
- * "Bottles in Nos." value the Quality Module shows (packing size × cartons),
- * falling back to the stored bottles_in_nos column.
+ * "Bottles in Nos." value the Quality Module shows:
+ *
+ *   total bottles = (packing_size × cartons) + (packing_size_2 × cartons_2)
+ *                 + (packing_size_3 × cartons_3)
+ *
+ * with missing/empty Pack Type 2/3 fields treated as 0. The stored
+ * bottles_in_nos column is used only when no packaging group has a
+ * usable entry (legacy rows). Both the Machine Wise report and the
+ * Shift Efficiency % table use this one helper, so their actual production
+ * and every efficiency derived from it stay in sync without overrides.
  */
 const hourlyUnits = (e?: QualityHourlyEntry | null): number => {
   if (!e) return 0;
-  const ps = parseInt(e.packing_size ?? '', 10);
-  const ct = parseInt(e.cartons ?? '', 10);
-  if (ps > 0 && ct > 0) return ps * ct;
+  const type1 = packagingBottles(e.packing_size, e.cartons);
+  const type2 = packagingBottles(e.packing_size_2, e.cartons_2);
+  const type3 = packagingBottles(e.packing_size_3, e.cartons_3);
+  if (type1 !== null || type2 !== null || type3 !== null) {
+    return (type1 ?? 0) + (type2 ?? 0) + (type3 ?? 0);
+  }
   const stored = parseInt(e.bottles_in_nos ?? '', 10);
   return Number.isFinite(stored) && stored > 0 ? stored : 0;
 };
@@ -178,9 +219,10 @@ const hourlyUnits = (e?: QualityHourlyEntry | null): number => {
 /**
  * ACTUAL produced bottles of one entry for the Job-wise Production Summary —
  * mirrors the backend's _entry_units(): the stored combined "Bottles in Nos."
- * (TYPE 1 + TYPE 2), with TYPE 1 packing size × cartons only as a legacy
- * fallback. Never the packed-carton quantity. Used by the local fallback when
- * the jobs endpoint is unavailable, so it stays consistent with the endpoint.
+ * (TYPE 1 + TYPE 2 + TYPE 3), falling back to the same combined pack-size ×
+ * cartons calculation. Never the packed-carton quantity. Used by the local
+ * fallback when the jobs endpoint is unavailable, so it stays consistent with
+ * the endpoint.
  */
 const jobEntryUnits = (e?: QualityHourlyEntry | null): number => {
   const stored = parseInt(e?.bottles_in_nos ?? '', 10);
@@ -207,6 +249,15 @@ const calcUnitEfficiency = (actualUnits: number, expectedUnits: number): number 
   const efficiency = (actual / expected) * 100;
   return Number.isFinite(efficiency) ? efficiency : null;
 };
+
+/**
+ * Efficiency of a Machine Total summary row — always the direct ratio of its
+ * own aggregated actual units to its own aggregated As-Per-Speed units
+ * (shift columns use that shift's two totals). No target means 0%, never an
+ * average of the underlying hourly/job percentages.
+ */
+const summaryEfficiency = (actualUnits: number, targetUnits: number): number =>
+  targetUnits > 0 ? (actualUnits / targetUnits) * 100 : 0;
 
 /**
  * Weight Efficiency % — draw based only.
@@ -650,8 +701,7 @@ interface JobSourceRow {
 interface JobWiseRow {
   key: string;
   machineNo: number;
-  /** Bottle id of the day segment — part of the row key so two bottles sharing
-   *  one job id still render as separate rows, never merged. Display only. */
+  /** Bottle id of this (machine, job, bottle) summary row. */
   bottleId: string;
   itemName: string;
   /** Packing name mapped to the row's configured/parent bottle (read-only). */
@@ -659,8 +709,17 @@ interface JobWiseRow {
   dateText: string;
   timeText: string;
   startSort: Date;
+  /** Production to Date: Overall Total, or raw units when no carton lines exist. */
   units: number;
-  /** All hourly remarks of this machine + Job ID, numbered in timeline order. */
+  /** `(machineNo, jobId, bottleId)` identity. */
+  packKey: string;
+  /** ISO calendar date of the job's true start. */
+  startKey: string;
+  /** Stacked (pack type, pack size) breakdown for the selected date. */
+  todayBreakdown: JobPackLine[];
+  /** Cumulative (pack type, pack size) breakdown for [startKey, dateKey]. */
+  overallBreakdown: JobPackLine[];
+  /** Selected-date remarks for this job, numbered. */
   remark: string;
 }
 
@@ -781,6 +840,189 @@ const jobStartLabels = (dayHourly: QualityDayHourly): Map<string, string> => {
   return out;
 };
 
+/** One aligned line of the job-wise packaging cells — a (pack type, pack size) combination. */
+interface JobPackLine {
+  packType: string;
+  packSize: number;
+  cartons: number;
+  /** packSize × cartons, summed across every entry of this line. */
+  totalBottles: number;
+}
+
+/** One active job identity on the selected production date. */
+interface JobWiseJobCandidate {
+  key: string;
+  machineNo: number;
+  jobId: string;
+  bottleId: string;
+  /** ISO calendar date of the job's true start, clamped to `dateKey`. */
+  startKey: string;
+  /** Timezone-free start stamp used for Date of Starting display only. */
+  startDate: Date;
+}
+
+/** Parse the backend's `YYYY-MM-DD[T HH:mm...]` stamp without timezone shifting. */
+const parseJobStartStamp = (raw: string | null | undefined): Date | null => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2}))?/.exec(
+    String(raw ?? '').trim()
+  );
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = match[4] ? Number(match[4]) : 0;
+  const minute = match[5] ? Number(match[5]) : 0;
+  const parsed = new Date(year, month - 1, day, hour, minute);
+  if (
+    Number.isNaN(parsed.getTime()) ||
+    parsed.getFullYear() !== year ||
+    parsed.getMonth() !== month - 1 ||
+    parsed.getDate() !== day
+  ) return null;
+  return parsed;
+};
+
+/** ISO dates from startKey to endKey inclusive (calendar dates only). */
+const isoDatesInRange = (startKey: string, endKey: string): string[] => {
+  const [sy, sm, sd] = startKey.split('-').map(Number);
+  const [ey, em, ed] = endKey.split('-').map(Number);
+  const start = new Date(sy, sm - 1, sd);
+  const end = new Date(ey, em - 1, ed);
+  if (
+    ![sy, sm, sd, ey, em, ed].every(Number.isFinite) ||
+    Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start > end
+  ) return [];
+  const out: string[] = [];
+  const cursor = new Date(start.getTime());
+  while (cursor <= end) {
+    out.push(toIso(cursor));
+    cursor.setDate(cursor.getDate() + 1);
+  }
+  return out;
+};
+
+/** Start label of a slot: its stored period_start, otherwise the previous slot boundary. */
+const jobSlotStartLabel = (
+  ordered: string[],
+  orderedIndex: number,
+  entry: QualityHourlyEntry
+): string => {
+  const periodStart = (entry.period_start ?? '').trim();
+  if (periodStart) return periodStart;
+  return orderedIndex > 0 ? ordered[orderedIndex - 1] : ordered[orderedIndex];
+};
+
+/**
+ * Active `(machineNo, jobId, bottleId)` jobs with a meaningful row on dateKey.
+ * This is the only source of which jobs are shown: job_id defines membership,
+ * with no changeover-time or bottle-run guessing.
+ */
+const activeJobTriplesOnDay = (
+  dayHourly: QualityDayHourly
+): Map<string, { machineNo: number; jobId: string; bottleId: string }> => {
+  const active = new Map<string, { machineNo: number; jobId: string; bottleId: string }>();
+  for (const machineNo of MACHINE_NOS) {
+    const byTime = dayHourly[String(machineNo)] ?? {};
+    for (const key of getReportOrderedKeys(byTime)) {
+      const entry = byTime[key];
+      if (!entry || !hasMeaningfulData(entry)) continue;
+      const jobId = entryJob(entry);
+      const bottleId = entryBottle(entry);
+      if (!jobId || !bottleId) continue;
+      const mapKey = `${machineNo}|${jobId}|${bottleId}`;
+      if (!active.has(mapKey)) active.set(mapKey, { machineNo, jobId, bottleId });
+    }
+  }
+  return active;
+};
+
+/**
+ * Job-wise candidates: API rows filtered to triples active on dateKey, with
+ * a dayHourly-derived fallback when the job endpoint has no usable row.
+ */
+const buildJobWiseCandidates = (
+  dateKey: string,
+  dayHourly: QualityDayHourly,
+  jobRows: QualityJobRow[],
+  jobRowsOk: boolean
+): JobWiseJobCandidate[] => {
+  const active = activeJobTriplesOnDay(dayHourly);
+  if (active.size === 0) return [];
+
+  const labels = jobStartLabels(dayHourly);
+  const fallbackStart = (key: string): Date =>
+    parseSlotDate(dateKey, labels.get(key) ?? '') ?? new Date(`${dateKey}T00:00:00`);
+
+  const makeCandidate = (
+    key: string,
+    machineNo: number,
+    jobId: string,
+    bottleId: string,
+    rawStart: string | null | undefined
+  ): JobWiseJobCandidate => {
+    const parsed = parseJobStartStamp(rawStart);
+    let startDate = parsed ?? fallbackStart(key);
+    let startKey = toIso(startDate);
+    // A malformed future start must never pull entries beyond the report date.
+    if (startKey > dateKey) {
+      startKey = dateKey;
+      startDate = new Date(`${dateKey}T00:00:00`);
+    }
+    return { key, machineNo, jobId, bottleId, startKey, startDate };
+  };
+
+  if (jobRowsOk) {
+    const fromApi = new Map<string, JobWiseJobCandidate>();
+    for (const row of jobRows) {
+      const machineNo = Number(row.machine_no);
+      const jobId = String(row.job_id ?? '').trim();
+      const bottleId = String(row.bottle_id ?? '').trim();
+      if (!jobId || !bottleId) continue;
+      const key = `${machineNo}|${jobId}|${bottleId}`;
+      if (!active.has(key)) continue;
+      fromApi.set(key, makeCandidate(key, machineNo, jobId, bottleId, row.job_start_time));
+    }
+    if (fromApi.size > 0) return [...fromApi.values()];
+  }
+
+  return [...active.entries()].map(([key, job]) =>
+    makeCandidate(key, job.machineNo, job.jobId, job.bottleId, null)
+  );
+};
+
+/** Add one slot's (packType, packSize) carton/bottle totals to a job breakdown. */
+const accumulatePackLinesFromEntry = (lines: JobPackLine[], entry: QualityHourlyEntry): void => {
+  const addGroup = (
+    types: string[] | undefined,
+    sizeRaw: string | undefined,
+    cartonsRaw: string | undefined
+  ): void => {
+    const cartons = parseInt(String(cartonsRaw ?? ''), 10);
+    if (!Number.isFinite(cartons) || cartons <= 0) return;
+    const parsedSize = parseInt(String(sizeRaw ?? ''), 10);
+    const packSize = Number.isFinite(parsedSize) && parsedSize > 0 ? parsedSize : 0;
+    const names = [...new Set(
+      (Array.isArray(types) ? types : [])
+        .map((t) => String(t ?? '').trim())
+        .filter((t) => t.length > 0)
+    )];
+    if (names.length === 0) return;
+    for (const packType of names) {
+      const existing = lines.find((line) => line.packType === packType && line.packSize === packSize);
+      const bottles = packSize * cartons;
+      if (existing) {
+        existing.cartons += cartons;
+        existing.totalBottles += bottles;
+      } else {
+        lines.push({ packType, packSize, cartons, totalBottles: bottles });
+      }
+    }
+  };
+  addGroup(entry.packing_category, entry.packing_size, entry.cartons);
+  addGroup(entry.packing_category_2, entry.packing_size_2, entry.cartons_2);
+  addGroup(entry.packing_category_3, entry.packing_size_3, entry.cartons_3);
+};
+
 // ─── Shift-Wise Efficiency Report ─────────────────────────────
 /** One machine's row of the Shift-Wise Efficiency Report
 . */
@@ -792,8 +1034,20 @@ interface ShiftWiseRow {
   targetUnits: number[];
   /** Efficiency % of each shift = actual units ÷ As-Per-Speed target units × 100. */
   efficiency: (number | null)[];
-  /** The machine's exact DAY AVG / SUMMARY PIECES EFF% value, or null when absent. */
-  overallEff: number | null;
+  /** Overall EFF% = summed actual units ÷ summed As-Per-Speed units × 100. */
+  overallEff: number;
+}
+
+/** One (machine, job/bottle) row of the Shift Wise Cartons table — shift 1..3 breakdowns. */
+interface ShiftWiseCartonsRow {
+  key: string;
+  machineNo: number;
+  /** Packed bottle name that ran for this job/bottle on the selected date. */
+  bottleName: string;
+  /** [shift 1, shift 2, shift 3] stacked (pack type, pack size) carton lines. */
+  shifts: JobPackLine[][];
+  /** First appearance order of this job/bottle within the selected date. */
+  firstOrder: number;
 }
 
 /**
@@ -806,12 +1060,13 @@ interface ShiftWiseRow {
 const fmtPctWhole = (n: number | null): string =>
   (n === null ? '—' : `${n.toFixed(1)}%`);
 
-/** Parse the monitor's already-formatted Day Avg / Summary PIECES EFF% value. */
-const parseSummaryEff = (value: string | undefined): number | null => {
-  const text = (value ?? '').trim();
-  if (!text || text === '—') return null;
-  const parsed = parseFloat(text);
-  return Number.isFinite(parsed) ? parsed : null;
+/** Simple arithmetic average of the active (valid, non-null) machines of one
+ *  Shift Efficiency % column — used only by that table's Total footer row. */
+const averageActiveEff = (values: (number | null)[]): number | null => {
+  const active = values.filter((v): v is number => v !== null && Number.isFinite(v));
+  return active.length
+    ? active.reduce((sum, v) => sum + v, 0) / active.length
+    : null;
 };
 
 /**
@@ -825,10 +1080,11 @@ const parseSummaryEff = (value: string | undefined): number | null => {
  * the same 24-slot mapping the Quality Module uses; manual splits inherit
  * their parent hour's shift), then per machine + shift:
  *
- *   • Actual Production — the ACTUAL bottles produced (packing size × cartons,
- *     falling back to bottles_in_nos — the same "Bottles in Nos." basis the
- *     Quality Module shows). Never theoretical/As-Per-Speed units and never
- *     draw in tons.
+ *   • Actual Production — the ACTUAL bottles produced (TYPE 1 packing size ×
+ *     cartons + TYPE 2 packing size_2 × cartons_2 + TYPE 3 packing size_3 ×
+ *     cartons_3, falling back to bottles_in_nos — the same "Bottles in Nos."
+ *     basis the Quality Module shows). Never theoretical/As-Per-Speed units and
+ *     never draw in tons.
  *
  *   • Shift Efficiency % — the shift's summed actual bottles ÷ the shift's
  *     summed As-Per-Speed target bottles × 100. Targets use Speed/min × Gob ×
@@ -836,9 +1092,10 @@ const parseSummaryEff = (value: string | undefined): number | null => {
  *     shift's Production Timeline window so carry-in/Lehr Out minutes never
  *     leak into another shift's denominator. No efficiency value is averaged.
  *
- *   • Overall EFF% — the machine's exact PIECES EFF% value from its DAY AVG /
- *     SUMMARY row in the Hourly Production Monitor, displayed as-is (or '—'
- *     when that machine has no summary data). Never derived from the shifts.
+ *   • Overall EFF% — this machine's summed actual bottles ÷ its summed
+ *     As-Per-Speed target bottles × 100, the same direct ratio the Machine
+ *     Wise Production and Efficiency total rows use. No stored efficiency is
+ *     copied and no per-shift percentages are averaged.
  *
  * Row durations come from the shared Lehr Out timeline
  * (buildLayerOutTimeline over the rows' saved period_start/period_end), then
@@ -853,8 +1110,7 @@ const parseSummaryEff = (value: string | undefined): number | null => {
  */
 const buildShiftWiseRows = (
   dayHourly: QualityDayHourly,
-  machines: { code: string; gobCount: number }[],
-  dayAvgSummaryEffByMachine?: Record<number, string>
+  machines: { code: string; gobCount: number }[]
 ): ShiftWiseRow[] => {
   const out: ShiftWiseRow[] = [];
   for (const machineNo of MACHINE_NOS) {
@@ -931,10 +1187,13 @@ const buildShiftWiseRows = (
       efficiency: hasRecord.map((seen, i) =>
         seen ? calcUnitEfficiency(actual[i], target[i]) : null
       ),
-      // Direct source mapping: use the exact PIECES EFF% already calculated in
-      // this machine's DAY AVG / SUMMARY row of the Hourly Production Monitor.
-      // Never derive this from the three shift columns.
-      overallEff: parseSummaryEff(dayAvgSummaryEffByMachine?.[machineNo]),
+      // Overall EFF% is the direct ratio of this machine's own totals, exactly
+      // like the Machine Total row. The shift percentages above remain separate
+      // shift-by-shift figures and are never averaged into this value.
+      overallEff: summaryEfficiency(
+        actual.reduce((sum, value) => sum + value, 0),
+        target.reduce((sum, value) => sum + value, 0)
+      ),
     });
   }
   return out;
@@ -946,10 +1205,7 @@ const buildShiftWiseRows = (
  * single selected date owned by the Quality Module's Hourly Production Monitor
  * controls, so both sections always show the same day.
  */
-export const QualityReport: React.FC<{
-  date: Date;
-  dayAvgSummaryEffByMachine?: Record<number, string>;
-}> = ({ date, dayAvgSummaryEffByMachine }) => {
+export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
   const { machines, bottles } = useERP();
 
   // ── Packing Names ─────────────────────────────────────────────────────────
@@ -1034,24 +1290,6 @@ export const QualityReport: React.FC<{
   const [jobLoadedKey, setJobLoadedKey] = useState<string | null>(null);
   const [jobRowsOk, setJobRowsOk] = useState(false);
 
-  // Hovered remark tooltip — follows the cursor and is shown on the LEFT side
-  // of it. `text` is the remark to display; `x`/`y` are the last cursor
-  // viewport coordinates. Null when no remark is hovered. Read-only affordance
-  // only: remark editing behaviour is unchanged.
-  const [remarkTip, setRemarkTip] = useState<{ text: string; x: number; y: number } | null>(null);
-
-  // A scroll under a hovering cursor would leave the fixed tooltip floating at
-  // stale viewport coordinates — dismiss it on any scroll instead.
-  useEffect(() => {
-    if (!remarkTip) return;
-    const hide = () => setRemarkTip(null);
-    window.addEventListener('scroll', hide, true);
-    return () => window.removeEventListener('scroll', hide, true);
-  }, [remarkTip]);
-
-  // Flip the tooltip above the cursor when there is no room below it in the viewport.
-  const remarkTipFlip = remarkTip !== null && remarkTip.y + 240 > window.innerHeight;
-
   // Print area — the only part of the page the Print button sends to the
   // printer.
   const printAreaRef = useRef<HTMLDivElement | null>(null);
@@ -1059,6 +1297,13 @@ export const QualityReport: React.FC<{
   // change, an unmount, or a newer Refresh) is discarded instead of applied,
   // so the table can never end up showing one request's numbers under another.
   const requestRef = useRef(0);
+  // Read-only cache of prior days fetched for the Overall Pack Type / Cartons
+  // columns. Per component session: switching dates or refreshing reuses the
+  // days already fetched for any job that started earlier. The counter is the
+  // render trigger for completed loads (the map itself is a ref, so mutating it
+  // does not by itself re-render).
+  const priorDaysCacheRef = useRef<Map<string, QualityDayHourly>>(new Map());
+  const [priorDaysReady, setPriorDaysReady] = useState(0);
 
   const dateKey = toIso(date);
   const dateLabel = toDisplay(date);
@@ -1439,17 +1684,102 @@ export const QualityReport: React.FC<{
   // Shift-Wise Production & Efficiency Report — one row per machine, grouped
   // from the SAME already-loaded hourly records (dayHourly) of the selected
   // date but calculated by its own helper: actual bottles plus an independent
-  // efficiency for each machine + shift. Overall EFF% is passed in directly
-  // from each machine's DAY AVG / SUMMARY PIECES EFF% value. It never reads or
-  // changes the Daily report's rows/totals above, the job-wise rows below, the
-  // API or the database.
+  // efficiency for each machine + shift. Overall EFF% is this machine's own
+  // actual ÷ As-Per-Speed ratio, matching the Machine Total rows. It never
+  // reads or changes the Daily report's rows/totals above, the job-wise rows
+  // below, the API or the database.
   const shiftWiseRows = useMemo<ShiftWiseRow[]>(
-    () => buildShiftWiseRows(dayHourly, machines, dayAvgSummaryEffByMachine),
-    [dayHourly, machines, dayAvgSummaryEffByMachine]
+    () => buildShiftWiseRows(dayHourly, machines),
+    [dayHourly, machines]
   );
   // True once at least one hourly record sits behind the Shift-Wise table —
   // only used for its own "no records" note, never for a calculation.
   const hasShiftWiseData = shiftWiseRows.some((r) => r.actualUnits.some((v) => v !== null));
+
+  // Shift Wise Cartons — a read-only (pack type, pack size) carton breakdown of
+  // the same already-loaded dayHourly records, grouped per machine + job/bottle
+  // so each bottle run gets its own row (instead of one merged machine row).
+  // It reuses the job table's accumulatePackLinesFromEntry helper and touches
+  // no efficiency formula, API call, or other report table.
+  const shiftWiseCartonsRows = useMemo<ShiftWiseCartonsRow[]>(() => {
+    const rows: ShiftWiseCartonsRow[] = [];
+    for (const machineNo of MACHINE_NOS) {
+      const byTime = dayHourly[String(machineNo)] ?? {};
+      const byJob = new Map<string, ShiftWiseCartonsRow>();
+      let firstOrder = 0;
+      for (const key of getReportOrderedKeys(byTime)) {
+        const entry = byTime[key];
+        if (!entry || !hasMeaningfulData(entry)) continue;
+        const jobId = entryJob(entry);
+        const bottleId = entryBottle(entry);
+        // Job ID defines the run; entries without one stay keyed by bottle id,
+        // matching the job-wise grouping on the selected date.
+        const rowKey = `${machineNo}|${jobId || bottleId}|${bottleId}`;
+        let row = byJob.get(rowKey);
+        if (!row) {
+          row = {
+            key: rowKey,
+            machineNo,
+            bottleName: bottleId
+              ? formatPackedName(packingNamesFor(bottleId), bottleNameFor(bottleId, bottles))
+              : '—',
+            shifts: [[], [], []],
+            firstOrder,
+          };
+          firstOrder += 1;
+          byJob.set(rowKey, row);
+        }
+        const shiftIndex = Math.max(0, Math.min(2, shiftIdForReportKey(key) - 1));
+        accumulatePackLinesFromEntry(row.shifts[shiftIndex], entry);
+      }
+      if (byJob.size === 0) {
+        // One placeholder row so a machine with no records still appears.
+        rows.push({
+          key: `${machineNo}|placeholder`,
+          machineNo,
+          bottleName: '—',
+          shifts: [[], [], []],
+          firstOrder: 0,
+        });
+      } else {
+        rows.push(...byJob.values());
+      }
+    }
+    return rows.sort(
+      (a, b) => a.machineNo - b.machineNo || a.firstOrder - b.firstOrder
+    );
+  }, [dayHourly, bottles, packingNamesFor, formatPackedName]);
+
+  // Sum cartons and bottles across all rows for each shift (footer row only).
+  const shiftWiseCartonsTotals = [0, 1, 2].map((shiftIndex) =>
+    shiftWiseCartonsRows.reduce(
+      (sum, row) =>
+        sum + row.shifts[shiftIndex].reduce((cartons, line) => cartons + line.cartons, 0),
+      0
+    )
+  );
+  const shiftWiseBottlesTotals = [0, 1, 2].map((shiftIndex) =>
+    shiftWiseCartonsRows.reduce(
+      (sum, row) =>
+        sum + row.shifts[shiftIndex].reduce((bottles, line) => bottles + line.totalBottles, 0),
+      0
+    )
+  );
+  const shiftWiseGrandTotalBottles = shiftWiseBottlesTotals.reduce((sum, total) => sum + total, 0);
+
+  // Shift Efficiency % total — the same direct actual ÷ As-Per-Speed ratio as
+  // the per-machine Overall EFF% cells, summed across every machine row. Used
+  // by both the Shift Efficiency footer and the Machine Wise Grand Total.
+  const shiftOverallTotalEff = summaryEfficiency(
+    shiftWiseRows.reduce(
+      (sum, r) => sum + r.actualUnits.reduce<number>((s, v) => s + (v ?? 0), 0),
+      0
+    ),
+    shiftWiseRows.reduce(
+      (sum, r) => sum + r.targetUnits.reduce<number>((s, v) => s + v, 0),
+      0
+    )
+  );
 
   // Machine-wise totals — aggregated ONLY from the original bottle/job rows of
   // each machine (never from another total row), so the Grand Total below can
@@ -1498,9 +1828,9 @@ export const QualityReport: React.FC<{
         actualDraw,
         runtimeMinutes,
         shiftEff: shiftAsPerSpeedUnits.map((targetUnits, i) =>
-          calcUnitEfficiency(shiftUnits[i], targetUnits)
+          summaryEfficiency(shiftUnits[i], targetUnits)
         ),
-        overallEff: calcUnitEfficiency(actualUnits, asPerSpeedUnits),
+        overallEff: summaryEfficiency(actualUnits, asPerSpeedUnits),
       });
     }
     return map;
@@ -1510,134 +1840,100 @@ export const QualityReport: React.FC<{
   // units from the original rows, the same basis as the Grand Total row.
   const grandOverallEff = totals.overallEff;
 
-  // Job-wise production summary — one row per machine + Job ID applicable to
-  // the selected production date: the API rows when the job endpoint answered,
-  // otherwise rows derived from this date's hourly records. Ordered by machine
-  // first, then the newest job first within a machine on the actual 9 AM
-  // production-day timeline. No blank rows: a machine without a job on the
-  // date simply has no rows here.
-  //
-  // Data-selection guard: only jobs the selected day's own hourly records
-  // (this Daily Production Performance Report) actually contain are shown, so
-  // a still-active job from an earlier date — or a job from a machine with no
-  // production that day — can never leak in from the endpoint. The guard is
-  // skipped only while the day has no job-bearing records at all, preserving
-  // the previous fallback behaviour in that case.
+  // Job-wise production summary — one row per (machineNo, jobId, bottleId)
+  // active on the selected date. Job ID alone decides which hourly rows belong
+  // to a job; no changeover-time or bottle-only backward traversal is used.
+  const jobWiseCandidates = useMemo<JobWiseJobCandidate[]>(() => {
+    if (jobLoadedKey !== dateKey) return [];
+    return buildJobWiseCandidates(dateKey, dayHourly, jobRows, jobRowsOk);
+  }, [jobLoadedKey, dateKey, dayHourly, jobRows, jobRowsOk]);
+
   const jobWiseRows = useMemo<JobWiseRow[]>(() => {
     if (jobLoadedKey !== dateKey) return [];
+    const knownDays = new Map<string, QualityDayHourly>(priorDaysCacheRef.current);
+    knownDays.set(dateKey, dayHourly);
+    const out: JobWiseRow[] = [];
 
-    const dayJobKeys = new Set<string>();
-    for (const [mStr, byTime] of Object.entries(dayHourly ?? {})) {
-      for (const entry of Object.values(byTime ?? {})) {
-        const jid = String((entry as QualityHourlyEntry)?.job_id ?? '').trim();
-        if (jid) dayJobKeys.add(`${Number(mStr)}|${jid}`);
-      }
-    }
+    for (const job of jobWiseCandidates) {
+      const todayBreakdown: JobPackLine[] = [];
+      const overallBreakdown: JobPackLine[] = [];
+      const remarkSet = new Set<string>();
+      const remarkTexts: string[] = [];
+      let rawUnits = 0;
 
-    const endpointRows = jobRowsOk
-      ? (dayJobKeys.size > 0
-        ? jobRows.filter((row) =>
-          dayJobKeys.has(`${row.machine_no}|${String(row.job_id ?? '').trim()}`))
-        : jobRows)
-      : [];
-
-    const source: JobSourceRow[] = jobRowsOk
-      ? endpointRows.flatMap((row) => {
-        const startDate = new Date(row.job_start_time);
-        if (Number.isNaN(startDate.getTime())) return [];
-        return [{
-          machineNo: row.machine_no,
-          jobId: row.job_id,
-          bottleId: row.bottle_id == null ? '' : String(row.bottle_id),
-          startDate,
-          startSort: overnightShift(startDate),
-          units: Math.max(0, Math.round(row.production_units ?? 0)),
-          remark: (row.remarks ?? '').trim(),
-        }];
-      })
-      : deriveJobSourcesFromDay(dayHourly, dateKey);
-
-    // Actual start of each job segment's first production entry on this date
-    // (minute level for manual splits), used for the Time of Starting column.
-    // Matched on machine + Job ID + bottle so two bottles running under one
-    // job id each keep their own start instead of both showing the first
-    // bottle's time. A segment with no matching entry (e.g. a job that began
-    // on an earlier date) keeps the endpoint's own start — never a default.
-    const startLabels = jobStartLabels(dayHourly);
-
-    // Date + machine + job-wise remarks for the selected production date: each
-    // job shows only its own remarks recorded in this date's hourly production
-    // entries belonging to that job. Remarks are scoped to the specific machine +
-    // job + bottle combination so they do not leak across jobs on the same machine.
-    // Job ID + bottle ID together form the strongest existing identifier.
-    const remarkByJob = new Map<string, string>();
-    // Build per-job remark map from hourly entries
-    for (const machineNo of MACHINE_NOS) {
-      const byTime = dayHourly[String(machineNo)] ?? {};
-      const ordered = getReportOrderedKeys(byTime);
-      const jobRemarksMap = new Map<string, string[]>(); // key: "${jobId}|${bottleId}", value: [remark texts]
-      for (const key of ordered) {
-        const entry = byTime[key];
-        if (!entry) continue;
-        const jobId = String(entry.job_id ?? '').trim();
-        const bottleId = String(entry.bottle_id ?? '').trim();
-        if (!jobId && !bottleId) continue; // skip entries without job or bottle identity
-        const remarkKey = `${jobId}|${bottleId}`;
-        const t = String(entry.remarks ?? '').trim();
-        if (t) {
-          if (!jobRemarksMap.has(remarkKey)) jobRemarksMap.set(remarkKey, []);
-          const arr = jobRemarksMap.get(remarkKey)!;
-          if (!arr.includes(t)) arr.push(t);
-        }
-      }
-      // Assign remarks to each job-wise source row for this machine
-      for (const s of source) {
-        if (s.machineNo !== machineNo) continue;
-        const remarkKey = `${s.jobId}|${s.bottleId}`;
-        const arr = jobRemarksMap.get(remarkKey) || [];
-        // Deduplicate while preserving order
-        const seen = new Set<string>();
-        const texts: string[] = [];
-        for (const r of arr) {
-          if (!seen.has(r)) {
-            seen.add(r);
-            texts.push(r);
+      for (const iso of isoDatesInRange(job.startKey, dateKey)) {
+        const day = knownDays.get(iso);
+        if (!day) continue;
+        const byTime = day[String(job.machineNo)] ?? {};
+        for (const key of getReportOrderedKeys(byTime)) {
+          const entry = byTime[key];
+          if (!entry || !hasMeaningfulData(entry)) continue;
+          if (entryJob(entry) !== job.jobId) continue;
+          if (entryBottle(entry) !== job.bottleId) continue;
+          rawUnits += hourlyUnits(entry);
+          accumulatePackLinesFromEntry(overallBreakdown, entry);
+          if (iso === dateKey) {
+            accumulatePackLinesFromEntry(todayBreakdown, entry);
+            const t = String(entry.remarks ?? '').trim();
+            if (t && !remarkSet.has(t)) { remarkSet.add(t); remarkTexts.push(t); }
           }
         }
-        const comment = texts.map((t, idx) => `${idx + 1}. ${t}`).join('  ');
-        // Only set remark if this job actually has remarks; otherwise leave blank
-        // We store per-job so different jobs on the same machine get independent remarks
-        remarkByJob.set(`${s.machineNo}|${s.jobId}|${s.bottleId}`, comment);
       }
+
+      const overallTotal = overallBreakdown.reduce((sum, line) => sum + line.totalBottles, 0);
+      // Production to Date is the Overall Total; r.units is only a fallback for
+      // a job with no carton lines at all.
+      const units = overallBreakdown.length > 0 ? overallTotal : rawUnits;
+      const itemName = bottleNameFor(job.bottleId, bottles);
+      out.push({
+        key: job.key,
+        machineNo: job.machineNo,
+        bottleId: job.bottleId,
+        itemName,
+        packingName: formatPackedName(packingNamesFor(job.bottleId), itemName),
+        dateText: fmtDateSlash(job.startDate),
+        timeText: fmtTime12(job.startDate),
+        startSort: overnightShift(job.startDate),
+        units,
+        packKey: job.key,
+        startKey: job.startKey,
+        todayBreakdown,
+        overallBreakdown,
+        remark: remarkTexts.map((t, idx) => `${idx + 1}. ${t}`).join('  '),
+      });
     }
 
-    return source
-      .map((s) => {
-        // The displayed start is the segment's first production entry on the
-        // selected date. A continuing job that began on an earlier day keeps
-        // the job endpoint's true start date/time untouched.
-        let startDate = s.startDate;
-        const dayStartLabel = startLabels.get(`${s.machineNo}|${s.jobId}|${s.bottleId}`);
-        if (dayStartLabel && toIso(s.startDate) === dateKey) {
-          const parsed = parseSlotDate(dateKey, dayStartLabel);
-          if (parsed) startDate = parsed;
-        }
-        const itemName = bottleNameFor(s.bottleId, bottles);
-        return {
-          key: `${s.machineNo}-${s.jobId}-${s.bottleId}`,
-          machineNo: s.machineNo,
-          bottleId: s.bottleId,
-          itemName,
-          packingName: formatPackedName(packingNamesFor(s.bottleId), itemName),
-          dateText: fmtDateSlash(startDate),
-          timeText: fmtTime12(startDate),
-          startSort: overnightShift(startDate),
-          units: s.units,
-          remark: remarkByJob.get(`${s.machineNo}|${s.jobId}|${s.bottleId}`) ?? '',
-        };
-      })
-      .sort((a, b) => a.machineNo - b.machineNo || b.startSort.getTime() - a.startSort.getTime());
-  }, [jobLoadedKey, jobRowsOk, jobRows, dateKey, dayHourly, bottles, packingNamesFor, formatPackedName]);
+    return out.sort((a, b) => a.machineNo - b.machineNo || b.startSort.getTime() - a.startSort.getTime());
+  }, [jobLoadedKey, dateKey, jobWiseCandidates, bottles, packingNamesFor, formatPackedName, priorDaysReady]);
+
+  // Fetch every day from each job's startKey through the day before dateKey.
+  useEffect(() => {
+    if (jobLoadedKey !== dateKey || jobWiseCandidates.length === 0) return;
+    const token = requestRef.current;
+    let active = true;
+    const datesToLoad = new Set<string>();
+    for (const job of jobWiseCandidates) {
+      for (const iso of isoDatesInRange(job.startKey, dateKey)) {
+        if (iso !== dateKey) datesToLoad.add(iso);
+      }
+    }
+    const orderedDates = [...datesToLoad].sort();
+    const fetchPriorDays = async () => {
+      let loadedAny = false;
+      for (const iso of orderedDates) {
+        if (!active || token !== requestRef.current) return;
+        if (priorDaysCacheRef.current.has(iso)) continue;
+        const { hourly, ok } = await qualityRepository.load(iso);
+        if (!active || token !== requestRef.current) return;
+        if (ok === false) continue;
+        priorDaysCacheRef.current.set(iso, hourly);
+        loadedAny = true;
+      }
+      if (active && token === requestRef.current && loadedAny) setPriorDaysReady((v) => v + 1);
+    };
+    void fetchPriorDays().catch(() => {});
+    return () => { active = false; };
+  }, [jobLoadedKey, dateKey, jobWiseCandidates]);
 
   const thStyle = (last = false): React.CSSProperties => ({
     padding: '7px 6px',
@@ -1663,6 +1959,66 @@ export const QualityReport: React.FC<{
     whiteSpace: 'nowrap',
   };
   const tdLast: React.CSSProperties = { ...td, borderRight: 'none' };
+  // Machine Wise Production & Efficiency: black, slightly bold body text;
+  // machine-wise and Grand Total rows stay fully bold.
+  const tdMw: React.CSSProperties = { ...td, color: '#000000', fontWeight: 500 };
+  const tdMwLast: React.CSSProperties = { ...tdLast, color: '#000000', fontWeight: 500 };
+  const tdMwTotal: React.CSSProperties = { ...td, color: '#000000', fontWeight: 700 };
+  const tdMwTotalLast: React.CSSProperties = { ...tdLast, color: '#000000', fontWeight: 700 };
+  // Job-wise packaging cells: one line per (pack type, pack size), with the
+  // same line height in every cell so each line stays horizontally aligned
+  // across the eight packaging columns on screen and in print.
+  const tdPack: React.CSSProperties = { ...td, whiteSpace: 'normal', lineHeight: 1.35 };
+  const tdPackLast: React.CSSProperties = { ...tdLast, whiteSpace: 'normal', lineHeight: 1.35 };
+  // Job-wise table only: larger body text than the other report tables. Print
+  // gets its own matching bump below (.dppr-job-table) without changing the
+  // compact sizing of the Machine Wise / Shift Efficiency tables.
+  const tdJob: React.CSSProperties = {
+    ...td, fontSize: '13.5px', color: '#000000', fontWeight: 500,
+  };
+  const tdJobPack: React.CSSProperties = {
+    ...tdPack, fontSize: '13.5px', color: '#000000', fontWeight: 500,
+  };
+  // Inner wrapper of every stacked pack cell: flex column keeps each
+  // (pack type, pack size) line exactly opposite its cartons and bottles in
+  // both the day-wise and the Overall groups. Applied inside the <td> so the
+  // cell itself stays a table-cell.
+  const packStackStyle: React.CSSProperties = {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '3px',
+    lineHeight: 1.35,
+  };
+  /** Compact 2-line header labels for narrow Pack Type/Size columns. */
+  const packHeader = (label: 'Pack Type' | 'Pack Size'): React.ReactNode =>
+    label === 'Pack Type' ? (
+      <>
+        Pack
+        <br />
+        Type
+      </>
+    ) : (
+      <>
+        Pack
+        <br />
+        Size
+      </>
+    );
+
+  /** One aligned value per breakdown line, or '—' when there is no breakdown. */
+  const renderPackStack = (
+    lines: JobPackLine[],
+    value: (line: JobPackLine) => string
+  ): React.ReactNode => {
+    if (lines.length === 0) return '—';
+    return (
+      <div style={packStackStyle}>
+        {lines.map((line) => (
+          <div key={`${line.packType}|${line.packSize}`}>{value(line)}</div>
+        ))}
+      </div>
+    );
+  };
 
   // ── Shift-Wise Production & Efficiency Report styling ────────────────────
   // Same fonts, sizes and spacing as the tables above, with the mockup's
@@ -1714,14 +2070,21 @@ export const QualityReport: React.FC<{
         .dppr-table tbody tr.dppr-m3:hover td { background-color: #ffffff; }
         .dppr-table tbody tr.dppr-m4:hover td { background-color: #ffffff; }
 
-        /* Shift Efficiency % table — responsive card + contained horizontal
-           scrolling. Columns keep a usable minimum width on small screens
-           instead of compressing or overflowing the page. */
+        /* Shift Efficiency % and Shift Wise Cartons stack vertically, each
+           centered above the Machine Wise Production and Efficiency table.
+           The efficiency card keeps its narrow width; the wider cartons table
+           uses the remaining centred space and scrolls internally when
+           needed. */
         .dppr-sw-card {
           width: 30%;
           max-width: 30%;
-          margin-left: auto;
-          margin-right: auto;
+          margin: 0 auto 42px auto;
+          box-sizing: border-box;
+        }
+        .dppr-sw-cartons-card {
+          width: 92%;
+          max-width: 1400px;
+          margin: 0 auto 42px auto;
           box-sizing: border-box;
         }
         .dppr-sw-scroll {
@@ -1737,42 +2100,23 @@ export const QualityReport: React.FC<{
           table-layout: fixed;
           border-collapse: collapse;
         }
+        .dppr-sw-cartons-card .dppr-sw-scroll .dppr-table {
+          min-width: 1250px;
+        }
         @media screen and (max-width: 1200px) {
           .dppr-sw-card { width: 45%; max-width: 45%; }
+          .dppr-sw-cartons-card { width: 96%; max-width: 96%; }
         }
         @media screen and (max-width: 900px) {
           .dppr-sw-card { width: 70%; max-width: 70%; }
+          .dppr-sw-cartons-card { width: 100%; max-width: 100%; }
         }
         @media screen and (max-width: 640px) {
           .dppr-sw-card { width: 100%; max-width: 100%; }
           .dppr-sw-scroll .dppr-table { min-width: 400px; }
-        }
-        .dppr-remark-text { display: block; white-space: normal; overflow-wrap: break-word; }
-        .dppr-remark-tip {
-          display: none;
-          position: absolute;
-          bottom: calc(100% + 8px);
-          right: 200px;
-          width: 320px;
-          max-width: 60vw;
-          max-height: 200px;
-          overflow-y: auto;
-          white-space: normal;
-          overflow-wrap: break-word;
-          word-break: break-word;
-          text-align: left;
-          background-color: #ffffff;
-          color: #1e293b;
-          border: 1px solid #cbd5e1;
-          border-radius: 8px;
-          box-shadow: 0 10px 28px rgba(15, 23, 42, 0.18);
-          padding: 12px 14px;
-          font-size: 13px;
-          line-height: 1.55;
-          z-index: 60;
+          .dppr-sw-cartons-card .dppr-sw-scroll .dppr-table { min-width: 1250px; }
         }
         @media print {
-          .dppr-remark-tip { display: none !important; }
           .dppr-table tbody tr:hover td { background-color: transparent; }
           .dppr-table tbody tr.dppr-total:hover td { background-color: #f0f4fa; }
           .dppr-table tbody tr.dppr-machine-total:hover td { background-color: #eff6ff; }
@@ -1783,7 +2127,7 @@ export const QualityReport: React.FC<{
           [${PRINT_HIDDEN_ATTR}] { display: none !important; }
 
           /* Screen-only chrome is dropped and the table is given the full
-             landscape page width, so all 16 columns print instead of being
+             landscape page width, so all 12 columns print instead of being
              clipped by the screen min-width / horizontal scroller. */
           .dppr-print-root { margin-top: 0 !important; }
           .dppr-print-root .dppr-card { border: none !important; border-radius: 0 !important; box-shadow: none !important; }
@@ -1794,6 +2138,12 @@ export const QualityReport: React.FC<{
           .dppr-print-root .dppr-table thead tr:first-child th { font-size: 6.5px !important; }
           .dppr-print-root .dppr-table thead { display: table-header-group; }
           .dppr-print-root .dppr-table tr { page-break-inside: avoid; page-break-after: auto; }
+
+          /* Job-wise summary keeps its larger on-screen text in print too,
+             without resizing the other two report tables. */
+          .dppr-print-root .dppr-job-table th,
+          .dppr-print-root .dppr-job-table td { font-size: 8px !important; line-height: 1.35 !important; }
+          .dppr-print-root .dppr-table.dppr-job-table thead tr:first-child th { font-size: 7.5px !important; }
         }
       `}</style>
 
@@ -1810,18 +2160,16 @@ export const QualityReport: React.FC<{
     Frontend-only. Uses existing loaded hourly records.
     No database, backend, API, or calculation changes. */}
 
-      
-<div
-  className="dppr-card dppr-sw-card"
-  style={{
-    backgroundColor: C.white,
-    border: `1px solid ${C.border}`,
-    borderRadius: '10px',
-    boxShadow: '0 1px 4px rgba(0,0,0,0.05)',
-    overflow: 'hidden',
-    marginBottom: '16px',
-  }}
->
+      <div
+        className="dppr-card dppr-sw-card"
+        style={{
+          backgroundColor: C.white,
+          border: `1px solid ${C.border}`,
+          borderRadius: '10px',
+          boxShadow: '0 1px 4px rgba(0,0,0,0.05)',
+          overflow: 'hidden',
+        }}
+      >
   <div
     className="dppr-table-scroll dppr-sw-scroll"
     style={{ overflowX: 'auto', overflowY: 'hidden', width: '100%' }}
@@ -1913,7 +2261,9 @@ export const QualityReport: React.FC<{
           </tr>
         ))}
 
-        {/* Total row */}
+        {/* Total row — plain average of the machine rows in each shift column,
+            over only the machines with a valid value for that column. Overall
+            EFF% uses the summed actual ÷ As-Per-Speed ratio of all machines. */}
         <tr
           style={{
             backgroundColor: '#dbeafe',
@@ -1934,15 +2284,9 @@ export const QualityReport: React.FC<{
           </td>
 
           {[0, 1, 2].map((shiftIndex) => {
-            const totalActual = shiftWiseRows.reduce(
-              (sum, r) => sum + (r.actualUnits[shiftIndex] ?? 0),
-              0
+            const eff = averageActiveEff(
+              shiftWiseRows.map((r) => r.efficiency[shiftIndex])
             );
-            const totalTarget = shiftWiseRows.reduce(
-              (sum, r) => sum + r.targetUnits[shiftIndex],
-              0
-            );
-            const eff = calcUnitEfficiency(totalActual, totalTarget);
 
             return (
               <td
@@ -1967,20 +2311,7 @@ export const QualityReport: React.FC<{
               borderTop: '2px solid #93c5fd',
             }}
           >
-            {fmtPctWhole(
-              calcUnitEfficiency(
-                shiftWiseRows.reduce(
-                  (sum, r) =>
-                    sum + r.actualUnits.reduce((s, v) => s + (v ?? 0), 0),
-                  0
-                ),
-                shiftWiseRows.reduce(
-                  (sum, r) =>
-                    sum + r.targetUnits.reduce((s, v) => s + v, 0),
-                  0
-                )
-              )
-            )}
+            {fmtPctWhole(shiftOverallTotalEff)}
           </td>
         </tr>
       </tbody>
@@ -2000,10 +2331,245 @@ export const QualityReport: React.FC<{
       {dateLabel}.
     </div>
   )}
-</div>
+      </div>
 
+      <div
+        className="dppr-card dppr-sw-cartons-card"
+          style={{
+            backgroundColor: C.white,
+            border: `1px solid ${C.border}`,
+            borderRadius: '10px',
+            boxShadow: '0 1px 4px rgba(0,0,0,0.05)',
+            overflow: 'hidden',
+          }}
+        >
+          <div
+            className="dppr-table-scroll dppr-sw-scroll"
+            style={{ overflowX: 'auto', overflowY: 'hidden', width: '100%' }}
+          >
+            <table
+              className="dppr-table"
+              style={{ width: '100%', borderCollapse: 'collapse' }}
+            >
+              <colgroup>
+                <col style={{ width: '5%' }} />
+                <col style={{ width: '22.5%' }} />
+                <col style={{ width: '6.5%' }} />
+                <col style={{ width: '5%' }} />
+                <col style={{ width: '5%' }} />
+                <col style={{ width: '5%' }} />
+                <col style={{ width: '6.5%' }} />
+                <col style={{ width: '5%' }} />
+                <col style={{ width: '5%' }} />
+                <col style={{ width: '5%' }} />
+                <col style={{ width: '6.5%' }} />
+                <col style={{ width: '5%' }} />
+                <col style={{ width: '5%' }} />
+                <col style={{ width: '5%' }} />
+                <col style={{ width: '8%' }} />
+              </colgroup>
 
+              <thead>
+                {/* Main heading */}
+                <tr>
+                  <th
+                    colSpan={15}
+                    style={{
+                      ...swTh(true, true),
+                      textAlign: 'center',
+                      fontWeight: 700,
+                      borderBottom: `2px solid ${swBorder}`,
+                    }}
+                  >
+                    Shift Wise Cartons
+                  </th>
+                </tr>
 
+                {/* Shift groups */}
+                <tr>
+                  <th rowSpan={2} style={swThBottom()}>
+                    M/C No
+                  </th>
+                  <th rowSpan={2} style={{ ...swThBottom(), minWidth: '220px' }}>
+                    Bottle Name
+                  </th>
+
+                  {[0, 1, 2].map((shiftIndex) => (
+                    <th
+                      key={`cartons-shift-${shiftIndex}`}
+                      colSpan={4}
+                      style={{
+                        ...swTh(),
+                        borderLeft: '2px solid #93c5fd',
+                      }}
+                    >
+                      Shift {shiftIndex + 1}
+                    </th>
+                  ))}
+                  <th
+                    rowSpan={2}
+                    style={{
+                      ...swThBottom(true),
+                      borderLeft: '2px solid #93c5fd',
+                    }}
+                  >
+                    Total Bottles
+                  </th>
+                </tr>
+
+                {/* Sub-columns under each shift */}
+                <tr>
+                  {[0, 1, 2].map((shiftIndex) => (
+                    <React.Fragment key={`cartons-shift-head-${shiftIndex}`}>
+                      <th
+                        style={{
+                          ...swThBottom(),
+                          borderLeft: '2px solid #93c5fd',
+                          lineHeight: 1.12,
+                          padding: '6px 4px',
+                        }}
+                      >
+                        {packHeader('Pack Type')}
+                      </th>
+                      <th style={{ ...swThBottom(), lineHeight: 1.12, padding: '6px 4px' }}>
+                        {packHeader('Pack Size')}
+                      </th>
+                      <th style={swThBottom()}>Cartons</th>
+                      <th style={swThBottom()}>Bottles</th>
+                    </React.Fragment>
+                  ))}
+                </tr>
+              </thead>
+
+              <tbody>
+                {shiftWiseCartonsRows.map((r, i) => {
+                  const rowBottles = r.shifts.reduce(
+                    (sum, lines) => sum + lines.reduce((s, line) => s + line.totalBottles, 0),
+                    0
+                  );
+                  return (
+                  <tr
+                    key={`cartons-${r.key}`}
+                    style={{
+                      backgroundColor: i % 2 === 0 ? C.white : '#f8fafc',
+                      printColorAdjust: 'exact',
+                    }}
+                  >
+                    <td style={{ ...swTd, textAlign: 'center', fontWeight: 600 }}>
+                      {r.machineNo}
+                    </td>
+                    <td style={{ ...swTd, textAlign: 'left', whiteSpace: 'normal' }}>
+                      {r.bottleName || '—'}
+                    </td>
+
+                    {r.shifts.map((lines, shiftIndex) => (
+                      <React.Fragment key={`cartons-${r.key}-${shiftIndex}`}>
+                        <td style={{ ...swTd, borderLeft: '2px solid #93c5fd' }}>
+                          {renderPackStack(lines, (line) => line.packType)}
+                        </td>
+                        <td style={swTd}>
+                          {renderPackStack(lines, (line) =>
+                            line.packSize > 0 ? fmtUnits(line.packSize) : '—'
+                          )}
+                        </td>
+                        <td style={swTd}>
+                          {renderPackStack(lines, (line) => fmtUnits(line.cartons))}
+                        </td>
+                        <td style={swTd}>
+                          {renderPackStack(lines, (line) => fmtUnits(line.totalBottles))}
+                        </td>
+                      </React.Fragment>
+                    ))}
+                    <td style={{ ...swTdLast, borderLeft: '2px solid #93c5fd', fontWeight: 600 }}>
+                      {rowBottles > 0 ? fmtUnits(rowBottles) : '—'}
+                    </td>
+                  </tr>
+                  );
+                })}
+
+                {/* Total row — summed cartons of each shift across all machines */}
+                <tr
+                  style={{
+                    backgroundColor: '#dbeafe',
+                    fontWeight: 700,
+                    borderTop: '2px solid #93c5fd',
+                    printColorAdjust: 'exact',
+                  }}
+                >
+                  <td
+                    colSpan={2}
+                    style={{
+                      ...swTd,
+                      textAlign: 'center',
+                      fontWeight: 700,
+                      backgroundColor: '#dbeafe',
+                      borderTop: '2px solid #93c5fd',
+                    }}
+                  >
+                    Total
+                  </td>
+
+                  {shiftWiseCartonsTotals.map((totalCartons, shiftIndex) => (
+                    <React.Fragment key={`cartons-total-${shiftIndex}`}>
+                      <td
+                        style={{
+                          ...swTd,
+                          fontWeight: 700,
+                          backgroundColor: '#dbeafe',
+                          borderTop: '2px solid #93c5fd',
+                          borderLeft: '2px solid #93c5fd',
+                        }}
+                      >
+                        {''}
+                      </td>
+                      <td
+                        style={{
+                          ...swTd,
+                          fontWeight: 700,
+                          backgroundColor: '#dbeafe',
+                          borderTop: '2px solid #93c5fd',
+                        }}
+                      >
+                        {''}
+                      </td>
+                      <td
+                        style={{
+                          ...swTd,
+                          fontWeight: 700,
+                          backgroundColor: '#dbeafe',
+                          borderTop: '2px solid #93c5fd',
+                        }}
+                      >
+                        {fmtUnits(totalCartons)}
+                      </td>
+                      <td
+                        style={{
+                          ...swTd,
+                          fontWeight: 700,
+                          backgroundColor: '#dbeafe',
+                          borderTop: '2px solid #93c5fd',
+                        }}
+                      >
+                        {fmtUnits(shiftWiseBottlesTotals[shiftIndex])}
+                      </td>
+                    </React.Fragment>
+                  ))}
+                  <td
+                    style={{
+                      ...swTdLast,
+                      fontWeight: 700,
+                      backgroundColor: '#dbeafe',
+                      borderTop: '2px solid #93c5fd',
+                      borderLeft: '2px solid #93c5fd',
+                    }}
+                  >
+                    {fmtUnits(shiftWiseGrandTotalBottles)}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
 
       <div
         className="dppr-card"
@@ -2172,24 +2738,24 @@ export const QualityReport: React.FC<{
                     className={`dppr-m${r.machineNo}`}
                     style={{ backgroundColor: MACHINE_ROW_BG[r.machineNo] ?? 'transparent', printColorAdjust: 'exact' }}
                   >
-                    <td style={{ ...td, fontWeight: 600 }}>{r.machineNo}</td>
-                    <td style={{ ...td, textAlign: 'left', whiteSpace: 'normal' }} title={(r.packingName || r.bottleName) || undefined}>
+                    <td style={{ ...tdMw, fontWeight: 600 }}>{r.machineNo}</td>
+                    <td style={{ ...tdMw, textAlign: 'left', whiteSpace: 'normal' }} title={(r.packingName || r.bottleName) || undefined}>
                       {r.packingName || r.bottleName || '—'}
                     </td>
-                    <td style={td}>{r.weight > 0 ? fmt1(r.weight) : '—'}</td>
-                    <td style={td}>{r.speed > 0 ? fmt1(r.speed) : '—'}</td>
-                    <td style={td}>{r.runtimeMinutes > 0 ? r.runtimeMinutes : '—'}</td>
-                    <td style={td}>{fmtUnits(r.asPerSpeedUnits)}</td>
-                    <td style={td}>{fmt3(r.asPerSpeedDraw)}</td>
-                    <td style={td}>{fmtUnits(r.shiftUnits[0])}</td>
-                    <td style={td}>{fmtUnits(r.shiftUnits[1])}</td>
-                    <td style={td}>{fmtUnits(r.shiftUnits[2])}</td>
-                    <td style={{ ...td, fontWeight: 600 }}>{fmtUnits(r.actualUnits)}</td>
-                    <td style={td}>{fmt3(r.actualDraw)}</td>
-                    <td style={td}>{fmtEff(r.shiftEff[0])}</td>
-                    <td style={td}>{fmtEff(r.shiftEff[1])}</td>
-                    <td style={td}>{fmtEff(r.shiftEff[2])}</td>
-                    <td style={{ ...tdLast, fontWeight: 700 }}>{fmtEff(rowOverallEff)}</td>
+                    <td style={tdMw}>{r.weight > 0 ? fmt1(r.weight) : '—'}</td>
+                    <td style={tdMw}>{r.speed > 0 ? fmt1(r.speed) : '—'}</td>
+                    <td style={tdMw}>{r.runtimeMinutes > 0 ? r.runtimeMinutes : '—'}</td>
+                    <td style={tdMw}>{fmtUnits(r.asPerSpeedUnits)}</td>
+                    <td style={tdMw}>{fmt3(r.asPerSpeedDraw)}</td>
+                    <td style={tdMw}>{fmtUnits(r.shiftUnits[0])}</td>
+                    <td style={tdMw}>{fmtUnits(r.shiftUnits[1])}</td>
+                    <td style={tdMw}>{fmtUnits(r.shiftUnits[2])}</td>
+                    <td style={{ ...tdMw, fontWeight: 600 }}>{fmtUnits(r.actualUnits)}</td>
+                    <td style={tdMw}>{fmt3(r.actualDraw)}</td>
+                    <td style={tdMw}>{fmtEff(r.shiftEff[0])}</td>
+                    <td style={tdMw}>{fmtEff(r.shiftEff[1])}</td>
+                    <td style={tdMw}>{fmtEff(r.shiftEff[2])}</td>
+                    <td style={{ ...tdMwLast, fontWeight: 700 }}>{fmtEff(rowOverallEff)}</td>
                   </tr>
                 );
 
@@ -2211,23 +2777,23 @@ export const QualityReport: React.FC<{
                       printColorAdjust: 'exact',
                     }}
                   >
-                    <td style={{ ...td, fontWeight: 700, textAlign: 'left', whiteSpace: 'normal' }} colSpan={2}>
+                    <td style={{ ...tdMwTotal, textAlign: 'left', whiteSpace: 'normal' }} colSpan={2}>
                       Machine {r.machineNo} Total
                     </td>
-                    <td style={td} />
-                    <td style={td} />
-                    <td style={{ ...td, fontWeight: 700 }}>{mt?.runtimeMinutes ? mt.runtimeMinutes : '—'}</td>
-                    <td style={{ ...td, fontWeight: 700 }}>{fmtUnits(mt?.asPerSpeedUnits ?? 0)}</td>
-                    <td style={{ ...td, fontWeight: 700 }}>{fmt3(mt?.asPerSpeedDraw ?? 0)}</td>
-                    <td style={{ ...td, fontWeight: 700 }}>{fmtUnits(mt?.shiftUnits[0] ?? 0)}</td>
-                    <td style={{ ...td, fontWeight: 700 }}>{fmtUnits(mt?.shiftUnits[1] ?? 0)}</td>
-                    <td style={{ ...td, fontWeight: 700 }}>{fmtUnits(mt?.shiftUnits[2] ?? 0)}</td>
-                    <td style={{ ...td, fontWeight: 700 }}>{fmtUnits(mt?.actualUnits ?? 0)}</td>
-                    <td style={{ ...td, fontWeight: 700 }}>{fmt3(mt?.actualDraw ?? 0)}</td>
-                    <td style={{ ...td, fontWeight: 700 }}>{fmtEff(mt?.shiftEff[0] ?? null)}</td>
-                    <td style={{ ...td, fontWeight: 700 }}>{fmtEff(mt?.shiftEff[1] ?? null)}</td>
-                    <td style={{ ...td, fontWeight: 700 }}>{fmtEff(mt?.shiftEff[2] ?? null)}</td>
-                    <td style={{ ...tdLast, fontWeight: 700 }}>{fmtEff(mt?.overallEff ?? null)}</td>
+                    <td style={tdMwTotal} />
+                    <td style={tdMwTotal} />
+                    <td style={tdMwTotal}>{mt?.runtimeMinutes ? mt.runtimeMinutes : '—'}</td>
+                    <td style={tdMwTotal}>{fmtUnits(mt?.asPerSpeedUnits ?? 0)}</td>
+                    <td style={tdMwTotal}>{fmt3(mt?.asPerSpeedDraw ?? 0)}</td>
+                    <td style={tdMwTotal}>{fmtUnits(mt?.shiftUnits[0] ?? 0)}</td>
+                    <td style={tdMwTotal}>{fmtUnits(mt?.shiftUnits[1] ?? 0)}</td>
+                    <td style={tdMwTotal}>{fmtUnits(mt?.shiftUnits[2] ?? 0)}</td>
+                    <td style={tdMwTotal}>{fmtUnits(mt?.actualUnits ?? 0)}</td>
+                    <td style={tdMwTotal}>{fmt3(mt?.actualDraw ?? 0)}</td>
+                    <td style={tdMwTotal}>{fmtEff(mt?.shiftEff[0] ?? null)}</td>
+                    <td style={tdMwTotal}>{fmtEff(mt?.shiftEff[1] ?? null)}</td>
+                    <td style={tdMwTotal}>{fmtEff(mt?.shiftEff[2] ?? null)}</td>
+                    <td style={tdMwTotalLast}>{fmtEff(mt?.overallEff ?? null)}</td>
                   </tr>
                 );
                 return [
@@ -2251,8 +2817,9 @@ export const QualityReport: React.FC<{
 
               {/* Grand Total — production columns still come from the existing
                   Daily report totals (original rows only, never the machine-wise
-                  total rows); each Efficiency % is that column's summed actual
-                  units ÷ summed As-Per-Speed target units. */}
+                  total rows). The Efficiency % cells mirror the SHIFT EFFICIENCY
+                  % Total row, without the '%' sign so they match this table's
+                  other cells. */}
               {!totalsHidden && (
                 <>
                 <tr
@@ -2263,21 +2830,29 @@ export const QualityReport: React.FC<{
                     printColorAdjust: 'exact',
                   }}
                 >
-                  <td style={{ ...td, fontWeight: 700 }} colSpan={2}>Total</td>
-                  <td style={td} />
-                  <td style={td} />
-                  <td style={td}></td>
-                  <td style={{ ...td, fontWeight: 700 }}>{fmtUnits(totals.asPerSpeedUnits)}</td>
-                  <td style={{ ...td, fontWeight: 700 }}>{fmt3(totals.asPerSpeedDraw)}</td>
-                  <td style={{ ...td, fontWeight: 700 }}>{fmtUnits(totals.shiftUnits[0])}</td>
-                  <td style={{ ...td, fontWeight: 700 }}>{fmtUnits(totals.shiftUnits[1])}</td>
-                  <td style={{ ...td, fontWeight: 700 }}>{fmtUnits(totals.shiftUnits[2])}</td>
-                  <td style={{ ...td, fontWeight: 700 }}>{fmtUnits(totals.actualUnits)}</td>
-                  <td style={{ ...td, fontWeight: 700 }}>{fmt3(totals.actualDraw)}</td>
-                  <td style={{ ...td, fontWeight: 700 }}>{fmtEff(totals.shiftEff[0])}</td>
-                  <td style={{ ...td, fontWeight: 700 }}>{fmtEff(totals.shiftEff[1])}</td>
-                  <td style={{ ...td, fontWeight: 700 }}>{fmtEff(totals.shiftEff[2])}</td>
-                  <td style={{ ...tdLast, fontWeight: 700 }}>{fmtEff(grandOverallEff)}</td>
+                  <td style={tdMwTotal} colSpan={2}>Total</td>
+                  <td style={tdMwTotal} />
+                  <td style={tdMwTotal} />
+                  <td style={tdMwTotal}></td>
+                  <td style={tdMwTotal}>{fmtUnits(totals.asPerSpeedUnits)}</td>
+                  <td style={tdMwTotal}>{fmt3(totals.asPerSpeedDraw)}</td>
+                  <td style={tdMwTotal}>{fmtUnits(totals.shiftUnits[0])}</td>
+                  <td style={tdMwTotal}>{fmtUnits(totals.shiftUnits[1])}</td>
+                  <td style={tdMwTotal}>{fmtUnits(totals.shiftUnits[2])}</td>
+                  <td style={tdMwTotal}>{fmtUnits(totals.actualUnits)}</td>
+                  <td style={tdMwTotal}>{fmt3(totals.actualDraw)}</td>
+                  <td style={tdMwTotal}>
+                    {fmtEff(averageActiveEff(shiftWiseRows.map((r) => r.efficiency[0])))}
+                  </td>
+                  <td style={tdMwTotal}>
+                    {fmtEff(averageActiveEff(shiftWiseRows.map((r) => r.efficiency[1])))}
+                  </td>
+                  <td style={tdMwTotal}>
+                    {fmtEff(averageActiveEff(shiftWiseRows.map((r) => r.efficiency[2])))}
+                  </td>
+                  <td style={tdMwTotalLast}>
+                    {fmtEff(shiftOverallTotalEff)}
+                  </td>
                 </tr>
                 <tr key="grand-total-space" aria-hidden="true">
                   <td
@@ -2321,12 +2896,13 @@ export const QualityReport: React.FC<{
           <div
             style={{
               padding: '9px 12px',
-              backgroundColor: C.headerBg,
-              borderTop: `1px solid ${C.border}`,
-              borderBottom: `1px solid ${C.border}`,
+              backgroundColor: '#dbeafe',
+              borderTop: '1px solid #bfdbfe',
+              borderBottom: '1px solid #bfdbfe',
+              color: '#1e40af',
             }}
           >
-            <h3 style={{ margin: 0, fontSize: '13px', fontWeight: 700, color: '#1e293b' }}>
+            <h3 style={{ margin: 0, fontSize: '13px', fontWeight: 700, color: '#1e40af' }}>
               Job-wise Production Summary
             </h3>
           </div>
@@ -2339,48 +2915,155 @@ export const QualityReport: React.FC<{
 
           {jobLoadedKey === dateKey && jobWiseRows.length > 0 && (
             <div className="dppr-table-scroll" style={{ overflowX: 'auto' }}>
-              <table className="dppr-table" style={{ width: '100%', borderCollapse: 'collapse', minWidth: '700px' }}>
+              <table className="dppr-table dppr-job-table" style={{ width: '100%', borderCollapse: 'collapse', minWidth: '1280px' }}>
                 <thead>
-                  <tr style={{ backgroundColor: C.headerBg }}>
-                    <th style={{ ...thStyle(), width: '64px', borderBottom: `2px solid ${C.border}` }}>M/c</th>
-                    <th style={{ ...thStyle(), width: '180px', borderBottom: `2px solid ${C.border}` }}>Bottle Name</th>
-                    <th style={{ ...thStyle(), width: '130px', borderBottom: `2px solid ${C.border}` }}>Date of Starting</th>
-                    <th style={{ ...thStyle(), width: '120px', borderBottom: `2px solid ${C.border}` }}>Time of Starting</th>
-                    <th style={{ ...thStyle(), width: '150px', borderBottom: `2px solid ${C.border}` }}>Production to Date</th>
-                    <th style={{ ...thStyle(true), borderBottom: `2px solid ${C.border}` }}>Remark</th>
+                  <tr>
+                    <th rowSpan={2} style={{ ...swThBottom(), fontSize: '12px', width: '64px' }}>M/c</th>
+                    <th rowSpan={2} style={{ ...swThBottom(), fontSize: '12px', width: '180px' }}>Bottle Name</th>
+                    <th rowSpan={2} style={{ ...swThBottom(), fontSize: '12px', width: '130px' }}>Date of Starting</th>
+                    <th
+                      colSpan={4}
+                      style={{
+                        ...swThBottom(),
+                        fontSize: '12px',
+                        borderLeft: '2px solid #93c5fd',
+                        backgroundColor: '#eff6ff',
+                      }}
+                    >
+                      For the Day
+                    </th>
+                    <th
+                      colSpan={4}
+                      style={{
+                        ...swThBottom(),
+                        fontSize: '12px',
+                        borderLeft: '2px solid #93c5fd',
+                        backgroundColor: '#eff6ff',
+                      }}
+                    >
+                      For the Job
+                    </th>
+                    <th rowSpan={2} style={{ ...swThBottom(true), fontSize: '12px', width: '140px', borderLeft: '2px solid #93c5fd' }}>Production to Date</th>
+                  </tr>
+                  <tr>
+                    <th style={{ ...swThBottom(), fontSize: '12px', width: '62px', borderLeft: '2px solid #93c5fd', lineHeight: 1.12, padding: '6px 4px' }}>
+                      {packHeader('Pack Type')}
+                    </th>
+                    <th style={{ ...swThBottom(), fontSize: '12px', width: '56px', lineHeight: 1.12, padding: '6px 4px' }}>
+                      {packHeader('Pack Size')}
+                    </th>
+                    <th style={{ ...swThBottom(), fontSize: '12px', width: '76px' }}>Cartons</th>
+                    <th style={{ ...swThBottom(), fontSize: '12px', width: '88px' }}>Bottles</th>
+                    <th style={{ ...swThBottom(), fontSize: '12px', width: '66px', borderLeft: '2px solid #93c5fd', lineHeight: 1.12, padding: '6px 4px' }}>
+                      {packHeader('Pack Type')}
+                    </th>
+                    <th style={{ ...swThBottom(), fontSize: '12px', width: '56px', lineHeight: 1.12, padding: '6px 4px' }}>
+                      {packHeader('Pack Size')}
+                    </th>
+                    <th style={{ ...swThBottom(), fontSize: '12px', width: '96px' }}>Cartons</th>
+                    <th style={{ ...swThBottom(true), fontSize: '12px', width: '84px' }}>Bottles</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {jobWiseRows.map((r) => (
-                    <tr key={r.key}>
-                      <td style={{ ...td, fontWeight: 600 }}>{r.machineNo}</td>
-                      <td style={{ ...td, textAlign: 'left', whiteSpace: 'normal' }} title={(r.packingName || r.itemName) || undefined}>
-                        {r.packingName || r.itemName || '—'}
-                      </td>
-                      <td style={td}>{r.dateText}</td>
-                      <td style={td}>{r.timeText}</td>
-                      <td style={{ ...td, fontWeight: 600 }}>{fmtUnits(r.units)}</td>
-                      <td style={{ ...tdLast, textAlign: 'left', whiteSpace: 'normal' }}>
-                        {r.remark ? (
-                          <span
-                            className="dppr-remark-text"
-                            onMouseEnter={(e) => setRemarkTip({ text: r.remark, x: e.clientX, y: e.clientY })}
-                            onMouseMove={(e) => setRemarkTip({ text: r.remark, x: e.clientX, y: e.clientY })}
-                            onMouseLeave={() => setRemarkTip(null)}
-                          >
-                            {r.remark.split('\n').map((line, i) => (
-                              <React.Fragment key={i}>
-                                {i > 0 && <br />}
-                                {line}
-                              </React.Fragment>
-                            ))}
-                          </span>
-                        ) : (
-                          r.remark
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                  {jobWiseRows.flatMap((r, idx) => {
+                    const isLastOfMachine =
+                      idx === jobWiseRows.length - 1 || jobWiseRows[idx + 1].machineNo !== r.machineNo;
+                    const machineRows = jobWiseRows.filter((row) => row.machineNo === r.machineNo);
+                    const dayCartons = machineRows.reduce(
+                      (sum, row) => sum + row.todayBreakdown.reduce((s, l) => s + l.cartons, 0), 0
+                    );
+                    const dayTotal = machineRows.reduce(
+                      (sum, row) => sum + row.todayBreakdown.reduce((s, l) => s + l.totalBottles, 0), 0
+                    );
+                    const overallCartons = machineRows.reduce(
+                      (sum, row) => sum + row.overallBreakdown.reduce((s, l) => s + l.cartons, 0), 0
+                    );
+                    const overallTotal = machineRows.reduce(
+                      (sum, row) => sum + row.overallBreakdown.reduce((s, l) => s + l.totalBottles, 0), 0
+                    );
+                    const machineProductionToDate = machineRows.reduce((sum, row) => {
+                      const lines = row.overallBreakdown ?? [];
+                      return sum + (lines.length > 0
+                        ? lines.reduce((s, line) => s + line.totalBottles, 0)
+                        : row.units);
+                    }, 0);
+
+                    const overallLines = r.overallBreakdown ?? [];
+                    const productionToDate = overallLines.length > 0
+                      ? overallLines.reduce((sum, line) => sum + line.totalBottles, 0)
+                      : r.units;
+                    const overallPackSize = (line: JobPackLine): string => {
+                      if (line.packSize > 0) return fmtUnits(line.packSize);
+                      if (line.cartons > 0) {
+                        const derived = Math.round(line.totalBottles / line.cartons);
+                        return derived > 0 ? fmtUnits(derived) : '—';
+                      }
+                      return '—';
+                    };
+
+                    const row = (
+                      <tr key={r.key}>
+                        <td style={{ ...tdJob, fontWeight: 600 }}>{r.machineNo}</td>
+                        <td style={{ ...tdJob, textAlign: 'left', whiteSpace: 'normal' }} title={(r.packingName || r.itemName) || undefined}>
+                          {r.packingName || r.itemName || '—'}
+                        </td>
+                        <td style={tdJob}>{r.dateText}</td>
+                        <td style={{ ...tdJobPack, borderLeft: '2px solid #93c5fd' }}>
+                          {renderPackStack(r.todayBreakdown, (line) => line.packType)}
+                        </td>
+                        <td style={tdJobPack}>
+                          {renderPackStack(r.todayBreakdown, (line) =>
+                            line.packSize > 0 ? fmtUnits(line.packSize) : '—'
+                          )}
+                        </td>
+                        <td style={tdJobPack}>
+                          {renderPackStack(r.todayBreakdown, (line) => fmtUnits(line.cartons))}
+                        </td>
+                        <td style={tdJobPack}>
+                          {renderPackStack(r.todayBreakdown, (line) => fmtUnits(line.totalBottles))}
+                        </td>
+                        <td style={{ ...tdJobPack, borderLeft: '2px solid #93c5fd' }}>
+                          {renderPackStack(r.overallBreakdown, (line) => line.packType)}
+                        </td>
+                        <td style={tdJobPack}>
+                          {renderPackStack(r.overallBreakdown, overallPackSize)}
+                        </td>
+                        <td style={tdJobPack}>
+                          {renderPackStack(r.overallBreakdown, (line) => fmtUnits(line.cartons))}
+                        </td>
+                        <td style={tdJobPack}>
+                          {renderPackStack(r.overallBreakdown, (line) => fmtUnits(line.totalBottles))}
+                        </td>
+                        <td style={{ ...tdJob, fontWeight: 600, borderRight: 'none', borderLeft: '2px solid #93c5fd' }}>
+                          {fmtUnits(productionToDate)}
+                        </td>
+                      </tr>
+                    );
+
+                    if (!isLastOfMachine) return [row];
+
+                    const totalRowStyle: React.CSSProperties = {
+                      ...tdJob,
+                      fontWeight: 700,
+                      backgroundColor: '#eff6ff',
+                      color: '#000000',
+                    };
+                    return [
+                      row,
+                      <tr key={`job-total-${r.machineNo}`}>
+                        <td colSpan={3} style={{ ...totalRowStyle, textAlign: 'left' }}>Machine {r.machineNo} Total</td>
+                        <td style={{ ...totalRowStyle, borderLeft: '2px solid #93c5fd' }}></td>
+                        <td style={totalRowStyle}></td>
+                        <td style={totalRowStyle}>{fmtUnits(dayCartons)}</td>
+                        <td style={totalRowStyle}>{fmtUnits(dayTotal)}</td>
+                        <td style={{ ...totalRowStyle, borderLeft: '2px solid #93c5fd' }}></td>
+                        <td style={totalRowStyle}></td>
+                        <td style={totalRowStyle}>{fmtUnits(overallCartons)}</td>
+                        <td style={totalRowStyle}>{fmtUnits(overallTotal)}</td>
+                        <td style={{ ...totalRowStyle, borderRight: 'none', borderLeft: '2px solid #93c5fd' }}>{fmtUnits(machineProductionToDate)}</td>
+                      </tr>,
+                    ];
+                  })}
                 </tbody>
               </table>
             </div>
@@ -2394,32 +3077,6 @@ export const QualityReport: React.FC<{
         </div>
       </div>
 
-      {/* Remark hover tooltip — fixed to the viewport on the LEFT side of the
-          cursor (its right edge sits 12px left of the cursor) and follows the
-          cursor while a remark is hovered; flips above the cursor when there
-          is no room below. Screen only: the print stylesheet hides it. */}
-      {remarkTip && (
-        <div
-          className="dppr-remark-tip"
-          role="tooltip"
-          style={{
-            position: 'fixed',
-            left: remarkTip.x,
-            top: remarkTip.y + (remarkTipFlip ? -12 : 14),
-            transform: remarkTipFlip
-              ? 'translate(calc(-100% - 12px), -100%)'
-              : 'translateX(calc(-100% - 12px))',
-            display: 'block',
-            bottom: 'auto',
-            right: 'auto',
-            margin: 0,
-            whiteSpace: 'pre-line',
-            zIndex: 9999,
-          }}
-        >
-          {remarkTip.text}
-        </div>
-      )}
     </div>
   );
 };

@@ -219,23 +219,24 @@ const getDerivedJobWindow = (job: ProductionJob): { start: Date; end: Date } => 
 
 const MODULE_TO_SLUG: Record<string, string> = {
   'Production Planning': 'production',
-  'Hourly Production Monitor': 'quality',
+  'Quality Control': 'quality-control',
   'Master Management': 'master-management',
   'Settings': 'settings',
   'Profile': 'profile',
   'Dashboard': 'dashboard',
-  'Reports': 'reports',
+  'Resorting': 'resorting',
 };
 
 const SLUG_TO_MODULE: Record<string, string> = {
   production: 'Production Planning',
-  quality: 'Hourly Production Monitor',
+  quality: 'Quality Control',
+  'quality-control': 'Quality Control',
   'master-management': 'Master Management',
   machines: 'Master Management',
   settings: 'Settings',
   profile: 'Profile',
   dashboard: 'Dashboard',
-  reports: 'Reports',
+  resorting: 'Resorting',
 };
 
 /** Slug for any module: known entries keep their stable URL, everything else

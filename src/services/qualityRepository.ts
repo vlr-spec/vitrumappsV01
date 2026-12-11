@@ -26,6 +26,7 @@
  */
 
 import { apiFetch } from '../utils/api';
+import { sortDefectsByCategory } from '../utils/defectCategories';
 
 export interface QualityHourlyEntry {
   entry_id: string;
@@ -46,6 +47,10 @@ export interface QualityHourlyEntry {
   packing_category_2: string[];
   packing_size_2: string;
   cartons_2: string;
+  /** TYPE 3 packaging entry — independent from the TYPE 1/2 fields above. */
+  packing_category_3?: string[];
+  packing_size_3?: string;
+  cartons_3?: string;
   bottles_in_nos: string;
   efficiency_percentage: string;
   weight_efficiency: string;
@@ -77,7 +82,8 @@ export interface QualityHourlyEntry {
 
 export interface DefectMasterItem {
   defect_id: number;
-  defect_type: 'Critical' | 'Major' | 'Minor';
+  /** Open string: the master table may contain `Other` or future categories. */
+  defect_type: string;
   defect_sr: number;
   defect_name: string;
   is_active: boolean;
@@ -89,7 +95,8 @@ export interface DefectMasterItem {
  * hourly_production (entry_id, report_id, machine_no, shift_id,
  * production_time, bottle_id, weight_front, weight_middle,
  * weight_rear, weight_avg, speed_per_min, packing_category, packing_size,
- * cartons, packing_category_2, packing_size_2, cartons_2, bottles_in_nos,
+ * cartons, packing_category_2, packing_size_2, cartons_2,
+ * packing_category_3, packing_size_3, cartons_3, bottles_in_nos,
  * efficiency_percentage, sqc, qc_hold, num, remarks)
  * plus defect_ids (the per-entry defect names; hourly_production_defect is
  * the entry_id + defect_id join created by the backend).
@@ -113,6 +120,10 @@ export interface QualityEntryPayload {
   packing_category_2: string | null;
   packing_size_2: number | null;
   cartons_2: number | null;
+  /** TYPE 3 packaging entry — persisted independently of the TYPE 1/2 fields. */
+  packing_category_3: string | null;
+  packing_size_3: number | null;
+  cartons_3: number | null;
   bottles_in_nos: number | null;
   efficiency_percentage: number | null;
   weight_efficiency: number | null;
@@ -165,6 +176,9 @@ export const hasMeaningfulData = (e?: QualityHourlyEntry | null): boolean => {
   if (e.sqc || e.num || e.remarks) return true;
   if (Number(e.qc_hold ?? 0) !== 0) return true;
   if ((e.packing_category?.length ?? 0) > 0) return true;
+  if ((e.packing_category_2?.length ?? 0) > 0 || e.packing_size_2 || e.cartons_2) return true;
+  // A TYPE 3-only row is real content too, so it is never dropped on load.
+  if ((e.packing_category_3?.length ?? 0) > 0 || e.packing_size_3 || e.cartons_3) return true;
   if ((e.defect_ids?.length ?? 0) > 0) return true;
   return false;
 };
@@ -320,6 +334,9 @@ const toDbEntry = (entry: QualityHourlyEntry): QualityEntryPayload => ({
   packing_category_2: toPackingString(entry.packing_category_2),
   packing_size_2: toIntOrNull(entry.packing_size_2),
   cartons_2: toIntOrNull(entry.cartons_2),
+  packing_category_3: toPackingString(entry.packing_category_3),
+  packing_size_3: toIntOrNull(entry.packing_size_3),
+  cartons_3: toIntOrNull(entry.cartons_3),
   bottles_in_nos: toIntOrNull(entry.bottles_in_nos),
   efficiency_percentage: toNumOrNull(entry.efficiency_percentage),
   weight_efficiency: toNumOrNull(entry.weight_efficiency),
@@ -354,6 +371,9 @@ const fromDbEntry = (raw: Record<string, unknown>): QualityHourlyEntry => ({
   packing_category_2: toPackingArray(raw.packing_category_2),
   packing_size_2: toStrOrEmpty(raw.packing_size_2),
   cartons_2: toStrOrEmpty(raw.cartons_2),
+  packing_category_3: toPackingArray(raw.packing_category_3),
+  packing_size_3: toStrOrEmpty(raw.packing_size_3),
+  cartons_3: toStrOrEmpty(raw.cartons_3),
   bottles_in_nos: toStrOrEmpty(raw.bottles_in_nos),
   efficiency_percentage: toStrOrEmpty(raw.efficiency_percentage),
   weight_efficiency: toStrOrEmpty(raw.weight_efficiency),
@@ -409,14 +429,16 @@ const normalizeDbHourly = (raw: Record<string, Record<string, Record<string, unk
 
 export const qualityRepository = {
   /**
-   * Fetches active defects from GET /api/production/quality/defects/?active_only=true.
-   * The result is cached so master data is never fetched more than once, and
-   * concurrent callers share a single in-flight request.
+   * Fetches ALL active defects (every category, including `Other` and any
+   * future category) from GET /api/production/quality/defects/?active_only=true.
+   * Rows are ordered by category priority then defect_sr. The result is cached
+   * so master data is never fetched more than once, and concurrent callers
+   * share a single in-flight request.
    */
   async getDefects(activeOnly: boolean = true): Promise<DefectMasterItem[]> {
     if (!activeOnly) {
       const res = await apiFetch('/api/production/quality/defects/?active_only=false');
-      return Array.isArray(res) ? (res as DefectMasterItem[]) : [];
+      return Array.isArray(res) ? sortDefectsByCategory(res as DefectMasterItem[]) : [];
     }
     if (defectNamesCache.resolved) return defectNamesCache.resolved;
     if (!defectNamesCache.pending) {
@@ -427,7 +449,7 @@ export const qualityRepository = {
       defectNamesCache.pending = (async () => {
         try {
           const res = await apiFetch('/api/production/quality/defects/?active_only=true');
-          const list = Array.isArray(res) ? (res as DefectMasterItem[]) : [];
+          const list = Array.isArray(res) ? sortDefectsByCategory(res as DefectMasterItem[]) : [];
           defectNamesCache.resolved = list;
           return list;
         } finally {

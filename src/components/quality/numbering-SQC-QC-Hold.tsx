@@ -70,6 +70,11 @@ import {
   DefectMasterItem,
   hasMeaningfulData,
 } from '../../services/qualityRepository';
+import {
+  groupDefectsByType,
+  styleForDefectCategory,
+  type DefectGroup,
+} from '../../utils/defectCategories';
 
 const C = {
   border: '#e2e8f0',
@@ -89,6 +94,9 @@ const C = {
 
 const MACHINE_NOS = [1, 2, 3, 4];
 
+/** SQC/QC HOLD Lot No. default — shown whenever a row has no saved value. */
+const DEFAULT_LOT_NO = '0';
+
 /** Subtle per-machine indicator colors for the numbered card badges. */
 const MACHINE_INDICATOR_COLORS = ['#2563EB', '#2563EB', '#2563EB', '#2563EB'];
 
@@ -102,13 +110,23 @@ const NUMBERING_COLUMNS = [
   'Remarks',
 ];
 
+const STACKED_PACK_HEADERS: Record<string, [string, string]> = {
+  'Pack Type': ['Pack', 'Type'],
+  'Pack Size': ['Pack', 'Size'],
+};
+
+const renderColumnHeader = (col: string): React.ReactNode => {
+  const stacked = STACKED_PACK_HEADERS[col];
+  return stacked ? <>{stacked[0]}<br />{stacked[1]}</> : col;
+};
+
 /** Numbering table: column min-widths for the header cells. */
 const NUMBERING_COL_WIDTHS: Record<string, string> = {
   'Job Name': '160px',
-  'Pack Type': '70px',
+  'Pack Type': '58px',
   'Shift': '60px',
   'Time': '70px',
-  'Pack Size': '60px',
+  'Pack Size': '56px',
   'Cartons': '60px',
   'Defects': '200px',
   'Mould': '70px',
@@ -121,17 +139,17 @@ const NUMBERING_COL_WIDTHS: Record<string, string> = {
  *  horizontal space (sums to 100.0%). */
 const NUMBERING_COL_PERCENTS: Record<string, string> = {
   'Job Name': '13.0%',
-  'Pack Type': '6.0%',
+  'Pack Type': '5.0%',
   'Shift': '5.0%',
   'Time': '8%',
-  'Pack Size': '5.0%',
+  'Pack Size': '4.5%',
   'Cartons': '5.0%',
   'Defective Bottles': '7.5%',
   'Defects': '18.0%',
   'Mould': '5.5%',
   'SECTION': '5.5%',
   'Checker Name': '8.5%',
-  'Remarks': '13%',
+  'Remarks': '14.5%',
 };
 
 /** Numbering table: 0-based column indices that end a visual section
@@ -151,16 +169,16 @@ const SQC_COL_PERCENTS: Record<string, string> = {
   'Shift': '5.0%',
   'Time': '8%',
   'Job Name': '13.0%',
-  'Pack Type': '5.5%',
+  'Pack Type': '4.8%',
   'Lot No.': '5.5%',
-  'Pack Size': '5.0%',
+  'Pack Size': '4.5%',
   'Cartons': '5.0%',
   'Defective Bottles': '7.0%',
   'Defects': '16.0%',
   'Mould': '5.5%',
   'Section': '5.5%',
   'Checker Name': '7.5%',
-  'Remarks': '11.5%',
+  'Remarks': '12.7%',
 };
 
 /** SQC/QC HOLD table: pixel minimums for the header cells. */
@@ -168,9 +186,9 @@ const SQC_COL_WIDTHS: Record<string, string> = {
   'Shift': '60px',
   'Time': '70px',
   'Job Name': '160px',
-  'Pack Type': '70px',
+  'Pack Type': '58px',
   'Lot No.': '70px',
-  'Pack Size': '60px',
+  'Pack Size': '56px',
   'Cartons': '60px',
   'Bottle': '75px',
   'Defects': '190px',
@@ -339,6 +357,33 @@ interface JobRun {
 }
 
 /**
+ * One distinct job from the hourly production log of a machine on the selected
+ * date. A mid-shift job change creates a second entry even when the bottle is
+ * the same, so nothing is overwritten. `hours` are the canonical hourly keys
+ * where this job was active — they drive the TIME picker and auto-matching.
+ */
+interface ProductionJobOption {
+  /** `job:<jobId>` when a real Job ID exists, otherwise `bottle:<bottleId>`. */
+  key: string;
+  jobId: string;
+  bottleId: string;
+  bottleName: string;
+  hours: string[];
+  packTypes: string[];
+  packSize: string;
+}
+
+/**
+ * Hour-of-day (0-23) of a time label, tolerating legacy 24-hour values and
+ * split labels such as "10:00 - 10:30" (only the first time is considered).
+ */
+const timeHourOf = (label: string): number | null => {
+  const first = String(label ?? '').trim().split(/\s*[-–—]\s*/)[0];
+  const mins = parseReportLabelToMinutes(first);
+  return mins === null ? null : Math.floor(mins / 60);
+};
+
+/**
  * Bottle identity of every point, with the long-standing gap-closing passes so
  * a record with production but no bottle joins the run it physically sits in
  * (previous run, or the next one when it comes first) instead of splitting an
@@ -347,7 +392,11 @@ interface JobRun {
 const runKeysFor = (points: HourPoint[]): string[] => {
   const keys = points.map((p) => {
     const bottle = entryBottle(p.entry);
-    return bottle ? `b:${bottle}` : '';
+    const job = entryJob(p.entry);
+    // Bottle alone is not enough: two consecutive jobs can use the same bottle
+    // (e.g. 10 ml India Dropper -> 10 ml Dropper at 11 AM). Including the real
+    // Job ID in the key starts a new run at every mid-shift job change.
+    return bottle || job ? `b:${bottle}|j:${job}` : '';
   });
   let inherited = '';
   for (let i = 0; i < keys.length; i++) {
@@ -363,11 +412,11 @@ const runKeysFor = (points: HourPoint[]): string[] => {
 };
 
 /**
- * One entry per continuous same-bottle run — same split as the Machine Wise
- * Production and Efficiency report's date-wise job selection: a job that runs
- * all day yields a single run, a mid-day job change starts a new run, and
- * distinct jobs are never merged. Empty hours never break a run because they
- * are not part of the sequence.
+ * One entry per continuous (bottle, Job ID) run — same split as the Machine
+ * Wise Production and Efficiency report's date-wise job selection: a job that
+ * runs all day yields a single run, a mid-shift job change starts a new run,
+ * and distinct jobs are never merged. Empty hours never break a run because
+ * they are not part of the sequence.
  */
 const splitMachineRuns = (
   machineNo: number,
@@ -401,9 +450,9 @@ const splitMachineRuns = (
       while (end < points.length && keys[end] === currentKey) end++;
       let bottleId = '';
       let jobId = '';
-      for (let j = i; j < end && !bottleId; j++) {
-        bottleId = entryBottle(points[j].entry);
-        if (bottleId) jobId = entryJob(points[j].entry);
+      for (let j = i; j < end; j++) {
+        if (!bottleId) bottleId = entryBottle(points[j].entry);
+        if (!jobId) jobId = entryJob(points[j].entry);
       }
       runs.push({
         machineNo,
@@ -465,11 +514,13 @@ const CellTextInput: React.FC<{
   align?: 'left' | 'center';
   placeholder?: string;
   style?: React.CSSProperties;
-}> = ({ value, onChange, align = 'center', placeholder, style }) => (
+  disabled?: boolean;
+}> = ({ value, onChange, align = 'center', placeholder, style, disabled = false }) => (
   <input
     type="text"
     value={value}
     placeholder={placeholder}
+    readOnly={disabled}
     onChange={(e) => onChange(e.target.value)}
     onFocus={(e) => focusCellBorder(e, true)}
     onBlur={(e) => focusCellBorder(e, false)}
@@ -484,7 +535,7 @@ const CellTextInput: React.FC<{
 );
 
 /** Editable numeric cell — same typing-only behaviour as the HRP NumInput. */
-const CellNumInput: React.FC<{ value: string; onChange: (v: string) => void; style?: React.CSSProperties }> = ({ value, onChange, style }) => {
+const CellNumInput: React.FC<{ value: string; onChange: (v: string) => void; style?: React.CSSProperties; disabled?: boolean }> = ({ value, onChange, style, disabled = false }) => {
   // ArrowUp / ArrowDown are the native step keys of <input type="number">: the
   // browser silently changes the value (and fires onChange) with no typing at
   // all. A production cell must only ever change by typing, so both keys are
@@ -497,6 +548,7 @@ const CellNumInput: React.FC<{ value: string; onChange: (v: string) => void; sty
       type="number"
       min="0"
       value={value}
+      readOnly={disabled}
       onKeyDown={blockArrowStep}
       onChange={(e) => onChange(e.target.value)}
       onFocus={(e) => focusCellBorder(e, true)}
@@ -516,9 +568,10 @@ const CellNumInput: React.FC<{ value: string; onChange: (v: string) => void; sty
 };
 
 /** Editable shift dropdown — prefilled from the run's production shift. */
-const CellShiftSelect: React.FC<{ value: string; onChange: (v: string) => void; style?: React.CSSProperties }> = ({ value, onChange, style }) => (
+const CellShiftSelect: React.FC<{ value: string; onChange: (v: string) => void; style?: React.CSSProperties; disabled?: boolean }> = ({ value, onChange, style, disabled = false }) => (
   <select
     value={value}
+    disabled={disabled}
     onChange={(e) => onChange(e.target.value)}
     onFocus={(e) => focusCellBorder(e, true)}
     onBlur={(e) => focusCellBorder(e, false)}
@@ -545,7 +598,8 @@ const PackTypeCell: React.FC<{
   machineNo: number;
   packingTypes: string[];
   style?: React.CSSProperties;
-}> = ({ value, onChange, machineNo, packingTypes, style }) => {
+  disabled?: boolean;
+}> = ({ value, onChange, machineNo, packingTypes, style, disabled = false }) => {
   const options = useMemo(() => {
     const set = new Set(packingTypes);
     if (value && value.trim()) set.add(value.trim());
@@ -553,12 +607,13 @@ const PackTypeCell: React.FC<{
   }, [packingTypes, value]);
 
   if (options.length === 0) {
-    return <CellTextInput value={value} onChange={onChange} style={style} />;
+    return <CellTextInput value={value} onChange={onChange} style={style} disabled={disabled} />;
   }
 
   return (
     <select
       value={value}
+      disabled={disabled}
       onChange={(e) => onChange(e.target.value)}
       onFocus={(e) => focusCellBorder(e, true)}
       onBlur={(e) => focusCellBorder(e, false)}
@@ -583,12 +638,9 @@ const PackTypeCell: React.FC<{
 };
 
 
-// ─── Defect Styles & Dropdown (mirrors Quality Module) ──────────────────────
-const GROUP_STYLE: Record<string, { color: string; bg: string; border: string }> = {
-  Critical: { color: '#be123c', bg: '#fff1f2', border: '#fecdd3' },
-  Major: { color: '#b45309', bg: '#fffbeb', border: '#fde68a' },
-  Minor: { color: '#1d4ed8', bg: '#eff6ff', border: '#bfdbfe' },
-};
+// ─── Defect Dropdown (mirrors Quality Module) ───────────────────────────────
+// Category styles and grouping are shared with the Quality Module/Reports so
+// `Other` and future database categories render without hardcoded item lists.
 
 /**
  * Defects dropdown popover: rendered through a portal to document.body.
@@ -600,7 +652,7 @@ const DefectDropdown: React.FC<{
   onToggle: (open: boolean) => void;
   selected: string[];
   onChange: (v: string[]) => void;
-  defectGroups: { group: 'Critical' | 'Major' | 'Minor'; items: string[] }[];
+  defectGroups: DefectGroup[];
   isLoading?: boolean;
   disabled?: boolean;
 }> = ({ isOpen, onToggle, selected, onChange, defectGroups, isLoading = false, disabled = false }) => {
@@ -735,8 +787,8 @@ const DefectDropdown: React.FC<{
         ) : (
           <>
             {visible.map((d) => {
-              const grp = defectGroups.find((g) => g.items.includes(d))?.group ?? 'Minor';
-              const s = GROUP_STYLE[grp] ?? GROUP_STYLE.Minor;
+              const grp = defectGroups.find((g) => g.items.includes(d))?.group;
+              const s = styleForDefectCategory(grp);
               return (
                 <span
                   key={d}
@@ -827,6 +879,7 @@ const DefectDropdown: React.FC<{
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search defects..."
+                disabled={disabled}
                 style={{
                   width: '100%',
                   padding: '5px 8px',
@@ -846,7 +899,7 @@ const DefectDropdown: React.FC<{
                 </div>
               )}
               {filtered.map((g) => {
-                const s = GROUP_STYLE[g.group];
+                const s = styleForDefectCategory(g.group);
                 return (
                   <div key={g.group}>
                     <div
@@ -970,19 +1023,22 @@ const CellDefectsDropdown: React.FC<{
   onToggleOpen: (k: string | null) => void;
   value: string;
   onChange: (v: string) => void;
-  defectGroups: { group: 'Critical' | 'Major' | 'Minor'; items: string[] }[];
+  defectGroups: DefectGroup[];
   isLoading?: boolean;
-}> = ({ cellKey, activeOpenKey, onToggleOpen, value, onChange, defectGroups, isLoading }) => {
+  disabled?: boolean;
+}> = ({ cellKey, activeOpenKey, onToggleOpen, value, onChange, defectGroups, isLoading, disabled = false }) => {
   const isOpen = activeOpenKey === cellKey;
   const selected = useMemo(() => {
     return value ? value.split(',').map((s) => s.trim()).filter(Boolean) : [];
   }, [value]);
 
   const handleChange = (items: string[]) => {
+    if (disabled) return;
     onChange(items.join(', '));
   };
 
   const handleToggle = (open: boolean) => {
+    if (disabled) return;
     onToggleOpen(open ? cellKey : null);
   };
 
@@ -994,6 +1050,7 @@ const CellDefectsDropdown: React.FC<{
       onChange={handleChange}
       defectGroups={defectGroups}
       isLoading={isLoading}
+      disabled={disabled}
     />
   );
 };
@@ -1032,7 +1089,8 @@ const CellEmployeeSelect: React.FC<{
   placeholder?: string;
   align?: 'left' | 'center';
   style?: React.CSSProperties;
-}> = ({ value, onChange, options, placeholder = 'Select', align = 'center', style }) => {
+  disabled?: boolean;
+}> = ({ value, onChange, options, placeholder = 'Select', align = 'center', style, disabled = false }) => {
   const allOptions = useMemo(() => {
     const set = new Set<string>();
     options.forEach((opt) => {
@@ -1046,6 +1104,7 @@ const CellEmployeeSelect: React.FC<{
   return (
     <select
       value={value}
+      disabled={disabled}
       onChange={(e) => onChange(e.target.value)}
       onFocus={(e) => focusCellBorder(e, true)}
       onBlur={(e) => focusCellBorder(e, false)}
@@ -1076,10 +1135,11 @@ const CellEmployeeSelect: React.FC<{
  * Custom 12-hour time picker for the TIME column.
  * Opens as a dropdown popover (portal to document.body) anchored to the trigger
  * cell, so opening/closing never shifts row height or column widths.
- * Three separate selectors: Hour, Minute, AM/PM. Hours are restricted to the
- * cell's selected shift (Shift 1: 7 AM-3 PM · Shift 2: 4 PM-11 PM · Shift 3:
- * 12 AM-6 AM), so an out-of-shift time can never be assembled. Confirm writes
- * the time back to the cell's editable value; no time is hardcoded as a default.
+ * Three separate selectors: Hour, Minute, AM/PM. The available hours come only
+ * from the cell's selected SHIFT (Shift 1: 7 AM-3 PM · Shift 2: 3 PM-11 PM ·
+ * Shift 3: 11 PM-7 AM), so every hour of that shift is always selectable and an
+ * out-of-shift time can never be assembled. Confirm writes the time back to the
+ * cell's editable value; no time is hardcoded as a default.
  */
 const CellTimePicker: React.FC<{
   isOpen: boolean;
@@ -1087,7 +1147,8 @@ const CellTimePicker: React.FC<{
   value: string;
   shift: string;
   onConfirm: (time: string) => void;
-}> = ({ isOpen, onToggle, value, shift, onConfirm }) => {
+  disabled?: boolean;
+}> = ({ isOpen, onToggle, value, shift, onConfirm, disabled = false }) => {
   const triggerRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const [coords, setCoords] = useState<{
@@ -1099,7 +1160,13 @@ const CellTimePicker: React.FC<{
     flip: boolean;
   }>({ left: 0, width: 210, maxHeight: 220, flip: false });
 
-  const allowed = SHIFT_TIME_RANGES[shift ?? '1'] ?? SHIFT_TIME_RANGES['1'];
+  // Only the SHIFT decides which hours are offered. Job-specific hourly rows
+  // must never hide a shift hour (e.g. a newly merged job with no matching
+  // production hour), and this recomputes as soon as the row's shift changes.
+  const allowed = useMemo(
+    () => SHIFT_TIME_RANGES[String(shift ?? '1')] ?? SHIFT_TIME_RANGES['1'],
+    [shift]
+  );
   const distinctHours = useMemo(() => {
     const seen = new Set<number>();
     return allowed.filter((a) => !seen.has(a.hour) && !!seen.add(a.hour)).map((a) => a.hour);
@@ -1141,7 +1208,7 @@ const CellTimePicker: React.FC<{
     init?.period ?? (defaultHour != null ? periodsFor(defaultHour)[0] ?? null : null)
   );
 
-  const isReady = hour != null && minute != null && period != null;
+  const isReady = allowed.length > 0 && hour != null && minute != null && period != null;
 
   const updatePosition = useCallback(() => {
     if (!triggerRef.current) return;
@@ -1189,14 +1256,21 @@ const CellTimePicker: React.FC<{
     };
   }, [isOpen, value, allowed, updatePosition, onToggle]);
 
-  // Keep AM/PM consistent with the chosen hour within the shift.
+  // Keep the hour and AM/PM consistent with the selected shift. A time outside
+  // the new shift (after the user changes the SHIFT cell) is replaced by that
+  // shift's first hour/period, so the dropdowns are never blank.
   useEffect(() => {
-    if (hour === null || period === null) return;
-    if (!allowed.some((a) => a.hour === hour && a.period === period)) {
-      const valid = periodsFor(hour);
-      if (valid.length) setPeriod(valid[0]);
+    if (distinctHours.length === 0) return;
+    if (hour === null || !distinctHours.includes(hour)) {
+      const first = distinctHours[0];
+      setHour(first);
+      setPeriod(periodsFor(first)[0] ?? null);
+      return;
     }
-  }, [hour, period, allowed]);
+    if (period === null || !allowed.some((a) => a.hour === hour && a.period === period)) {
+      setPeriod(periodsFor(hour)[0] ?? null);
+    }
+  }, [hour, period, allowed, distinctHours]);
 
   // Close on outside click or Escape.
   useEffect(() => {
@@ -1219,7 +1293,7 @@ const CellTimePicker: React.FC<{
   }, [isOpen, onToggle]);
 
   const handleConfirm = () => {
-    if (!isReady) return;
+    if (disabled || !isReady) return;
     onConfirm(`${hour}:${pad(minute)} ${period}`);
     onToggle(false);
   };
@@ -1245,7 +1319,7 @@ const CellTimePicker: React.FC<{
     <div style={{ position: 'relative', width: '100%' }}>
       <div
         ref={triggerRef}
-        onClick={() => onToggle(!isOpen)}
+        onClick={() => { if (!disabled) onToggle(!isOpen); }}
         title={value || 'Click to select time'}
         style={{
           display: 'flex',
@@ -1337,7 +1411,7 @@ const CellTimePicker: React.FC<{
                     const v = parseInt(e.target.value, 10);
                     setHour(Number.isNaN(v) ? null : v);
                   }}
-                  style={pickerSelectStyle}
+                  style={pickerSelectStyle} disabled={disabled}
                 >
                   {distinctHours.map((h) => (
                     <option key={h} value={h}>
@@ -1351,7 +1425,7 @@ const CellTimePicker: React.FC<{
                     const v = parseInt(e.target.value, 10);
                     setMinute(Number.isNaN(v) ? null : v);
                   }}
-                  style={pickerSelectStyle}
+                  style={pickerSelectStyle} disabled={disabled}
                 >
                   {ALL_MINUTES.map((m) => (
                     <option key={m} value={m}>
@@ -1362,7 +1436,7 @@ const CellTimePicker: React.FC<{
                 <select
                   value={period ?? ''}
                   onChange={(e) => setPeriod(e.target.value as 'AM' | 'PM')}
-                  style={pickerSelectStyle}
+                  style={pickerSelectStyle} disabled={disabled}
                 >
                   {hour === null ? null : periodsFor(hour).map((p) => (
                     <option key={p} value={p}>
@@ -1385,7 +1459,7 @@ const CellTimePicker: React.FC<{
               <button
                 type="button"
                 onClick={handleConfirm}
-                disabled={!isReady}
+                disabled={!isReady || disabled}
                 style={{
                   fontSize: '11.5px',
                   fontWeight: 600,
@@ -1414,10 +1488,11 @@ const CellTimePicker: React.FC<{
  * Hourly Production Monitor's blue add/split pill (blue text, #eff6ff fill,
  * #bfdbfe border, 4px radius, #dbeafe hover).
  */
-const AddRowButton: React.FC<{ onClick: () => void; title: string }> = ({ onClick, title }) => (
+const AddRowButton: React.FC<{ onClick: () => void; title: string; disabled?: boolean }> = ({ onClick, title, disabled = false }) => (
   <button
     type="button"
     onClick={onClick}
+    disabled={disabled}
     title={title}
     style={{
       flexShrink: 0,
@@ -1450,10 +1525,11 @@ const AddRowButton: React.FC<{ onClick: () => void; title: string }> = ({ onClic
  * removes only the added row; production rows loaded from the Hourly
  * Production Monitor data never show it and can never be removed.
  */
-const RemoveRowButton: React.FC<{ onClick: () => void; title: string }> = ({ onClick, title }) => (
+const RemoveRowButton: React.FC<{ onClick: () => void; title: string; disabled?: boolean }> = ({ onClick, title, disabled = false }) => (
   <button
     type="button"
     onClick={onClick}
+    disabled={disabled}
     title={title}
     style={{
       flexShrink: 0,
@@ -1516,19 +1592,19 @@ const emptyStateTd = (colSpan: number): React.CSSProperties => ({
 });
 
 /** Numbering table header cell — dark grid borders, bold labels on the blue header strip. */
-const numThStyle = (colIndex: number, total: number, minWidth?: string, align: 'left' | 'center' = 'center'): React.CSSProperties => {
+const numThStyle = (colIndex: number, total: number, minWidth?: string, align: 'left' | 'center' = 'center', stacked = false): React.CSSProperties => {
   return {
-    padding: '7px 6px',
+    padding: stacked ? '5px 4px' : '7px 6px',
     color: C.headerText,
     fontWeight: 700,
     fontSize: '11px',
     letterSpacing: '0.03em',
     textTransform: 'uppercase',
     border: `1px solid ${C.tableBorder}`,
-    lineHeight: 1.3,
+    lineHeight: stacked ? 1.12 : 1.3,
     verticalAlign: 'middle',
     backgroundColor: C.headerBg,
-    whiteSpace: 'nowrap',
+    whiteSpace: stacked ? 'normal' : 'nowrap',
     minWidth: minWidth ?? '70px',
     textAlign: align,
     boxSizing: 'border-box',
@@ -1551,19 +1627,19 @@ const numCellTd = (colIndex: number, total: number, align: 'left' | 'center' = '
 };
 
 /** SQC/QC HOLD header cell — dark grid borders, bold labels on the blue header strip. */
-const sqcThStyle = (colIndex: number, total: number, minWidth?: string, align: 'left' | 'center' = 'center'): React.CSSProperties => {
+const sqcThStyle = (colIndex: number, total: number, minWidth?: string, align: 'left' | 'center' = 'center', stacked = false): React.CSSProperties => {
   return {
-    padding: '7px 6px',
+    padding: stacked ? '5px 4px' : '7px 6px',
     color: C.headerText,
     fontWeight: 700,
     fontSize: '11px',
     letterSpacing: '0.03em',
     textTransform: 'uppercase',
     border: `1px solid ${C.tableBorder}`,
-    lineHeight: 1.3,
+    lineHeight: stacked ? 1.12 : 1.3,
     verticalAlign: 'middle',
     backgroundColor: C.headerBg,
-    whiteSpace: 'nowrap',
+    whiteSpace: stacked ? 'normal' : 'nowrap',
     minWidth: minWidth ?? '70px',
     textAlign: align,
     boxSizing: 'border-box',
@@ -1601,6 +1677,8 @@ interface ExtraRow {
   id: number;
   /** Bottle name shown in JOB NAME (never persisted as job_id). */
   jobName: string;
+  /** Key of the selected production job (`job:<id>` / `bottle:<id>`). */
+  jobKey: string;
   /** Actual Job ID copied from the row this one was added under. */
   jobId: string;
   /** Bottle ID copied from the row this one was added under. */
@@ -1622,10 +1700,56 @@ type OrderedRow =
   | { kind: 'extra'; extra: ExtraRow; visualIdx: number; rowKey: string };
 
 /**
+ * Job ID used only for matching a saved row against a live production run.
+ * Legacy repacking rows may carry the bottle NAME in job_id; that value is not
+ * a job identity and must fall back to bottle_id for the comparison.
+ */
+const jobIdForRowMatch = (value: string, bottleName?: string | null): string => {
+  const id = String(value ?? '').trim();
+  if (!id) return '';
+  const name = String(bottleName ?? '').trim().toLowerCase();
+  if (name && id.toLowerCase() === name) return '';
+  return id;
+};
+
+/**
+ * True when a saved row already represents a live production run. The real Job
+ * ID is authoritative when both sides carry one (two jobs may share a bottle in
+ * the same shift), with bottle_id as the fallback for legacy rows. The shift is
+ * part of the match as well, so a job added in a different shift still gets its
+ * own blank row.
+ */
+const savedRowCoversRun = (
+  entry: RepackingNumberingEntry | RepackingSqcQcHoldEntry,
+  run: JobRun
+): boolean => {
+  const runJob = jobIdForRowMatch(run.jobId);
+  const savedJob = jobIdForRowMatch(String(entry.job_id ?? ''), entry.bottle_name);
+  const runBottle = String(run.bottleId ?? '').trim();
+  const savedBottle = String(entry.bottle_id ?? '').trim();
+
+  if (runJob && savedJob) {
+    if (runJob !== savedJob) return false;
+  } else if (runBottle && savedBottle) {
+    if (runBottle !== savedBottle) return false;
+  } else {
+    return false;
+  }
+
+  const runShifts = new Set(
+    run.points.map((p) => p.slot.shift_id).filter((s) => Number.isFinite(s))
+  );
+  if (runShifts.size === 0) return true;
+  return runShifts.has(Number(entry.shift) || 1);
+};
+
+/**
  * Interleaves base rows with manually added rows: every added row renders
- * directly beneath the row its (+) button was clicked on. If saved database
- * records exist, they form the base rows; otherwise detected production runs
- * form the base rows.
+ * directly beneath the row its (+) button was clicked on. Saved database
+ * records are always kept as the base rows; any live production run that is not
+ * already represented by one of them (same Job ID / Bottle ID and shift) is
+ * appended as a default blank row so mid-shift job changes stay visible. When
+ * there are no saved records, detected production runs form the base rows.
  */
 const buildOrderedRows = (
   dbEntries: (RepackingNumberingEntry | RepackingSqcQcHoldEntry)[],
@@ -1660,6 +1784,24 @@ const buildOrderedRows = (
       });
       for (const extra of childrenOf(anchor)) pushExtraWithChildren(extra);
     });
+
+    // Saved rows stay intact, but they must not hide jobs added to the Machine
+    // tab later in the same shift. Append one default blank row per live run
+    // that no saved row covers (job/bottle identity + shift), using the run's
+    // own index so existing added-row anchors and value keys remain stable.
+    rowRuns.forEach((run, rowIdx) => {
+      if (!run || run.points.length === 0) return;
+      if (dbEntries.some((entry) => savedRowCoversRun(entry, run))) return;
+      const anchor = `run:${rowIdx}`;
+      out.push({
+        kind: 'run',
+        run,
+        rowIdx,
+        visualIdx: out.length,
+        rowKey: `${dateKey}|${machineNo}|${rowIdx}|${run.bottleId || 'job'}|${run.runKey}`,
+      });
+      for (const extra of childrenOf(anchor)) pushExtraWithChildren(extra);
+    });
   } else {
     rowRuns.forEach((run, rowIdx) => {
       const anchor = `run:${rowIdx}`;
@@ -1687,13 +1829,28 @@ const buildOrderedRows = (
   return out;
 };
 
-const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = ({ date, layout = 'numbering' }) => {
+/**
+ * UI-only snapshot of the rows currently on screen. The parent uses it for the
+ * report-specific Excel export; it never reads or writes any saved data.
+ */
+export interface RePackingExportData {
+  layout: 'numbering' | 'sqc';
+  columns: string[];
+  machines: { machineNo: number; rows: string[][] }[];
+}
+
+const RePackingReport: React.FC<{
+  date: Date;
+  layout?: 'numbering' | 'sqc';
+  canEdit: boolean;
+  onExportDataReady?: (data: RePackingExportData) => void;
+}> = ({ date, layout = 'numbering', canEdit, onExportDataReady }) => {
   const { bottles } = useERP();
   const machineNos = MACHINE_NOS;
 
   const [hourly, setHourly] = useState<QualityDayHourly>({});
   const [shiftAssignments, setShiftAssignments] = useState<QualityShiftMap>({});
-  const [defectGroups, setDefectGroups] = useState<{ group: 'Critical' | 'Major' | 'Minor'; items: string[] }[]>([]);
+  const [defectGroups, setDefectGroups] = useState<DefectGroup[]>([]);
   const [defectList, setDefectList] = useState<DefectMasterItem[]>([]);
   const [loadingDefects, setLoadingDefects] = useState(true);
   const [dbEmployees, setDbEmployees] = useState<EmployeeItem[]>([]);
@@ -1819,7 +1976,7 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
           // Bottle name comes from the bottle_id -> bottle_master JOIN.
           jobName: entry.bottle_name || nameById.get(String(entry.bottle_id)) || '',
           packType: entry.pack_type || '',
-          lotNo: entry.lot_no || '',
+          lotNo: String(entry.lot_no ?? '').trim() || DEFAULT_LOT_NO,
           shift: String(entry.shift || 1),
           time: entry.entry_time || '',
           pcsPack: entry.pcs_per_pack != null ? String(entry.pcs_per_pack) : '',
@@ -1888,16 +2045,9 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
       .then((defects) => {
         if (!active) return;
         setDefectList(defects);
-        const groups: { group: 'Critical' | 'Major' | 'Minor'; items: string[] }[] = (
-          ['Critical', 'Major', 'Minor'] as const
-        ).map((grp) => ({
-          group: grp,
-          items: defects
-            .filter((d) => d.defect_type === grp)
-            .sort((a, b) => a.defect_sr - b.defect_sr)
-            .map((d) => d.defect_name),
-        }));
-        setDefectGroups(groups);
+        // All active master categories (including `Other`) are grouped here;
+        // nothing about the category list or its items is hardcoded.
+        setDefectGroups(groupDefectsByType(defects));
         setLoadingDefects(false);
       })
       .catch(() => {
@@ -1979,11 +2129,12 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
         let packSize = '';
 
         for (const entry of Object.values(byTime)) {
-          // TYPE 1 + TYPE 2 packaging fields both count as pack types used in
-          // the Hourly Production Report for this hour.
+          // TYPE 1 + TYPE 2 + TYPE 3 packaging fields all count as pack types
+          // used in the Hourly Production Report for this hour.
           const entryTypes = new Set<string>();
           addPackingTypes(entry.packing_category, entryTypes);
           addPackingTypes(entry.packing_category_2, entryTypes);
+          addPackingTypes(entry.packing_category_3, entryTypes);
           entryTypes.forEach((type) => packTypesSet.add(type));
 
           const entryPackSize =
@@ -2059,6 +2210,88 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
     (run: JobRun): string => bottleNameFor(run.bottleId, bottleOptions),
     [bottleOptions]
   );
+
+  /**
+   * Every distinct job that ran on each machine on the selected date, with the
+   * hours/shifts it was active and its production pack info. Grouping by real
+   * Job ID (Bottle ID only when a row has no Job ID) keeps both jobs of a
+   * mid-shift change available instead of overwriting the earlier one.
+   */
+  const jobsByMachine = useMemo<Record<number, ProductionJobOption[]>>(() => {
+    const out: Record<number, ProductionJobOption[]> = {};
+    const addTypes = (value: unknown, target: ProductionJobOption): void => {
+      const values = Array.isArray(value) ? value : value != null ? [value] : [];
+      values.forEach((cat) => {
+        const type = String(cat ?? '').trim();
+        if (type && !target.packTypes.includes(type)) target.packTypes.push(type);
+      });
+    };
+
+    for (const machineNo of MACHINE_NOS) {
+      const byTime = dayHourly[String(machineNo)] ?? {};
+      const byKey = new Map<string, ProductionJobOption>();
+      for (const key of getReportOrderedKeys(byTime)) {
+        const entry = byTime[key];
+        if (!hasMeaningfulData(entry)) continue;
+        const jobId = entryJob(entry);
+        const bottleId = entryBottle(entry);
+        const mapKey = jobId ? `job:${jobId}` : bottleId ? `bottle:${bottleId}` : '';
+        if (!mapKey) continue;
+
+        let option = byKey.get(mapKey);
+        if (!option) {
+          const bottleName = bottleNameFor(bottleId, bottleOptions);
+          option = {
+            key: mapKey,
+            jobId,
+            bottleId,
+            bottleName,
+            hours: [],
+            packTypes: [],
+            packSize: '',
+          };
+          byKey.set(mapKey, option);
+        }
+        if (!option.hours.includes(key)) option.hours.push(key);
+        addTypes(entry.packing_category, option);
+        addTypes(entry.packing_category_2, option);
+        addTypes(entry.packing_category_3, option);
+        if (!option.packSize) {
+          const size =
+            String(entry.packing_size ?? '').trim() ||
+            String(entry.packing_size_2 ?? '').trim() ||
+            String(entry.packing_size_3 ?? '').trim();
+          if (size) option.packSize = size;
+        }
+      }
+      out[machineNo] = Array.from(byKey.values()).sort((a, b) => {
+        const ta = a.hours.length > 0 ? toReportTimelineMinutes(a.hours[0]) : null;
+        const tb = b.hours.length > 0 ? toReportTimelineMinutes(b.hours[0]) : null;
+        if (ta === null && tb === null) return a.bottleName.localeCompare(b.bottleName);
+        if (ta === null) return 1;
+        if (tb === null) return -1;
+        return ta - tb;
+      });
+    }
+    return out;
+  }, [dayHourly, bottleOptions]);
+
+  /** Match a TIME cell value to the hourly production row covering that hour. */
+  const resolveProductionContext = useCallback(
+    (machineNo: number, timeValue: string): (ProductionJobOption & { timeKey: string }) | null => {
+      const hour = timeHourOf(timeValue);
+      if (hour === null) return null;
+      const byTime = dayHourly[String(machineNo)] ?? {};
+      const matchedKey = getReportOrderedKeys(byTime).find(
+        (key) => hasMeaningfulData(byTime[key]) && timeHourOf(key) === hour
+      );
+      if (!matchedKey) return null;
+      const option = (jobsByMachine[machineNo] ?? []).find((o) => o.hours.includes(matchedKey));
+      return option ? { ...option, timeKey: matchedKey } : null;
+    },
+    [dayHourly, jobsByMachine]
+  );
+
   const runShift = (run: JobRun): string => String(run.points[0]?.slot.shift_id ?? 1);
   const runTime = (run: JobRun): string => runIntervalLabel(run);
 
@@ -2113,6 +2346,32 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
     return row.dbEntry.bottle_id ?? null;
   }, []);
 
+  /** Selector key (`job:<id>` / `bottle:<id>`) of the row's production job. */
+  const jobKeyForRow = useCallback(
+    (machineNo: number, row: OrderedRow): string => {
+      if (row.kind === 'extra' && row.extra.jobKey) return row.extra.jobKey;
+      const jobId = jobIdForRow(machineNo, row);
+      if (jobId && !isBottleName(jobId)) return `job:${jobId}`;
+      const bottleId = String(bottleIdForRow(row) ?? '').trim();
+      return bottleId ? `bottle:${bottleId}` : '';
+    },
+    [isBottleName, jobIdForRow]
+  );
+
+  /** Pack size of the row's selected time/job, falling back to the old
+   *  job/machine-wide lookup so existing manual values keep working. */
+  const packSizeForRow = (machineNo: number, row: OrderedRow, vals: CellValues): string => {
+    const context = resolveProductionContext(machineNo, (vals.time ?? '').trim());
+    if (context?.packSize) return context.packSize;
+    const info = machinePackInfo[machineNo];
+    if (!info) return '';
+    const jobId = (vals.jobId ?? '').trim() || jobIdForRow(machineNo, row);
+    if (jobId && info.byJob[`job:${jobId}`]?.packSize) return info.byJob[`job:${jobId}`].packSize;
+    const bottleId = (vals.bottleId ?? '').trim() || String(bottleIdForRow(row) ?? '').trim();
+    if (bottleId && info.byJob[`bottle:${bottleId}`]?.packSize) return info.byJob[`bottle:${bottleId}`].packSize;
+    return info.packSize;
+  };
+
   const rowKeyFor = (machineNo: number, run: JobRun, rowIndex: number): string =>
     `${dateKey}|${machineNo}|${rowIndex}|${run.bottleId || 'job'}|${run.runKey}`;
 
@@ -2125,11 +2384,15 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
    * Job ID first, then by Bottle ID; never by the bottle name shown in the
    * JOB NAME cell.
    */
-  const packTypesForRow = (machineNo: number, row: OrderedRow): string[] => {
+  const packTypesForRow = (machineNo: number, row: OrderedRow, vals: CellValues): string[] => {
+    // The selected TIME is authoritative: the exact hour's job determines the
+    // pack types, including when two jobs share a bottle in the same shift.
+    const context = resolveProductionContext(machineNo, (vals.time ?? '').trim());
+    if (context && context.packTypes.length > 0) return context.packTypes;
     const info = machinePackInfo[machineNo];
     if (!info) return [];
-    const jobId = jobIdForRow(machineNo, row);
-    const bottleId = String(bottleIdForRow(row) ?? '').trim();
+    const jobId = (vals.jobId ?? '').trim() || jobIdForRow(machineNo, row);
+    const bottleId = (vals.bottleId ?? '').trim() || String(bottleIdForRow(row) ?? '').trim();
     const jobInfo = jobId ? info.byJob[`job:${jobId}`] : undefined;
     if (jobInfo) return jobInfo.packTypes;
     const bottleInfo = bottleId ? info.byJob[`bottle:${bottleId}`] : undefined;
@@ -2138,15 +2401,158 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
   };
 
   const setNumberingCell = useCallback((key: string, field: string, value: string) => {
+    if (!canEdit) return;
     setNumberingValues((prev) => ({ ...prev, [key]: { ...(prev[key] ?? {}), [field]: value } }));
-  }, []);
+  }, [canEdit]);
   const setSqcCell = useCallback((key: string, field: string, value: string) => {
+    if (!canEdit) return;
     setSqcValues((prev) => ({ ...prev, [key]: { ...(prev[key] ?? {}), [field]: value } }));
-  }, []);
+  }, [canEdit]);
+
+  const setCellValues = (
+    target: 'numbering' | 'sqc',
+    key: string,
+    patch: Record<string, string>
+  ) => {
+    if (!canEdit) return;
+    const setter = target === 'numbering' ? setNumberingValues : setSqcValues;
+    setter((prev) => ({ ...prev, [key]: { ...(prev[key] ?? {}), ...patch } }));
+  };
 
   const extraRowsKey = (machineNo: number): string => `${dateKey}|${machineNo}`;
   const extraRowKey = (machineNo: number, extraId: number): string =>
     `${dateKey}|${machineNo}|x|${extraId}`;
+
+  // Read-only snapshot of what the active layout renders, used by the parent's
+  // report-specific Excel export. It reuses the exact values/fallbacks of the
+  // table cells above — no repository call and no change to any stored data.
+  const buildExportData = useCallback((): RePackingExportData => {
+    const isNum = layout === 'numbering';
+    const values = isNum ? numberingValues : sqcValues;
+    const extrasStore = isNum ? numberingExtras : sqcExtras;
+    const savedStore = isNum ? savedNumbering : savedSqc;
+    const columns = isNum ? NUMBERING_COLUMNS : SQC_COLUMNS;
+
+    const machines = MACHINE_NOS.map((machineNo) => {
+      const rowRuns = (machineRuns[machineNo] ?? []).filter((run) => run.points.length > 0);
+      const extras = extrasStore[extraRowsKey(machineNo)] ?? [];
+      const dbEntries = savedStore[machineNo] ?? [];
+      const rows = buildOrderedRows(dbEntries, rowRuns, extras, machineNo, dateKey).map((row) => {
+        const key = row.rowKey;
+        const isDbRow = row.kind === 'db';
+        const jobNameFallback =
+          row.kind === 'extra'
+            ? row.extra.jobName
+            : isDbRow
+              ? row.dbEntry.bottle_name || ''
+              : runJobName(row.run);
+        const shiftFallback =
+          row.kind === 'extra'
+            ? row.extra.shift
+            : isDbRow
+              ? String(row.dbEntry.shift || 1)
+              : runShift(row.run);
+        const packTypeFallback = isDbRow
+          ? row.dbEntry.pack_type || ''
+          : row.kind === 'extra'
+            ? row.extra.packType
+            : '';
+        const packSizeFallback =
+          isDbRow && row.dbEntry.pcs_per_pack != null
+            ? String(row.dbEntry.pcs_per_pack)
+            : row.kind === 'extra'
+              ? row.extra.pcsPack
+              : '';
+        const jobName = cellValue(values, key, 'jobName', jobNameFallback);
+        const shift = cellValue(values, key, 'shift', shiftFallback);
+        const time = cellValue(values, key, 'time', '');
+        const packType = cellValue(values, key, 'packType', packTypeFallback);
+        const packSize = cellValue(values, key, 'pcsPack', packSizeFallback);
+        const cartons = cellValue(
+          values,
+          key,
+          'cartons',
+          isDbRow && row.dbEntry.cartons != null ? String(row.dbEntry.cartons) : ''
+        );
+        const defects = cellValue(values, key, 'defects', isDbRow ? row.dbEntry.defect_name || '' : '');
+        const mould = cellValue(values, key, 'mould', isDbRow ? row.dbEntry.mould || '' : '');
+        const checkerName = cellValue(
+          values,
+          key,
+          'checkerName',
+          isDbRow ? row.dbEntry.checker_name || '' : ''
+        );
+        const remarks = cellValue(
+          values,
+          key,
+          'qaShiftEx',
+          isDbRow ? row.dbEntry.remarks || row.dbEntry.qa_shift_ex_name || '' : ''
+        );
+
+        if (isNum) {
+          return [
+            jobName,
+            packType,
+            shift,
+            time,
+            packSize,
+            cartons,
+            defects,
+            mould,
+            cellValue(values, key, 'sectionNo', isDbRow ? row.dbEntry.section_no || '' : ''),
+            checkerName,
+            remarks,
+          ];
+        }
+        return [
+          jobName,
+          shift,
+          time,
+          packType,
+          cellValue(
+            values,
+            key,
+            'lotNo',
+            isDbRow && 'lot_no' in row.dbEntry && String(row.dbEntry.lot_no ?? '').trim()
+              ? String(row.dbEntry.lot_no)
+              : DEFAULT_LOT_NO
+          ),
+          packSize,
+          cartons,
+          cellValue(
+            values,
+            key,
+            'noOfBottle',
+            isDbRow && 'defective_bottles' in row.dbEntry && row.dbEntry.defective_bottles != null
+              ? String(row.dbEntry.defective_bottles)
+              : ''
+          ),
+          defects,
+          mould,
+          cellValue(values, key, 'section', isDbRow ? row.dbEntry.section_no || '' : ''),
+          checkerName,
+          remarks,
+        ];
+      });
+      return { machineNo, rows };
+    });
+
+    return { layout, columns, machines };
+  }, [
+    layout,
+    numberingValues,
+    sqcValues,
+    numberingExtras,
+    sqcExtras,
+    savedNumbering,
+    savedSqc,
+    machineRuns,
+    dateKey,
+  ]);
+
+  useEffect(() => {
+    onExportDataReady?.(buildExportData());
+  }, [buildExportData, onExportDataReady]);
 
   const addExtraRow = (
     target: 'numbering' | 'sqc',
@@ -2158,11 +2564,14 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
     pcsPack: string,
     time: string,
     jobId: string,
-    bottleId: number | null
+    bottleId: number | null,
+    jobKey: string
   ) => {
+    if (!canEdit) return;
     const row: ExtraRow = {
       id: (extraIdRef.current += 1),
       jobName,
+      jobKey,
       jobId,
       bottleId,
       shift,
@@ -2176,23 +2585,86 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
     setter((prev) => ({ ...prev, [storeKey]: [...(prev[storeKey] ?? []), row] }));
 
     // Also initialize the new row's values in the values state so the UI
-    // correctly displays the inherited packType and pcsPack for the new entry.
+    // correctly displays the inherited job, packType and pcsPack for the new
+    // entry. The user can then pick any job/time from the day's production log.
     const valuesKey = `${dateKey}|${machineNo}|x|${row.id}`;
-    const valuesSetter = target === 'numbering' ? setNumberingValues : setSqcValues;
-    valuesSetter((prev) => ({
-      ...prev,
-      [valuesKey]: {
-        jobName,
-        shift,
-        packType,
-        pcsPack,
-        time: time,
-        // Other fields will fall back to their defaults/baselines when rendered.
-      },
-    }));
+    setCellValues(target, valuesKey, {
+      jobName,
+      jobKey,
+      jobId,
+      bottleId: bottleId != null ? String(bottleId) : '',
+      shift,
+      packType,
+      pcsPack,
+      time,
+      ...(target === 'sqc' ? { lotNo: DEFAULT_LOT_NO } : {}),
+    });
+  };
+
+  const updateExtraRow = (
+    target: 'numbering' | 'sqc',
+    machineNo: number,
+    extraId: number,
+    patch: Partial<ExtraRow>
+  ) => {
+    if (!canEdit) return;
+    const setter = target === 'numbering' ? setNumberingExtras : setSqcExtras;
+    setter((prev) => {
+      const storeKey = extraRowsKey(machineNo);
+      return {
+        ...prev,
+        [storeKey]: (prev[storeKey] ?? []).map((row) =>
+          row.id === extraId ? { ...row, ...patch } : row
+        ),
+      };
+    });
+  };
+
+  /** A TIME selection resolves the job that was running at that exact hour. */
+  const applyTimeSelection = (
+    target: 'numbering' | 'sqc',
+    key: string,
+    time: string,
+    vals: CellValues,
+    machineNo: number,
+    row: OrderedRow
+  ) => {
+    if (!canEdit) return;
+    const patch: Record<string, string> = { time };
+    const context = resolveProductionContext(machineNo, time);
+    if (context) {
+      patch.jobKey = context.key;
+      patch.jobId = context.jobId;
+      patch.bottleId = context.bottleId;
+      patch.jobName = context.bottleName;
+      patch.shift = String(shiftIdForReportKey(context.timeKey));
+      const currentPackType = (vals.packType ?? '').trim();
+      if (context.packTypes.length > 0) {
+        patch.packType = context.packTypes.includes(currentPackType)
+          ? currentPackType
+          : context.packTypes[0];
+      }
+      if (context.packSize) patch.pcsPack = context.packSize;
+    }
+    setCellValues(target, key, patch);
+
+    if (row.kind === 'extra') {
+      const extraPatch: Partial<ExtraRow> = { time };
+      if (patch.jobKey !== undefined) {
+        extraPatch.jobKey = patch.jobKey;
+        extraPatch.jobId = patch.jobId;
+        extraPatch.bottleId = context?.bottleId ? parseInt(context.bottleId, 10) || null : null;
+        extraPatch.jobName = patch.jobName;
+      }
+      if (patch.shift !== undefined) extraPatch.shift = patch.shift;
+      if (patch.packType !== undefined) extraPatch.packType = patch.packType;
+      if (patch.pcsPack !== undefined) extraPatch.pcsPack = patch.pcsPack;
+      updateExtraRow(target, machineNo, row.extra.id, extraPatch);
+    }
   };
 
   const removeExtraRow = (target: 'numbering' | 'sqc', machineNo: number, extraId: number) => {
+    if (!canEdit) return;
     const storeKey = extraRowsKey(machineNo);
     const rowKey = extraRowKey(machineNo, extraId);
     const rowsSetter = target === 'numbering' ? setNumberingExtras : setSqcExtras;
@@ -2222,6 +2694,7 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
     machineNo: number,
     entryId: string
   ) => {
+    if (!canEdit) return;
     if (!window.confirm('Are you sure you want to delete this saved entry?')) return;
     try {
       const ok =
@@ -2273,6 +2746,7 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
   };
 
   const handleSaveClick = async () => {
+    if (!canEdit) return;
     if (saveState === 'saving') return;
 
     try {
@@ -2316,6 +2790,12 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
 
           const defaultBottleId = bottleIdForRow(row);
           const defaultJobId = jobIdForRow(machineNo, row);
+          // The selected job (from the JOB NAME dropdown or the TIME cell) is
+          // authoritative for every field that comes from the hourly timeline.
+          const effectiveJobKey = (currentVals.jobKey ?? jobKeyForRow(machineNo, row)).trim();
+          const selectedJob = (jobsByMachine[machineNo] ?? []).find(
+            (option) => option.key === effectiveJobKey
+          );
           // A legacy row that stored a bottle name in job_id must be repaired
           // on the next save instead of writing that name back again.
           const hasLegacyBottleNameJobId =
@@ -2338,7 +2818,8 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
           // column to write to.
           const effectiveRemarks = (currentVals.qaShiftEx ?? '').trim();
           const effectiveDefects = (currentVals.defects ?? '').trim();
-          const effectiveLotNo = !isNum ? (currentVals.lotNo ?? '').trim() || null : undefined;
+          const effectiveLotNo = !isNum ? (currentVals.lotNo ?? '').trim() || DEFAULT_LOT_NO : undefined;
+          const hasExplicitLotNo = !isNum && Boolean((currentVals.lotNo ?? '').trim());
 
           // ── Checker ─────────────────────────────────────────────────────
           // The dropdown only offers employees that hold the ACTIVE CHECKER
@@ -2385,7 +2866,12 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
           }
 
           let bottleId: number | null = defaultBottleId;
-          if (effectiveJobName) {
+          const bottleIdOverride = (currentVals.bottleId ?? '').trim();
+          if (bottleIdOverride) {
+            bottleId = parseInt(bottleIdOverride, 10) || null;
+          } else if (selectedJob?.bottleId) {
+            bottleId = parseInt(selectedJob.bottleId, 10) || null;
+          } else if (effectiveJobName) {
             const bHit = bottleOptions.find(
               (b) => b.name.toLowerCase() === effectiveJobName.toLowerCase() || b.id === effectiveJobName
             );
@@ -2393,9 +2879,9 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
               bottleId = parseInt(bHit.id, 10) || null;
             }
           }
-          // job_id is an actual production Job ID; it is never derived from
-          // the bottle name displayed in the JOB NAME cell.
-          const jobId = defaultJobId;
+          // job_id is an actual production Job ID from the selected job/time;
+          // it is never derived from the bottle name shown in JOB NAME.
+          const jobId = (currentVals.jobId ?? '').trim() || selectedJob?.jobId || defaultJobId;
           // Repair legacy rows only when the real Job ID could be resolved
           // from the production data already loaded for this date.
           const needsJobIdRepair = hasLegacyBottleNameJobId && !!jobId;
@@ -2405,6 +2891,9 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
               !baseline ||
               needsJobIdRepair ||
               currentVals.jobName !== baseline.jobName ||
+              currentVals.jobKey !== baseline.jobKey ||
+              currentVals.jobId !== baseline.jobId ||
+              currentVals.bottleId !== baseline.bottleId ||
               currentVals.shift !== baseline.shift ||
               currentVals.time !== baseline.time ||
               currentVals.packType !== baseline.packType ||
@@ -2476,7 +2965,7 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
               Boolean(effectiveSection) ||
               Boolean(effectiveCheckerName) ||
               Boolean(effectiveRemarks) ||
-              (!isNum && Boolean(effectiveLotNo));
+              hasExplicitLotNo;
 
             if (hasUserEnteredData) {
               if (!jobId) {
@@ -2592,6 +3081,7 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
     >
       {/* Save Button — Fixed/sticky at top-right so it stays visible while scrolling */}
       <div
+        className="no-print"
         style={{
           display: 'flex',
           justifyContent: 'flex-end',
@@ -2608,7 +3098,7 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
         <button
           type="button"
           onClick={handleSaveClick}
-          disabled={saveState === 'saving'}
+          disabled={!canEdit || saveState === 'saving'}
           style={{
             display: 'inline-flex',
             alignItems: 'center',
@@ -2717,7 +3207,7 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                       ))}
                     </colgroup>
                     <thead>
-                      <tr style={{ backgroundColor: C.headerBg, height: '34px' }}>
+                      <tr style={{ backgroundColor: C.headerBg, height: '38px' }}>
                         {NUMBERING_COLUMNS.map((col, idx) => (
                           <th
                             key={col}
@@ -2725,10 +3215,11 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                               idx,
                               NUMBERING_COLUMNS.length,
                               NUMBERING_COL_WIDTHS[col],
-                              col === 'Job Name' || col === 'Checker Name' ? 'left' : 'center'
+                              col === 'Job Name' || col === 'Checker Name' ? 'left' : 'center',
+                              Boolean(STACKED_PACK_HEADERS[col])
                             )}
                           >
-                            {col}
+                            {renderColumnHeader(col)}
                           </th>
                         ))}
                       </tr>
@@ -2738,26 +3229,30 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                         const key = row.rowKey;
                         const isDbRow = row.kind === 'db';
                         const dbEntryId = isDbRow ? String(row.dbEntry.entry_id) : null;
+                        const rowVals = layout === 'numbering'
+                          ? numberingValues[key] ?? {}
+                          : sqcValues[key] ?? {};
                         const jobNameFallback =
                           row.kind === 'extra'
                             ? row.extra.jobName
                             : isDbRow
                             ? (row.dbEntry.bottle_name || '')
                             : runJobName(row.run);
-                        const rowJobId = jobIdForRow(machineNo, row);
-                        const rowBottleId = bottleIdForRow(row);
+                        const rowJobKey = (rowVals.jobKey ?? jobKeyForRow(machineNo, row)).trim();
+                        const rowJobId = (rowVals.jobId ?? jobIdForRow(machineNo, row)).trim();
+                        const rowBottleId = (rowVals.bottleId ?? '').trim()
+                          ? parseInt(rowVals.bottleId, 10) || null
+                          : bottleIdForRow(row);
                         const shiftFallback =
                           row.kind === 'extra'
                             ? row.extra.shift
                             : isDbRow
                             ? String(row.dbEntry.shift || 1)
                             : runShift(row.run);
-                        // Pack Type options are every unique pack type this job
-                        // reported in the Hourly Production Report for the selected
-                        // date; Pack Size is reused and saved as selected.
-                        const packInfo =
-                          machinePackInfo[machineNo] ?? { packTypes: [], packSize: '', byJob: {} };
-                        const jobPackTypes = packTypesForRow(machineNo, row);
+                        // Pack Type options and Pack Size come from the exact
+                        // production hour/job selected on this row.
+                        const jobPackTypes = packTypesForRow(machineNo, row, rowVals);
+                        const resolvedPackSize = packSizeForRow(machineNo, row, rowVals);
                         // For saved DB rows, display the persisted Pack Type.
                         // New rows start blank — the user must select one.
                         const basePackType = isDbRow ? (row.dbEntry.pack_type || '') : '';
@@ -2778,16 +3273,28 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                             <td style={numCellTd(0, NUMBERING_COLUMNS.length, 'left')}>
                               <div style={{ display: 'flex', alignItems: 'center', gap: '4px', width: '100%' }}>
                                 <div style={{ flex: 1, minWidth: 0 }}>
-                                  <CellTextInput
-                                    value={cellValue(numberingValues, key, 'jobName', jobNameFallback)}
-                                    onChange={(v) => setNumberingCell(key, 'jobName', v)}
-                                    align="left"
-                                    placeholder="Job / Bottle Name"
-                                    style={NUMBERING_INPUT_STYLE}
-                                  />
+                                  <span
+                                    style={{
+                                      display: 'block',
+                                      width: '100%',
+                                      minHeight: '26px',
+                                      padding: '4px 2px',
+                                      boxSizing: 'border-box',
+                                      textAlign: 'left',
+                                      whiteSpace: 'normal',
+                                      overflow: 'visible',
+                                      wordBreak: 'break-word',
+                                      fontSize: '12px',
+                                      fontWeight: 600,
+                                      lineHeight: 1.2,
+                                      color: jobNameFallback ? C.textMain : '#94a3b8',
+                                    }}
+                                  >
+                                    {jobNameFallback || '—'}
+                                  </span>
                                 </div>
                                 <AddRowButton
-                                  title="Add another row for this job"
+                                  title="Add another row for this job" disabled={!canEdit}
                                   onClick={() =>
                                     addExtraRow(
                                       'numbering',
@@ -2799,19 +3306,20 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                                       cellValue(numberingValues, key, 'pcsPack', isDbRow && row.dbEntry.pcs_per_pack != null ? String(row.dbEntry.pcs_per_pack) : basePackSize),
                                       '',
                                       rowJobId,
-                                      rowBottleId
+                                      rowBottleId,
+                                      rowJobKey
                                     )
                                   }
                                 />
                                 {extraId >= 0 && (
                                   <RemoveRowButton
-                                    title="Remove this row"
+                                    title="Remove this row" disabled={!canEdit}
                                     onClick={() => removeExtraRow('numbering', machineNo, extraId)}
                                   />
                                 )}
                                 {isDbRow && dbEntryId && (
                                   <RemoveRowButton
-                                    title="Delete this saved entry"
+                                    title="Delete this saved entry" disabled={!canEdit}
                                     onClick={() => handleDeleteDbRow('numbering', machineNo, dbEntryId)}
                                   />
                                 )}
@@ -2832,15 +3340,15 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                                 )}
                                 onChange={(v) => {
                                   setNumberingCell(key, 'packType', v);
-                                  // Auto-fill Pack Size from Production's pack_size
-                                  // for the selected machine.
-                                  if (v && packInfo.packSize) {
-                                    setNumberingCell(key, 'pcsPack', packInfo.packSize);
+                                  // Auto-fill Pack Size from the selected hour/job.
+                                  if (v && resolvedPackSize) {
+                                    setNumberingCell(key, 'pcsPack', resolvedPackSize);
                                   }
                                 }}
                                 machineNo={machineNo}
                                 packingTypes={jobPackTypes}
                                 style={NUMBERING_INPUT_STYLE}
+                                disabled={!canEdit}
                               />
                             </td>
                             <td style={numCellTd(2, NUMBERING_COLUMNS.length)}>
@@ -2848,6 +3356,7 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                                 value={cellValue(numberingValues, key, 'shift', shiftFallback)}
                                 onChange={(v) => setNumberingCell(key, 'shift', v)}
                                 style={NUMBERING_INPUT_STYLE}
+                                disabled={!canEdit}
                               />
                             </td>
                             <td style={numCellTd(3, NUMBERING_COLUMNS.length)}>
@@ -2856,7 +3365,10 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                                 onToggle={(open) => setOpenTimeCellKey(open ? `time|num|${key}` : null)}
                                 value={cellValue(numberingValues, key, 'time', '')}
                                 shift={cellValue(numberingValues, key, 'shift', shiftFallback)}
-                                onConfirm={(t) => setNumberingCell(key, 'time', t)}
+                                disabled={!canEdit}
+                                onConfirm={(t) =>
+                                  applyTimeSelection('numbering', key, t, rowVals, machineNo, row)
+                                }
                               />
                             </td>
                             <td style={numCellTd(4, NUMBERING_COLUMNS.length)}>
@@ -2878,6 +3390,7 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                                 )}
                                 onChange={(v) => setNumberingCell(key, 'pcsPack', v)}
                                 style={NUMBERING_INPUT_STYLE}
+                                disabled={!canEdit}
                               />
                             </td>
                             <td style={numCellTd(5, NUMBERING_COLUMNS.length)}>
@@ -2885,6 +3398,7 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                                 value={cellValue(numberingValues, key, 'cartons', isDbRow && row.dbEntry.cartons != null ? String(row.dbEntry.cartons) : '')}
                                 onChange={(v) => setNumberingCell(key, 'cartons', v)}
                                 style={NUMBERING_INPUT_STYLE}
+                                disabled={!canEdit}
                               />
                             </td>
 
@@ -2896,7 +3410,7 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                                 value={cellValue(numberingValues, key, 'defects', isDbRow ? (row.dbEntry.defect_name || '') : '')}
                                 onChange={(v) => setNumberingCell(key, 'defects', v)}
                                 defectGroups={defectGroups}
-                                isLoading={loadingDefects}
+                                isLoading={loadingDefects} disabled={!canEdit}
                               />
                             </td>
                             <td style={numCellTd(7, NUMBERING_COLUMNS.length)}>
@@ -2904,14 +3418,15 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                                 value={cellValue(numberingValues, key, 'mould', isDbRow ? (row.dbEntry.mould || '') : '')}
                                 onChange={(v) => setNumberingCell(key, 'mould', v)}
                                 style={NUMBERING_INPUT_STYLE}
+                                disabled={!canEdit}
                               />
                             </td>
                             <td style={numCellTd(8, NUMBERING_COLUMNS.length)}>
                               <CellTextInput
                                 value={cellValue(numberingValues, key, 'sectionNo', isDbRow ? (row.dbEntry.section_no || '') : '')}
-                                onChange={(v) => setNumberingCell(key, 'sectionNo', v)}
-                                placeholder="F12"
+                                onChange={(v) => setNumberingCell(key, 'sectionNo', v.toUpperCase())}
                                 style={NUMBERING_INPUT_STYLE}
+                                disabled={!canEdit}
                               />
                             </td>
                             <td style={numCellTd(9, NUMBERING_COLUMNS.length, 'left')}>
@@ -2922,6 +3437,7 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                                 placeholder="Select Checker"
                                 align="left"
                                 style={NUMBERING_INPUT_STYLE}
+                                disabled={!canEdit}
                               />
                             </td>
                             <td style={numCellTd(10, NUMBERING_COLUMNS.length, 'center')}>
@@ -2931,6 +3447,7 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                                 placeholder="Remarks"
                                 align="center"
                                 style={NUMBERING_INPUT_STYLE}
+                                disabled={!canEdit}
                               />
                             </td>
                           </tr>
@@ -3019,7 +3536,7 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                       ))}
                     </colgroup>
                     <thead>
-                      <tr style={{ backgroundColor: C.headerBg, height: '34px' }}>
+                      <tr style={{ backgroundColor: C.headerBg, height: '38px' }}>
                         {SQC_COLUMNS.map((col, idx) => (
                           <th
                             key={col}
@@ -3027,10 +3544,11 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                               idx,
                               SQC_COLUMNS.length,
                               SQC_COL_WIDTHS[col],
-                              col === 'Job Name' || col === 'Checker Name' ? 'left' : 'center'
+                              col === 'Job Name' || col === 'Checker Name' ? 'left' : 'center',
+                              Boolean(STACKED_PACK_HEADERS[col])
                             )}
                           >
-                            {col}
+                            {renderColumnHeader(col)}
                           </th>
                         ))}
                       </tr>
@@ -3040,26 +3558,28 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                         const key = row.rowKey;
                         const isDbRow = row.kind === 'db';
                         const dbEntryId = isDbRow ? String(row.dbEntry.entry_id) : null;
+                        const rowVals = sqcValues[key] ?? {};
                         const jobNameFallback =
                           row.kind === 'extra'
                             ? row.extra.jobName
                             : isDbRow
                             ? (row.dbEntry.bottle_name || '')
                             : runJobName(row.run);
-                        const rowJobId = jobIdForRow(machineNo, row);
-                        const rowBottleId = bottleIdForRow(row);
+                        const rowJobKey = (rowVals.jobKey ?? jobKeyForRow(machineNo, row)).trim();
+                        const rowJobId = (rowVals.jobId ?? jobIdForRow(machineNo, row)).trim();
+                        const rowBottleId = (rowVals.bottleId ?? '').trim()
+                          ? parseInt(rowVals.bottleId, 10) || null
+                          : bottleIdForRow(row);
                         const shiftFallback =
                           row.kind === 'extra'
                             ? row.extra.shift
                             : isDbRow
                             ? String(row.dbEntry.shift || 1)
                             : runShift(row.run);
-                        // Pack Type options are every unique pack type this job
-                        // reported in the Hourly Production Report for the selected
-                        // date; Pack Size is reused and saved as selected.
-                        const packInfo =
-                          machinePackInfo[machineNo] ?? { packTypes: [], packSize: '', byJob: {} };
-                        const jobPackTypes = packTypesForRow(machineNo, row);
+                        // Pack Type options and Pack Size come from the exact
+                        // production hour/job selected on this row.
+                        const jobPackTypes = packTypesForRow(machineNo, row, rowVals);
+                        const resolvedPackSize = packSizeForRow(machineNo, row, rowVals);
                         // For saved DB rows, display the persisted Pack Type.
                         // New rows start blank — the user must select one.
                         const basePackType = isDbRow ? (row.dbEntry.pack_type || '') : '';
@@ -3080,16 +3600,28 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                             <td style={sqcCellTd(0, SQC_COLUMNS.length, 'left')}>
                               <div style={{ display: 'flex', alignItems: 'center', gap: '4px', width: '100%' }}>
                                 <div style={{ flex: 1, minWidth: 0 }}>
-                                  <CellTextInput
-                                    value={cellValue(sqcValues, key, 'jobName', jobNameFallback)}
-                                    onChange={(v) => setSqcCell(key, 'jobName', v)}
-                                    align="left"
-                                    placeholder="Job / Bottle Name"
-                                    style={SQC_INPUT_STYLE}
-                                  />
+                                  <span
+                                    style={{
+                                      display: 'block',
+                                      width: '100%',
+                                      minHeight: '26px',
+                                      padding: '4px 2px',
+                                      boxSizing: 'border-box',
+                                      textAlign: 'left',
+                                      whiteSpace: 'normal',
+                                      overflow: 'visible',
+                                      wordBreak: 'break-word',
+                                      fontSize: '12px',
+                                      fontWeight: 600,
+                                      lineHeight: 1.2,
+                                      color: jobNameFallback ? C.textMain : '#94a3b8',
+                                    }}
+                                  >
+                                    {jobNameFallback || '—'}
+                                  </span>
                                 </div>
                                 <AddRowButton
-                                  title="Add another row for this job"
+                                  title="Add another row for this job" disabled={!canEdit}
                                   onClick={() =>
                                     addExtraRow(
                                       'sqc',
@@ -3101,19 +3633,20 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                                       cellValue(sqcValues, key, 'pcsPack', isDbRow && row.dbEntry.pcs_per_pack != null ? String(row.dbEntry.pcs_per_pack) : basePackSize),
                                       '',
                                       rowJobId,
-                                      rowBottleId
+                                      rowBottleId,
+                                      rowJobKey
                                     )
                                   }
                                 />
                                 {extraId >= 0 && (
                                   <RemoveRowButton
-                                    title="Remove this row"
+                                    title="Remove this row" disabled={!canEdit}
                                     onClick={() => removeExtraRow('sqc', machineNo, extraId)}
                                   />
                                 )}
                                 {isDbRow && dbEntryId && (
                                   <RemoveRowButton
-                                    title="Delete this saved entry"
+                                    title="Delete this saved entry" disabled={!canEdit}
                                     onClick={() => handleDeleteDbRow('sqc', machineNo, dbEntryId)}
                                   />
                                 )}
@@ -3124,6 +3657,7 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                                 value={cellValue(sqcValues, key, 'shift', shiftFallback)}
                                 onChange={(v) => setSqcCell(key, 'shift', v)}
                                 style={SQC_INPUT_STYLE}
+                                disabled={!canEdit}
                               />
                             </td>
                             <td style={sqcCellTd(2, SQC_COLUMNS.length)}>
@@ -3132,7 +3666,10 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                                 onToggle={(open) => setOpenTimeCellKey(open ? `time|sqc|${key}` : null)}
                                 value={cellValue(sqcValues, key, 'time', '')}
                                 shift={cellValue(sqcValues, key, 'shift', shiftFallback)}
-                                onConfirm={(t) => setSqcCell(key, 'time', t)}
+                                disabled={!canEdit}
+                                onConfirm={(t) =>
+                                  applyTimeSelection('sqc', key, t, rowVals, machineNo, row)
+                                }
                               />
                             </td>
                             <td style={sqcCellTd(3, SQC_COLUMNS.length)}>
@@ -3148,22 +3685,30 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                                 )}
                                 onChange={(v) => {
                                   setSqcCell(key, 'packType', v);
-                                  // Auto-fill Pack Size from Production's pack_size
-                                  // for the selected machine.
-                                  if (v && packInfo.packSize) {
-                                    setSqcCell(key, 'pcsPack', packInfo.packSize);
+                                  // Auto-fill Pack Size from the selected hour/job.
+                                  if (v && resolvedPackSize) {
+                                    setSqcCell(key, 'pcsPack', resolvedPackSize);
                                   }
                                 }}
                                 machineNo={machineNo}
                                 packingTypes={jobPackTypes}
                                 style={SQC_INPUT_STYLE}
+                                disabled={!canEdit}
                               />
                             </td>
                             <td style={sqcCellTd(4, SQC_COLUMNS.length)}>
                               <CellTextInput
-                                value={cellValue(sqcValues, key, 'lotNo', isDbRow && 'lot_no' in row.dbEntry ? (row.dbEntry.lot_no || '') : '')}
+                                value={cellValue(
+                                  sqcValues,
+                                  key,
+                                  'lotNo',
+                                  isDbRow && 'lot_no' in row.dbEntry && String(row.dbEntry.lot_no ?? '').trim()
+                                    ? String(row.dbEntry.lot_no)
+                                    : DEFAULT_LOT_NO
+                                )}
                                 onChange={(v) => setSqcCell(key, 'lotNo', v)}
                                 style={SQC_INPUT_STYLE}
+                                disabled={!canEdit}
                               />
                             </td>
                             <td style={sqcCellTd(5, SQC_COLUMNS.length)}>
@@ -3185,6 +3730,7 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                                 )}
                                 onChange={(v) => setSqcCell(key, 'pcsPack', v)}
                                 style={SQC_INPUT_STYLE}
+                                disabled={!canEdit}
                               />
                             </td>
                             <td style={sqcCellTd(6, SQC_COLUMNS.length)}>
@@ -3192,6 +3738,7 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                                 value={cellValue(sqcValues, key, 'cartons', isDbRow && row.dbEntry.cartons != null ? String(row.dbEntry.cartons) : '')}
                                 onChange={(v) => setSqcCell(key, 'cartons', v)}
                                 style={SQC_INPUT_STYLE}
+                                disabled={!canEdit}
                               />
                             </td>
                             <td style={sqcCellTd(7, SQC_COLUMNS.length)}>
@@ -3199,6 +3746,7 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                                 value={cellValue(sqcValues, key, 'noOfBottle', isDbRow && 'defective_bottles' in row.dbEntry && row.dbEntry.defective_bottles != null ? String(row.dbEntry.defective_bottles) : '')}
                                 onChange={(v) => setSqcCell(key, 'noOfBottle', v)}
                                 style={SQC_INPUT_STYLE}
+                                disabled={!canEdit}
                               />
                             </td>
                             <td style={sqcCellTd(8, SQC_COLUMNS.length)}>
@@ -3209,7 +3757,7 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                                 value={cellValue(sqcValues, key, 'defects', isDbRow ? (row.dbEntry.defect_name || '') : '')}
                                 onChange={(v) => setSqcCell(key, 'defects', v)}
                                 defectGroups={defectGroups}
-                                isLoading={loadingDefects}
+                                isLoading={loadingDefects} disabled={!canEdit}
                               />
                             </td>
                             <td style={sqcCellTd(9, SQC_COLUMNS.length)}>
@@ -3217,13 +3765,15 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                                 value={cellValue(sqcValues, key, 'mould', isDbRow ? (row.dbEntry.mould || '') : '')}
                                 onChange={(v) => setSqcCell(key, 'mould', v)}
                                 style={SQC_INPUT_STYLE}
+                                disabled={!canEdit}
                               />
                             </td>
                             <td style={sqcCellTd(10, SQC_COLUMNS.length)}>
                               <CellTextInput
                                 value={cellValue(sqcValues, key, 'section', isDbRow ? (row.dbEntry.section_no || '') : '')}
-                                onChange={(v) => setSqcCell(key, 'section', v)}
+                                onChange={(v) => setSqcCell(key, 'section', v.toUpperCase())}
                                 style={SQC_INPUT_STYLE}
+                                disabled={!canEdit}
                               />
                             </td>
                             <td style={sqcCellTd(11, SQC_COLUMNS.length, 'left')}>
@@ -3234,6 +3784,7 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                                 placeholder="Select Checker"
                                 align="left"
                                 style={SQC_INPUT_STYLE}
+                                disabled={!canEdit}
                               />
                             </td>
                             <td style={sqcCellTd(12, SQC_COLUMNS.length, 'center')}>
@@ -3243,6 +3794,7 @@ const RePackingReport: React.FC<{ date: Date; layout?: 'numbering' | 'sqc' }> = 
                                 placeholder="Remarks"
                                 align="center"
                                 style={SQC_INPUT_STYLE}
+                                disabled={!canEdit}
                               />
                             </td>
                           </tr>
