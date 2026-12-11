@@ -33,6 +33,12 @@
     -moz-appearance: textfield;
     appearance: textfield;
   }
+
+  /* Flagged cell from Excel plan import needing bottle assignment */
+  .cell-import-flag {
+    background: rgba(239, 68, 68, 0.12) !important;
+    box-shadow: inset 0 0 0 1.5px rgba(239, 68, 68, 0.45) !important;
+  }
 }
 
 @media print {

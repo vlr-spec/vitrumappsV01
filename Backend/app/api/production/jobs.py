@@ -1,5 +1,6 @@
+import json
 # pyrefly: ignore [missing-import]
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query
 # pyrefly: ignore [missing-import]
 from sqlalchemy import and_, or_
 # pyrefly: ignore [missing-import]
@@ -9,11 +10,29 @@ from decimal import Decimal
 from datetime import date, datetime, timedelta
 
 from app.db.session import get_db
-from app.models.job import JobMaster, ProductionJob, JobPackaging, MachineJobSequence, generate_next_job_id
+from app.models.job import (
+    JobMaster,
+    ProductionJob,
+    JobPackaging,
+    MachineJobSequence,
+    PlanImportFlag,
+    generate_next_job_id,
+)
 from app.models.machine import MachineMaster
 from app.models.product import BottleConfiguration
 from app.models.audit_log import AuditLog
-from app.schemas.job import ProductionJobResponse, ProductionJobCreate, ExtendJobRequest, ProductionJobBulkRequest, ProductionJobBulkDeleteRequest, ProductionJobBulkDeleteResponse
+from app.schemas.job import (
+    ProductionJobResponse,
+    ProductionJobCreate,
+    ExtendJobRequest,
+    ProductionJobBulkRequest,
+    ProductionJobBulkDeleteRequest,
+    ProductionJobBulkDeleteResponse,
+    PlanImportResponse,
+    PlanImportResolution,
+    PlanImportFlagsResponse,
+)
+from app.services.plan_import import execute_plan_import
 from app.api.permissions import require_module_read, require_module_edit, MODULE_PRODUCTION_PLANNING
 from app.models.auth import AuthUser
 
@@ -193,6 +212,14 @@ def create_job(
                     pallet_packing=pack.pallet_packing,
                     pallet_quantity=pack.pallet_quantity,
                 ))
+
+        # Delete matching plan_import_flags row for this (plan_date, machine_no)
+        db.query(PlanImportFlag).filter(
+            and_(
+                PlanImportFlag.plan_date == job_in.plan_date,
+                PlanImportFlag.machine_no == job_in.machine_no,
+            )
+        ).delete()
 
         db.commit()
         db.refresh(new_job)
@@ -384,6 +411,13 @@ def create_jobs_bulk(
                 ],
             })
 
+        # Delete matching plan_import_flags rows for all affected (plan_date, machine_no)
+        cleared_keys = {(j.plan_date, j.machine_no) for j in jobs_in}
+        for p_date, m_no in cleared_keys:
+            db.query(PlanImportFlag).filter(
+                and_(PlanImportFlag.plan_date == p_date, PlanImportFlag.machine_no == m_no)
+            ).delete()
+
         db.commit()
         return results
     except HTTPException:
@@ -567,6 +601,11 @@ def extend_job(
     for d in range(1, days + 1):
         new_plan = req.plan_date + timedelta(days=d)
         new_start = req.start_time + timedelta(days=d)
+
+        # Delete matching plan_import_flags row for the extended slot
+        db.query(PlanImportFlag).filter(
+            and_(PlanImportFlag.plan_date == new_plan, PlanImportFlag.machine_no == req.machine_no)
+        ).delete()
 
         existing = db.query(ProductionJob).filter_by(
             plan_date=new_plan,
@@ -779,6 +818,11 @@ def _delete_job_slot(
             ).delete()
             db.flush()
 
+    # Delete matching plan_import_flags row for this day/slot
+    db.query(PlanImportFlag).filter(
+        and_(PlanImportFlag.plan_date == parsed_date, PlanImportFlag.machine_no == machine_no)
+    ).delete()
+
     if commit:
         db.commit()
     return True
@@ -841,3 +885,171 @@ def delete_jobs_bulk(
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Failed to bulk delete jobs: {str(e)}")
     return {"deleted": deleted}
+
+
+@router.post("/import/", response_model=PlanImportResponse)
+def import_planning_excel(
+    file: UploadFile = File(...),
+    resolutions: Optional[str] = Form(None, description="Optional JSON string of cell resolutions: [{'plan_date': 'YYYY-MM-DD', 'machine_no': int, 'bottle_id': int}]"),
+    dry_run: bool = Query(True, description="When true, parse and validate only without saving to DB"),
+    mode: str = Query("skip", pattern="^(skip|overwrite)$", description="Handling of existing jobs: 'skip' or 'overwrite'"),
+    db: Session = Depends(get_db),
+    _user: AuthUser = Depends(require_module_edit(MODULE_PRODUCTION_PLANNING)),
+):
+    """
+    Import production planning schedule from an Excel (.xlsx) file.
+    Rejects non-xlsx files and files > 5MB.
+    Protected by RBAC (Viewer gets 403).
+    """
+    if not file.filename or not file.filename.lower().endswith(".xlsx"):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid file type. Only .xlsx files are supported.",
+        )
+
+    content = file.file.read()
+    max_size = 5 * 1024 * 1024  # 5 MB
+    if len(content) > max_size:
+        raise HTTPException(
+            status_code=400,
+            detail=f"File size exceeds the 5 MB limit (received {len(content)} bytes).",
+        )
+
+    parsed_resolutions: List[PlanImportResolution] = []
+    if resolutions is not None:
+        if isinstance(resolutions, list):
+            for item in resolutions:
+                if isinstance(item, PlanImportResolution):
+                    parsed_resolutions.append(item)
+                else:
+                    try:
+                        parsed_resolutions.append(PlanImportResolution.model_validate(item))
+                    except Exception as e:
+                        raise HTTPException(status_code=422, detail=f"Malformed resolutions: {str(e)}")
+        elif isinstance(resolutions, str) and resolutions.strip():
+            try:
+                raw_list = json.loads(resolutions)
+            except Exception as e:
+                raise HTTPException(status_code=422, detail=f"Malformed resolutions JSON: {str(e)}")
+
+            if not isinstance(raw_list, list):
+                raise HTTPException(status_code=422, detail="Resolutions must be a JSON array")
+
+            for item in raw_list:
+                try:
+                    parsed_resolutions.append(PlanImportResolution.model_validate(item))
+                except Exception as e:
+                    raise HTTPException(status_code=422, detail=f"Malformed resolution item: {str(e)}")
+
+    try:
+        report = execute_plan_import(
+            db, content, dry_run=dry_run, mode=mode, resolutions=parsed_resolutions
+        )
+        return report
+    except HTTPException:
+        raise
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to import planning sheet: {str(exc)}")
+
+
+@router.get("/flags/", response_model=PlanImportFlagsResponse)
+def get_plan_import_flags(
+    from_date: Optional[date] = None,
+    to_date: Optional[date] = None,
+    machine_no: Optional[int] = None,
+    db: Session = Depends(get_db),
+    _user: AuthUser = Depends(require_module_read(MODULE_PRODUCTION_PLANNING)),
+):
+    """
+    Fetch unassigned / flagged import cells.
+    Returns: {"flags": { "YYYY-MM-DD": { "<machine_no>": {"original_text": "..."} } }}
+    """
+    query = db.query(PlanImportFlag)
+    if from_date:
+        query = query.filter(PlanImportFlag.plan_date >= from_date)
+    if to_date:
+        query = query.filter(PlanImportFlag.plan_date <= to_date)
+    if machine_no:
+        query = query.filter(PlanImportFlag.machine_no == machine_no)
+
+    rows = query.order_by(PlanImportFlag.plan_date, PlanImportFlag.machine_no).all()
+
+    flags_dict: dict[str, dict[str, dict[str, str]]] = {}
+    for r in rows:
+        d_str = r.plan_date.isoformat()
+        m_str = str(r.machine_no)
+        if d_str not in flags_dict:
+            flags_dict[d_str] = {}
+        flags_dict[d_str][m_str] = {"original_text": r.original_text}
+
+    return {"flags": flags_dict}
+
+
+@router.delete("/flags/")
+def delete_plan_import_flags(
+    plan_date: Optional[date] = None,
+    machine_no: Optional[int] = None,
+    from_date: Optional[date] = None,
+    to_date: Optional[date] = None,
+    db: Session = Depends(get_db),
+    _user: AuthUser = Depends(require_module_edit(MODULE_PRODUCTION_PLANNING)),
+):
+    """Delete flagged import cells.
+
+    Supports two mutually exclusive parameter modes:
+    1. Single cell: plan_date and machine_no
+    2. Date range: from_date and to_date
+
+    Rejects incomplete or conflicting parameter combinations with HTTP 422.
+    """
+    has_single = (plan_date is not None) and (machine_no is not None)
+    has_range = (from_date is not None) and (to_date is not None)
+
+    # Incomplete single-cell parameters
+    if (plan_date is not None and machine_no is None) or (plan_date is None and machine_no is not None):
+        raise HTTPException(
+            status_code=422,
+            detail="Incomplete single-cell deletion parameters: both plan_date and machine_no are required",
+        )
+
+    # Incomplete date-range parameters
+    if (from_date is not None and to_date is None) or (from_date is None and to_date is not None):
+        raise HTTPException(
+            status_code=422,
+            detail="Incomplete date-range deletion parameters: both from_date and to_date are required",
+        )
+
+    # Conflicting or missing parameters
+    if has_single and has_range:
+        raise HTTPException(
+            status_code=422,
+            detail="Ambiguous parameters: supply either (plan_date and machine_no) or (from_date and to_date), not both",
+        )
+
+    if not has_single and not has_range:
+        raise HTTPException(
+            status_code=422,
+            detail="Must provide either (plan_date and machine_no) for single-cell or (from_date and to_date) for range",
+        )
+
+    if has_range and from_date > to_date:
+        raise HTTPException(
+            status_code=422,
+            detail="from_date must be less than or equal to to_date",
+        )
+
+    query = db.query(PlanImportFlag)
+    if has_single:
+        query = query.filter(
+            and_(PlanImportFlag.plan_date == plan_date, PlanImportFlag.machine_no == machine_no)
+        )
+    else:
+        query = query.filter(
+            and_(PlanImportFlag.plan_date >= from_date, PlanImportFlag.plan_date <= to_date)
+        )
+
+    deleted_count = query.delete(synchronize_session=False)
+    db.commit()
+    return {"deleted": deleted_count}

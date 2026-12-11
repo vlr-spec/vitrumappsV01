@@ -18,7 +18,7 @@ import {
   calculateProductionMetrics,
   calculateEstimatedCompletionDays,
 } from '../utils/calculations';
-import { planningRepository, getCacheVersion } from '../services/planningRepository';
+import { planningRepository, getCacheVersion, PlanningFlagsMap } from '../services/planningRepository';
 import { useAuth, MODULES, APP_MODULES, ModuleInfo } from './AuthContext';
 
 interface ERPContextType {
@@ -67,6 +67,8 @@ interface ERPContextType {
   extendJob: (jobId: string, numberOfDays: number) => Promise<boolean>;
   refreshPlanner: () => void;
   reloadJobsForWindow: (from: string, to: string) => void;
+  flags: PlanningFlagsMap;
+  reloadFlags: (from?: string, to?: string) => Promise<void>;
   getBottleConfiguration: (machineId: string, bottleId: string, section: number) => BottleConfigurationRow | undefined;
   addBottle: (bottle: BottleMaster) => void;
   updateMachineStatus: (machineId: string, status: ISMachine['status']) => void;
@@ -585,8 +587,19 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [jobs, bottles]);
 
   const totalRawMaterialConsumptionTons = useMemo(() => {
-    return jobs.reduce((sum, job) => sum + job.drawTonsPerDay, 0);
+    return jobs.reduce((sum, job) => sum + (Number(job.drawTonsPerDay) || 0), 0);
   }, [jobs]);
+
+  // Flags from Excel import for unmatched bottle cells
+  const flags = useMemo<PlanningFlagsMap>(() => {
+    void plannerVersion;
+    return planningRepository.getFlags();
+  }, [plannerVersion]);
+
+  const reloadFlags = useCallback(async (from?: string, to?: string) => {
+    await planningRepository.fetchFlags(from, to);
+    setPlannerVersion((v) => v + 1);
+  }, []);
 
   // Holidays arrive with the master-data init fetch; expose them from the
   // cache so consumers don't issue a second /api/production/holidays call.
@@ -940,6 +953,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         extendJob,
         refreshPlanner,
         reloadJobsForWindow,
+        flags,
+        reloadFlags,
         getBottleConfiguration,
         addBottle,
         updateMachineStatus,

@@ -1,6 +1,4 @@
-# pyrefly: ignore [missing-import]
-from sqlalchemy import Column, BigInteger, Integer, String, Numeric, Date, DateTime, Boolean, ForeignKey, UniqueConstraint, Index, func, text, and_
-# pyrefly: ignore [missing-import]
+from sqlalchemy import Column, BigInteger, Integer, String, Numeric, Date, DateTime, Boolean, ForeignKey, UniqueConstraint, Index, func
 from sqlalchemy.orm import relationship, Session
 from app.db.base import Base, production_fk, production_table_args
 
@@ -113,3 +111,19 @@ class JobPackaging(Base):
         Index('ix_job_packaging_lookup', 'job_id', 'plan_date', 'machine_no', 'start_time'),
         production_table_args(),
     )
+
+
+class PlanImportFlag(Base):
+    __tablename__ = "plan_import_flags"
+
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True, index=True)
+    plan_date = Column(Date, nullable=False)
+    machine_no = Column(Integer, nullable=False)
+    original_text = Column(String(100), nullable=False)
+    created_at = Column(DateTime, server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("plan_date", "machine_no", name="uix_plan_import_flags_date_machine"),
+        production_table_args(),
+    )
+
