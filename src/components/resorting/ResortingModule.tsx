@@ -2507,17 +2507,19 @@ type ReportSubTab = 'sqc_qc' | 'numbering' | 'daily_numbering' | 'disposal';
 const QAF24_COLUMNS: ReadonlyArray<{ label: string; width: string }> = [
   { label: 'Sr.', width: '3.5%' },
   { label: 'Date', width: '8%' },
-  { label: 'Items', width: '16%' },
+  { label: 'Items', width: '14%' },
   { label: 'SQC / Stock', width: '5.5%' },
   { label: 'Pcs/ pack', width: '4.5%' },
+  { label: 'Opening balance', width: '5.5%' },
   { label: 'Total Box', width: '5%' },
   { label: 'Total Qty.', width: '6%' },
   { label: 'OK Box', width: '4.5%' },
   { label: 'OK Qty.', width: '6%' },
   { label: 'Rej Box', width: '4.5%' },
   { label: 'Rej. Qty.', width: '6%' },
+  { label: 'Completed', width: '5.5%' },
   { label: '% Rej.', width: '5%' },
-  { label: 'Defects', width: '18%' },
+  { label: 'Defects', width: '16%' },
 ];
 
 interface DisposalReportRow {
@@ -2527,12 +2529,16 @@ interface DisposalReportRow {
   item: string;
   sqcStock: string;
   pcsPerPack: number;
+  /** Cartons entering this resorting session (previous session's closing balance). */
+  openingBalanceCartons: number;
   totalBox: number;
   totalQty: number;
   okBox: number;
   okQty: number;
   rejBox: number;
   rejQty: number;
+  /** Cartons disposed in this session (OK Box + Rej Box). */
+  completedCartons: number;
   rejPct: number;
   defects: string;
 }
@@ -2555,6 +2561,24 @@ const formatMonthLabel = (month: string): string => {
   const d = new Date(year, mon - 1, 1);
   return `${d.toLocaleString('en-US', { month: 'long' })} - ${year}`;
 };
+
+/**
+ * Whole-day shift for a stored ISO date, used only by report projections
+ * (e.g. QA-F-24 reports the previous day's work). Returns the input untouched
+ * when the date is blank/invalid. Handles month and year rollover via Date.
+ */
+const addDaysIso = (value: string, days: number): string => {
+  const parts = parseLocalDayParts(value);
+  if (!parts) return value;
+  const d = new Date(parts.year, parts.month - 1, parts.day + days, 0, 0, 0, 0);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+/** QA-F-24 is submitted the following day, so each session is reported +1 day. */
+const DISPOSAL_REPORT_DAY_OFFSET = 1;
+
+/** Rounds a quantity to 2 decimal places for display and totals. */
+const roundTo2 = (value: number): number => Math.round(value * 100) / 100;
 
 const qaf10BottleLabel = (row: MergedGroupRow): string =>
   bottleNameWithJobId({ jobId: row.jobId, bottleName: row.jobName });
@@ -2897,6 +2921,8 @@ interface NumberingReportBottleRow {
   pcsPerPack: number;
   /** Deduped defect names reported for this bottle on the report date. */
   defect: string;
+  /** Cartons entering the report-date sorting session(s). */
+  openingBalancePack: number;
   shift1Pack: number;
   shift1Qty: number;
   shift2Pack: number;
@@ -2909,6 +2935,8 @@ interface NumberingReportBottleRow {
   todayOkQty: number;
   todayRejPack: number;
   todayRejQty: number;
+  /** Cartons completed on the report date (Today OK Pack + Today Rej. Pack). */
+  completedPack: number;
   rejPct: number | null;
   cummBalanceQty: number;
   /** True when populated only from running production bottles (no Numbering entry on date). */
@@ -2932,6 +2960,8 @@ interface NumberingReportTotals {
   todayOkQty: number;
   todayRejPack: number;
   todayRejQty: number;
+  openingBalancePack: number;
+  completedPack: number;
   rejPct: number | null;
   cummBalanceQty: number;
 }
@@ -2958,18 +2988,20 @@ const NUMBERING_REPORT_COLUMNS: ReadonlyArray<{ label: string; width: string }> 
 ];
 
 const DAILY_NUMBERING_REPORT_COLUMNS: ReadonlyArray<{ label: string; width: string }> = [
-  { label: 'M/c.', width: '4%' },
-  { label: 'Bottle Name', width: '16%' },
-  { label: 'Pcs / pack', width: '5%' },
-  { label: 'Defect', width: '18%' },
-  { label: 'Total Qty.', width: '8%' },
-  { label: 'Previous Balance Qty.', width: '8%' },
-  { label: 'Today OK Pack', width: '7%' },
-  { label: 'Today OK Qty', width: '7%' },
-  { label: 'Today Rej. Pack', width: '7%' },
-  { label: 'Today Rej. Qty', width: '7%' },
-  { label: '%', width: '6%' },
-  { label: 'Cumm. Balance Qty.', width: '7%' },
+  { label: 'M/c.', width: '3.5%' },
+  { label: 'Bottle Name', width: '14%' },
+  { label: 'Pcs / pack', width: '4%' },
+  { label: 'Defect', width: '15%' },
+  { label: 'Opening balance', width: '6.5%' },
+  { label: 'Total Qty.', width: '6%' },
+  { label: 'Previous Balance Qty.', width: '7%' },
+  { label: 'Today OK Pack', width: '6%' },
+  { label: 'Today OK Qty', width: '6.5%' },
+  { label: 'Today Rej. Pack', width: '6%' },
+  { label: 'Today Rej. Qty', width: '6.5%' },
+  { label: 'Completed', width: '6%' },
+  { label: '%', width: '5%' },
+  { label: 'Cumm. Balance Qty.', width: '8%' },
 ];
 
 const numDisplay = (value: number): React.ReactNode => (value > 0 ? value : '\u00a0');
@@ -3073,12 +3105,14 @@ const NumberingReportSheet: React.FC<{
               <th>Bottle Name</th>
               <th>Pcs /<br />pack</th>
               <th>Defect</th>
+              <th>Opening<br />balance</th>
               <th>Total<br />Qty.</th>
               <th>Previous<br />Balance<br />Qty.</th>
               <th>Today<br />OK Pack</th>
               <th>Today<br />OK Qty</th>
               <th>Today<br />Rej. Pack</th>
               <th>Today<br />Rej. Qty</th>
+              <th>Completed</th>
               <th>%</th>
               <th>Cumm.<br />Balance<br />Qty.</th>
             </tr>
@@ -3124,12 +3158,14 @@ const NumberingReportSheet: React.FC<{
                           <DefectTags value={row.defect} categoryByName={defectCategoryByName} />
                         ) : '\u00a0'}
                       </td>
+                      {!showShifts && <td>{numDisplay(row.openingBalancePack)}</td>}
                       <td>{numDisplay(row.totalQty)}</td>
                       <td>{numDisplay(row.prevBalanceQty)}</td>
                       <td>{numDisplay(row.todayOkPack)}</td>
                       <td>{numDisplay(row.todayOkQty)}</td>
                       <td>{numDisplay(row.todayRejPack)}</td>
                       <td>{numDisplay(row.todayRejQty)}</td>
+                      {!showShifts && <td>{numDisplay(row.completedPack)}</td>}
                       <td>{row.rejPct !== null ? `${row.rejPct.toFixed(1)}%` : '\u00a0'}</td>
                       <td>{row.isFallback ? '\u00a0' : row.cummBalanceQty > 0 ? row.cummBalanceQty : '0'}</td>
                     </tr>
@@ -3163,12 +3199,14 @@ const NumberingReportSheet: React.FC<{
               </>
             )}
             <td>&nbsp;</td>
+            {!showShifts && <td>{totals.openingBalancePack}</td>}
             <td>{totals.totalQty}</td>
             <td>{totals.prevBalanceQty}</td>
             <td>{totals.todayOkPack}</td>
             <td>{totals.todayOkQty}</td>
             <td>{totals.todayRejPack}</td>
             <td>{totals.todayRejQty}</td>
+            {!showShifts && <td>{totals.completedPack}</td>}
             <td>{totals.rejPct !== null ? `${totals.rejPct.toFixed(1)}%` : '0.0%'}</td>
             <td>{totals.cummBalanceQty}</td>
           </tr>
@@ -3216,6 +3254,8 @@ const DisposalOfNonConformityReportSheet: React.FC<{
   const okQty = rows.reduce((s, r) => s + r.okQty, 0);
   const rejBoxes = rows.reduce((s, r) => s + r.rejBox, 0);
   const rejQty = rows.reduce((s, r) => s + r.rejQty, 0);
+  const totalCompletedCartons = roundTo2(rows.reduce((s, r) => s + r.completedCartons, 0));
+  const totalOpeningBalanceCartons = roundTo2(rows.reduce((s, r) => s + r.openingBalanceCartons, 0));
   const denom = okQty + rejQty;
   const totalRejPct = denom > 0 ? (rejQty / denom) * 100 : 0;
   const fmtPct = (pct: number, hasData: boolean) => (!hasData ? '-' : pct.toFixed(2));
@@ -3304,12 +3344,14 @@ const DisposalOfNonConformityReportSheet: React.FC<{
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'left', whiteSpace: 'normal', overflowWrap: 'anywhere', overflow: 'visible' }} title={row.item}>{row.item}</td>
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.sqcStock}</td>
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.pcsPerPack || ''}</td>
+              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.openingBalanceCartons || ''}</td>
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.totalBox || ''}</td>
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.totalQty || ''}</td>
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.okBox || ''}</td>
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.okQty || ''}</td>
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.rejBox || ''}</td>
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.rejQty || ''}</td>
+              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.completedCartons || ''}</td>
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{fmtPct(row.rejPct, row.okQty + row.rejQty > 0)}</td>
               <td className="prm-disposal-defects" style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'left', whiteSpace: 'normal', overflowWrap: 'anywhere', overflow: 'visible' }} title={row.defects}>
                 {row.defects
@@ -3324,12 +3366,14 @@ const DisposalOfNonConformityReportSheet: React.FC<{
             <td style={{ padding: `${cellPadY}px ${cellPadX}px` }}></td>
             <td style={{ padding: `${cellPadY}px ${cellPadX}px` }}></td>
             <td style={{ padding: `${cellPadY}px ${cellPadX}px` }}></td>
+            <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{totalOpeningBalanceCartons || ''}</td>
             <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{totalBoxes}</td>
             <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{totalQty}</td>
             <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{okBoxes}</td>
             <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{okQty}</td>
             <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{rejBoxes}</td>
             <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{rejQty}</td>
+            <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{totalCompletedCartons}</td>
             <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{fmtPct(totalRejPct, denom > 0)}</td>
             <td style={{ padding: `${cellPadY}px ${cellPadX}px` }}></td>
           </tr>
@@ -6413,7 +6457,7 @@ export const ResortingModule: React.FC = () => {
     ? rfcFilteredRows.sort(compareAllDataInputRows)
     : rfcFilteredRows;
 
-  /** Month-filtered QA-F-24 data: completed SQC rows, QC Hold rows, and completed PDI rows. */
+  /** Month-filtered QA-F-24 data: one row per resorting session, pure carton quantities. */
   const disposalReportData = useMemo(() => {
     const month = isValidMonth(reportMonth) ? reportMonth : todayIsoDate().slice(0, 7);
     const start = monthStartIso(month);
@@ -6431,115 +6475,183 @@ export const ResortingModule: React.FC = () => {
       }
       byDepth.set(rec.depth, rec);
     }
-    /** Sum every saved depth so multi-session rows count fully. */
-    const savedTotalsFor = (row: ResortingDetailRow): ProgressSnapshot | null => {
-      const byDepth = savedBySource.get(`${row.kind}|${row.sourceKey}`);
-      const parent = byDepth?.get(0);
-      if (!parent) return null;
-      let okQty = parent.ok_qty;
-      let rejected = parent.rejected;
-      let balance = Math.max(0, parent.opening_packs - parent.ok_qty - parent.rejected);
-      let progress = parent.ok_qty + parent.rejected;
-      let depth = 0;
-      while (balance > 0 && progress > 0) {
-        depth += 1;
-        const child = byDepth?.get(depth);
-        if (!child) break;
-        okQty += child.ok_qty;
-        rejected += child.rejected;
-        balance = Math.max(0, child.opening_packs - child.ok_qty - child.rejected);
-        progress = child.ok_qty + child.rejected;
+
+    /** One resorting session before it is turned into a QA-F-24 row. */
+    interface Qaf24Session {
+      key: string;
+      date: string;
+      opening: number;
+      okBox: number;
+      rejBox: number;
+    }
+
+    /** Merge same-date sessions (keep earliest opening) and emit month rows. */
+    const emitSessions = (
+      item: string,
+      stock: string,
+      pcsPerPack: number,
+      sessions: Qaf24Session[],
+      defects: string
+    ) => {
+      const merged: Qaf24Session[] = [];
+      for (const session of sessions) {
+        const sameDate = merged.find((entry) => entry.date === session.date);
+        if (sameDate) {
+          sameDate.okBox += session.okBox;
+          sameDate.rejBox += session.rejBox;
+        } else {
+          merged.push({ ...session });
+        }
       }
-      return { okQty, rejected, balance };
+      // Opening balance only carries meaning when the job was sorted on more
+      // than one date. A same-date (no extended entry) job leaves it blank.
+      const showOpeningBalance = new Set(sessions.map((session) => session.date)).size > 1;
+      for (const session of merged) {
+        // Project the source session onto the day the report is submitted so
+        // month filtering and the displayed Date both use the shifted day.
+        const shiftedDate = addDaysIso(session.date, DISPOSAL_REPORT_DAY_OFFSET);
+        if (!matchesDateRange(shiftedDate, start, end)) continue;
+        const totalBox = Math.max(0, session.opening);
+        if (totalBox <= 0) continue;
+        const okBox = Math.min(Math.max(0, session.okBox), totalBox);
+        const rejBox = Math.min(Math.max(0, session.rejBox), Math.max(0, totalBox - okBox));
+        const totalQty = totalBox * pcsPerPack;
+        const okQty = okBox * pcsPerPack;
+        const rejQty = rejBox * pcsPerPack;
+        const denom = okQty + rejQty;
+        rows.push({
+          key: session.key,
+          sr: 0,
+          date: shiftedDate,
+          item,
+          sqcStock: stock,
+          pcsPerPack,
+          openingBalanceCartons: showOpeningBalance ? totalBox : 0,
+          totalBox,
+          totalQty,
+          okBox,
+          okQty,
+          rejBox,
+          rejQty,
+          completedCartons: okBox + rejBox,
+          rejPct: denom > 0 ? (rejQty / denom) * 100 : 0,
+          defects,
+        });
+      }
     };
-    const pushRow = (
+
+    /** SQC / QC Hold: one QA-F-24 row per saved resorting depth. */
+    const pushResortingSessions = (
       row: ResortingDetailRow,
       stockLabel?: string,
       requireCompleted = true
     ) => {
       if (row.packs <= 0 && row.qty <= 0) return;
-      // Same production-date field the daily reports use, widened to a month.
-      if (!matchesDateRange(row.productionDate, start, end)) return;
-      const saved = savedTotalsFor(row);
-      // SQC waits for a saved completion; QC Hold data is listed even while
-      // pending so held stock is visible in the monthly disposal sheet.
-      if (requireCompleted && (!saved || saved.balance > 0)) return;
-      const progress = saved ?? { okQty: 0, rejected: 0, balance: row.packs };
-      const date = row.productionDate;
-      const totalBox = Math.max(0, asNum(row.packs));
-      const totalQty = Math.max(0, asNum(row.qty));
-      const okBox = Math.min(progress.okQty, totalBox);
-      const rejBox = Math.min(progress.rejected, Math.max(0, totalBox - okBox));
-      const okQty = Math.max(0, okBox * asNum(row.pcsPerPack));
-      const rejQty = Math.max(0, rejBox * asNum(row.pcsPerPack));
-      const denom = okQty + rejQty;
-      const rejPct = denom > 0 ? (rejQty / denom) * 100 : 0;
-      rows.push({
-        key: row.sourceKey,
-        sr: 0,
-        date,
-        item: bottleNameWithJobId(row),
-        // SQC shows its Lot No.; QC Hold is labelled explicitly.
-        sqcStock: stockLabel ?? asText(row.lotNo),
-        pcsPerPack: asNum(row.pcsPerPack),
-        totalBox,
-        totalQty,
-        okBox,
-        okQty,
-        rejBox,
-        rejQty,
-        rejPct,
-        defects: asText(row.reason),
-      });
+      const byDepth = savedBySource.get(`${row.kind}|${row.sourceKey}`);
+      // Walk contiguous saved depths (0, 1, 2, …) in ascending order.
+      const ordered: ResortingLogRecord[] = [];
+      for (let depth = 0; ; depth += 1) {
+        const rec = byDepth?.get(depth);
+        if (!rec) break;
+        ordered.push(rec);
+      }
+      // SQC waits for the final leaf balance of the chain to reach 0.
+      if (requireCompleted) {
+        if (ordered.length === 0) return;
+        const leaf = ordered[ordered.length - 1];
+        const finalBalance = Math.max(0, asNum(leaf.opening_packs) - asNum(leaf.ok_qty) - asNum(leaf.rejected));
+        if (finalBalance > 0) return;
+      }
+      const sessions: Qaf24Session[] = [];
+      if (ordered.length > 0) {
+        let previousDate = row.productionDate;
+        for (const rec of ordered) {
+          const sessionDate = rec.resorting_date || previousDate;
+          sessions.push({
+            key: `${row.sourceKey}#d${rec.depth}`,
+            date: sessionDate,
+            opening: Math.max(0, asNum(rec.opening_packs)),
+            okBox: Math.max(0, asNum(rec.ok_qty)),
+            rejBox: Math.max(0, asNum(rec.rejected)),
+          });
+          previousDate = sessionDate;
+        }
+      } else if (!requireCompleted) {
+        // QC Hold with no saved session yet: show the held stock as depth 0.
+        sessions.push({
+          key: `${row.sourceKey}#d0`,
+          date: row.productionDate,
+          opening: Math.max(0, asNum(row.packs)),
+          okBox: 0,
+          rejBox: 0,
+        });
+      }
+      emitSessions(
+        bottleNameWithJobId(row),
+        stockLabel ?? asText(row.lotNo),
+        Math.max(0, asNum(row.pcsPerPack)),
+        sessions,
+        asText(row.reason)
+      );
     };
 
-    /** Completed PDI rows land in the monthly report as "Stock". */
-    const pushPdiRow = (row: PdiRow) => {
+    /** Completed PDI rows land in the monthly report as "Stock", split by day. */
+    const pushPdiSessions = (row: PdiRow) => {
       if (row.status !== 'completed') return;
-      if (!matchesDateRange(row.date, start, end)) return;
       const cartons = Math.max(0, asNum(row.cartons));
       const pcsPerPack = Math.max(0, asNum(row.packSize));
       if (cartons <= 0 && pcsPerPack <= 0) return;
-      const chain = buildInputContinuationChain(row.id, cartons, row.okQty, row.rejected);
-      const okBoxRaw = asNum(row.okQty) + chain.reduce((sum, child) => sum + child.okQty, 0);
-      const rejBoxRaw = asNum(row.rejected) + chain.reduce((sum, child) => sum + child.rejected, 0);
-      const okBox = Math.min(okBoxRaw, cartons);
-      const rejBox = Math.min(rejBoxRaw, Math.max(0, cartons - okBox));
-      const totalQty = Math.max(0, asNum(row.bottles) || pcsPerPack * cartons);
-      const okQty = Math.max(0, okBox * pcsPerPack);
-      const rejQty = Math.max(0, rejBox * pcsPerPack);
-      const denom = okQty + rejQty;
-      const rejPct = denom > 0 ? (rejQty / denom) * 100 : 0;
-      rows.push({
-        key: `pdi:${row.id}`,
-        sr: 0,
-        date: row.date,
-        item: bottleNameWithJobId({ jobId: row.batchId, bottleName: row.bottleName }),
-        sqcStock: 'Stock',
+      const parentDate = row.resortingDate || row.date || todayIsoDate();
+      const sessions: Qaf24Session[] = [{
+        key: `pdi:${row.id}#d0`,
+        date: parentDate,
+        opening: cartons,
+        okBox: Math.max(0, asNum(row.okQty)),
+        rejBox: Math.max(0, asNum(row.rejected)),
+      }];
+      let previousDate = parentDate;
+      for (const child of buildInputContinuationChain(row.id, cartons, row.okQty, row.rejected)) {
+        const sessionDate = child.date || previousDate;
+        sessions.push({
+          key: `pdi:${row.id}#d${child.depth}`,
+          date: sessionDate,
+          opening: Math.max(0, child.openingCartons),
+          okBox: Math.max(0, child.okQty),
+          rejBox: Math.max(0, child.rejected),
+        });
+        previousDate = sessionDate;
+      }
+      emitSessions(
+        bottleNameWithJobId({ jobId: row.batchId, bottleName: row.bottleName }),
+        'Stock',
         pcsPerPack,
-        totalBox: cartons,
-        totalQty,
-        okBox,
-        okQty,
-        rejBox,
-        rejQty,
-        rejPct,
-        defects: asText(row.defect),
-      });
+        sessions,
+        asText(row.defect)
+      );
     };
 
     for (const machineRows of sqcGroupsByMachine.values()) {
-      for (const row of machineRows) pushRow(detailRowFromSqcGroup(row));
+      for (const row of machineRows) pushResortingSessions(detailRowFromSqcGroup(row));
     }
-    for (const row of qcGroups) pushRow(detailRowFromQcGroup(row), 'QC Hold', false);
-    for (const row of pdiRows) pushPdiRow(row);
+    for (const row of qcGroups) pushResortingSessions(detailRowFromQcGroup(row), 'QC Hold', false);
+    for (const row of pdiRows) pushPdiSessions(row);
 
+    /** Sort by date, item, then source key with numeric depth (d2 before d10). */
+    const keyParts = (key: string): { base: string; depth: number } => {
+      const marker = key.lastIndexOf('#d');
+      if (marker < 0) return { base: key, depth: 0 };
+      return { base: key.slice(0, marker), depth: Number(key.slice(marker + 2)) || 0 };
+    };
     rows.sort((a, b) => {
       const d = a.date.localeCompare(b.date);
       if (d !== 0) return d;
       const i = a.item.localeCompare(b.item);
       if (i !== 0) return i;
-      return a.key.localeCompare(b.key);
+      const aKey = keyParts(a.key);
+      const bKey = keyParts(b.key);
+      const k = aKey.base.localeCompare(bKey.base);
+      if (k !== 0) return k;
+      return aKey.depth - bKey.depth;
     });
     return rows.map((row, idx) => ({ ...row, sr: idx + 1 }));
   }, [reportMonth, savedResortingLogs, sqcGroupsByMachine, qcGroups, pdiRows, inputContinuationById]);
@@ -6602,6 +6714,8 @@ export const ResortingModule: React.FC = () => {
 
   /** Date-filtered Numbering Report data (fresh entries + prior entries acted on `reportDate`). */
   const numberingReportSheetData = useMemo(() => {
+    /** Daily Numbering rolls unresolved prior-date entries forward; the shift report does not. */
+    const dailyMode = reportSubTab === 'daily_numbering';
     const machines = new Map<MachineNo, NumberingReportMachineData>();
     const totals: NumberingReportTotals = {
       shift1Pack: 0,
@@ -6616,6 +6730,8 @@ export const ResortingModule: React.FC = () => {
       todayOkQty: 0,
       todayRejPack: 0,
       todayRejQty: 0,
+      openingBalancePack: 0,
+      completedPack: 0,
       rejPct: null,
       cummBalanceQty: 0,
     };
@@ -6633,8 +6749,13 @@ export const ResortingModule: React.FC = () => {
         if (shiftDiff !== 0) return shiftDiff;
         return a.jobName.localeCompare(b.jobName);
       });
+      const reportMs = normalizedDateMs(reportDate);
 
       for (const base of sortedBases) {
+        const productionMs = normalizedDateMs(base.productionDate);
+        // A job cannot appear before its production date.
+        if (reportMs !== null && productionMs !== null && productionMs > reportMs) continue;
+
         const isFresh = matchesDateRange(base.productionDate, reportDate, reportDate);
         const sessions: Array<{ sessionDate: string; openingPacks: number; okQty: number; rejected: number }> = [];
         const p0 = reportProgressFor(base.sourceKey, base.packs);
@@ -6653,7 +6774,11 @@ export const ResortingModule: React.FC = () => {
           const uiId = `${base.sourceKey}#${depth}`;
           const child = childProgressFor(uiId, balance);
           sessions.push({
-            sessionDate: resortingDateByUiId[uiId] || todayIsoDate(),
+            // Continuations without a saved date stay on the previous session day
+            // in Daily Numbering (matching Disposal); the shift report uses today.
+            sessionDate:
+              resortingDateByUiId[uiId] ||
+              (dailyMode ? sessions[sessions.length - 1].sessionDate : todayIsoDate()),
             openingPacks: balance,
             okQty: child.okQty,
             rejected: child.rejected,
@@ -6663,10 +6788,36 @@ export const ResortingModule: React.FC = () => {
           rej = child.rejected;
         }
 
-        const matchedSessions = sessions.filter((s) =>
+        // Sessions on the selected day, and sessions completed before it.
+        const sessionsToday = sessions.filter((s) =>
           matchesDateRange(s.sessionDate, reportDate, reportDate)
         );
-        if (!isFresh && matchedSessions.length === 0) continue;
+        const sessionsBefore = sessions.filter((s) => {
+          if (matchesDateRange(s.sessionDate, reportDate, reportDate)) return false;
+          const sessionMs = normalizedDateMs(s.sessionDate);
+          return reportMs !== null && sessionMs !== null && sessionMs < reportMs;
+        });
+
+        // Carried balance entering the selected day (remaining after prior sessions).
+        let carriedPacks = base.packs;
+        for (const s of sessionsBefore) {
+          carriedPacks = Math.max(0, s.openingPacks - s.okQty - s.rejected);
+        }
+
+        // Keep prior-date jobs visible in Daily Numbering until their remaining
+        // balance is resolved. The shift-wise report stays session-date scoped.
+        const carryForward = dailyMode && !isFresh && carriedPacks > 0 && productionMs !== null;
+        if (!isFresh && sessionsToday.length === 0 && !carryForward) continue;
+
+        // Opening balance mirrors Disposal of Non Conformity: cartons entering the
+        // day's session, or the carried-forward balance when there is no session today.
+        const openingPacksForDay = sessionsToday.length > 0
+          ? sessionsToday[0].openingPacks
+          : (isFresh ? base.packs : carriedPacks);
+        // Disposal leaves Opening balance blank for a single-date job; a job that
+        // spans multiple dates (or is carried into today) shows its opening cartons.
+        const showOpeningBalance =
+          carryForward || new Set(sessions.map((session) => session.sessionDate)).size > 1;
 
         const bottleName = base.jobName || '';
         const pcsPerPack = base.pcsPerPack || 0;
@@ -6690,6 +6841,8 @@ export const ResortingModule: React.FC = () => {
             todayOkQty: 0,
             todayRejPack: 0,
             todayRejQty: 0,
+            openingBalancePack: 0,
+            completedPack: 0,
             rejPct: null,
             cummBalanceQty: 0,
           };
@@ -6709,8 +6862,14 @@ export const ResortingModule: React.FC = () => {
             agg.shift3Qty += base.qty;
           }
           agg.totalQty += base.qty;
-        } else if (!isFresh && matchedSessions.length > 0) {
-          agg.prevBalanceQty += matchedSessions[0].openingPacks * pcsPerPack;
+        }
+
+        // Carried-forward quantity in bottles; opening cartons entering the day.
+        if (!isFresh) {
+          agg.prevBalanceQty += openingPacksForDay * pcsPerPack;
+        }
+        if (showOpeningBalance) {
+          agg.openingBalancePack += openingPacksForDay;
         }
 
         if (base.reason && !base.isZero) {
@@ -6720,11 +6879,12 @@ export const ResortingModule: React.FC = () => {
           rowDefectLists.set(rowKey, rowParts);
         }
 
-        for (const s of matchedSessions) {
+        for (const s of sessionsToday) {
           agg.todayOkPack += s.okQty;
           agg.todayOkQty += s.okQty * pcsPerPack;
           agg.todayRejPack += s.rejected;
           agg.todayRejQty += s.rejected * pcsPerPack;
+          agg.completedPack += s.okQty + s.rejected;
         }
       }
 
@@ -6749,6 +6909,8 @@ export const ResortingModule: React.FC = () => {
         totals.todayOkQty += agg.todayOkQty;
         totals.todayRejPack += agg.todayRejPack;
         totals.todayRejQty += agg.todayRejQty;
+        totals.openingBalancePack += agg.openingBalancePack;
+        totals.completedPack += agg.completedPack;
         totals.cummBalanceQty += agg.cummBalanceQty;
       }
 
@@ -6773,6 +6935,8 @@ export const ResortingModule: React.FC = () => {
             todayOkQty: 0,
             todayRejPack: 0,
             todayRejQty: 0,
+            openingBalancePack: 0,
+            completedPack: 0,
             rejPct: null,
             cummBalanceQty: 0,
             isFallback: true,
@@ -6786,7 +6950,7 @@ export const ResortingModule: React.FC = () => {
     totals.rejPct = totalSortedQty > 0 ? (totals.todayRejQty / totalSortedQty) * 100 : null;
 
     return { machines, totals, bottleCount };
-  }, [numberingGroupsByMachine, reportDate, resortingBatches, resortingDateByUiId, childProgressById, productionBottlesByMachine]);
+  }, [numberingGroupsByMachine, reportDate, reportSubTab, resortingBatches, resortingDateByUiId, childProgressById, productionBottlesByMachine]);
 
   const activeEntryCount = selectedLog.kind === 'sqc'
     ? sqcReportRows.length
@@ -7873,12 +8037,14 @@ export const ResortingModule: React.FC = () => {
               row.item,
               row.sqcStock,
               numOrBlank(row.pcsPerPack),
+              numOrBlank(row.openingBalanceCartons),
               numOrBlank(row.totalBox),
               numOrBlank(row.totalQty),
               numOrBlank(row.okBox),
               numOrBlank(row.okQty),
               numOrBlank(row.rejBox),
               numOrBlank(row.rejQty),
+              numOrBlank(row.completedCartons),
               fmtPct(row.rejPct, row.okQty + row.rejQty > 0),
               row.defects || '-',
             ]);
@@ -7887,7 +8053,7 @@ export const ResortingModule: React.FC = () => {
               cell.border = border;
               cell.font = { bold: true, size: 9.5, name: 'Calibri' };
               cell.alignment = {
-                horizontal: colNum === 3 || colNum === 13 ? 'left' : 'center',
+                horizontal: colNum === 3 || colNum === 15 ? 'left' : 'center',
                 vertical: 'middle',
                 wrapText: true,
               };
@@ -7900,10 +8066,12 @@ export const ResortingModule: React.FC = () => {
           const okQty = disposalReportData.reduce((s, r) => s + r.okQty, 0);
           const rejBoxes = disposalReportData.reduce((s, r) => s + r.rejBox, 0);
           const rejQty = disposalReportData.reduce((s, r) => s + r.rejQty, 0);
+          const openingBalanceCartons = roundTo2(disposalReportData.reduce((s, r) => s + r.openingBalanceCartons, 0));
+          const completedCartons = roundTo2(disposalReportData.reduce((s, r) => s + r.completedCartons, 0));
           const totalDenom = okQty + rejQty;
           const totalRow = sheet.addRow([
             '', 'Total', '', '', '',
-            totalBoxes, totalQty, okBoxes, okQty, rejBoxes, rejQty,
+            numOrBlank(openingBalanceCartons), totalBoxes, totalQty, okBoxes, okQty, rejBoxes, rejQty, completedCartons,
             fmtPct(totalDenom > 0 ? (rejQty / totalDenom) * 100 : 0, totalDenom > 0),
             '',
           ]);
@@ -7915,7 +8083,7 @@ export const ResortingModule: React.FC = () => {
             cell.alignment = { horizontal: colNum === 2 ? 'left' : 'center', vertical: 'middle' };
           });
 
-          const qaf24Widths = [5, 13, 28, 9, 8, 9, 10, 8, 10, 8, 10, 8, 34];
+          const qaf24Widths = [5, 13, 24, 9, 8, 10, 9, 10, 8, 10, 8, 10, 10, 8, 30];
           qaf24Widths.forEach((width, idx) => {
             sheet.getColumn(idx + 1).width = width;
           });
@@ -8022,9 +8190,9 @@ export const ResortingModule: React.FC = () => {
             }
           } else {
             sheet.addRow([
-              'M/c.', 'Bottle Name', 'Pcs / pack', 'Defect',
+              'M/c.', 'Bottle Name', 'Pcs / pack', 'Defect', 'Opening balance',
               'Total Qty.', 'Previous Balance Qty.', 'Today OK Pack', 'Today OK Qty',
-              'Today Rej. Pack', 'Today Rej. Qty', '%', 'Cumm. Balance Qty.',
+              'Today Rej. Pack', 'Today Rej. Qty', 'Completed', '%', 'Cumm. Balance Qty.',
             ]);
             sheet.getRow(3).height = 22;
             for (let c = 1; c <= colCount; c += 1) {
@@ -8068,12 +8236,14 @@ export const ResortingModule: React.FC = () => {
                   ]
                   : []),
                 row.defect || '',
+                ...(showShifts ? [] : [numOrEmpty(row.openingBalancePack)]),
                 numOrEmpty(row.totalQty),
                 numOrEmpty(row.prevBalanceQty),
                 numOrEmpty(row.todayOkPack),
                 numOrEmpty(row.todayOkQty),
                 numOrEmpty(row.todayRejPack),
                 numOrEmpty(row.todayRejQty),
+                ...(showShifts ? [] : [numOrEmpty(row.completedPack)]),
                 row.rejPct !== null ? `${row.rejPct.toFixed(1)}%` : '',
                 row.isFallback ? '' : row.cummBalanceQty,
               ];
@@ -8119,9 +8289,11 @@ export const ResortingModule: React.FC = () => {
               ]
               : []),
             '',
+            ...(showShifts ? [] : [t.openingBalancePack]),
             t.totalQty, t.prevBalanceQty,
             t.todayOkPack, t.todayOkQty,
             t.todayRejPack, t.todayRejQty,
+            ...(showShifts ? [] : [t.completedPack]),
             t.rejPct !== null ? `${t.rejPct.toFixed(1)}%` : '0.0%',
             t.cummBalanceQty,
           ]);
@@ -8156,9 +8328,10 @@ export const ResortingModule: React.FC = () => {
               { width: 7 }, { width: 11 },
             ]
             : [
-              { width: 6 }, { width: 24 }, { width: 9 }, { width: 28 },
-              { width: 10 }, { width: 12 }, { width: 10 }, { width: 11 },
-              { width: 10 }, { width: 11 }, { width: 8 }, { width: 12 },
+              { width: 5 }, { width: 22 }, { width: 8 }, { width: 24 },
+              { width: 11 }, { width: 9 }, { width: 11 }, { width: 9 },
+              { width: 10 }, { width: 9 }, { width: 10 }, { width: 10 },
+              { width: 7 }, { width: 12 },
             ];
           sheet.pageSetup = {
             orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0,
