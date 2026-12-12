@@ -30,6 +30,16 @@ export interface GobCell {
   defectCount: number;
   /** Optional live cavity / mould reference. */
   cavityId?: string;
+  /** Defect name(s) logged against this cavity. */
+  defectName?: string;
+  /** Text/accent color from styleForDefectCategory(group).color. */
+  defectColor?: string;
+  /** Background color from styleForDefectCategory(group).bg. */
+  defectBg?: string;
+  /** Border/glow color from styleForDefectCategory(group).border. */
+  defectBorder?: string;
+  /** Defect category name from DefectGroup.group. */
+  defectCategory?: string;
 }
 
 export interface SectionRow {
@@ -419,11 +429,53 @@ const ForehearthDropConnector: React.FC<{ active: boolean }> = ({ active }) => {
  * Machine column & gob grid
  * ═══════════════════════════════════════════════════════════════════════════ */
 
+const DEFECT_BLINK_CSS = `
+  @keyframes mv-defect-pulse {
+    0%, 100% {
+      background-color: var(--defect-bg, #fee2e2);
+      border-color: var(--defect-border, #ef4444);
+      box-shadow: 0 0 0 0 transparent;
+    }
+    50% {
+      background-color: var(--defect-border, #fecdd3);
+      border-color: var(--defect-color, #be123c);
+      box-shadow: 0 0 0 2px var(--defect-border, #fecdd3), 0 0 8px var(--defect-border, #fecdd3);
+    }
+  }
+  .mv-gob-defect-blink {
+    background-color: var(--defect-bg, #fee2e2);
+    border-color: var(--defect-border, #ef4444);
+    color: var(--defect-color, #b91c1c);
+    animation: mv-defect-pulse 1.25s ease-in-out infinite;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .mv-gob-defect-blink {
+      animation: none;
+      border-color: var(--defect-color, var(--defect-border, #ef4444));
+      box-shadow: 0 0 0 1px var(--defect-border, #ef4444);
+    }
+  }
+`;
+
+const DEFAULT_FALLBACK_DEFECT_COLORS = {
+  bg: '#fee2e2',
+  color: '#b91c1c',
+  border: '#ef4444',
+} as const;
+
+const hasActiveDefect = (cell: GobCell): boolean =>
+  cell.defectCount > 0 || Boolean(cell.defectName?.trim());
+
 const getGobCellClasses = (cell: GobCell, selected: boolean): string => {
+  if (hasActiveDefect(cell)) {
+    return selected
+      ? 'mv-gob-defect-blink ring-2 ring-blue-500 ring-offset-1'
+      : 'mv-gob-defect-blink hover:brightness-95';
+  }
   if (selected) {
     return 'border-[#1e3a5f] bg-[#1e3a5f] text-white ring-2 ring-blue-200';
   }
-  if (cell.defectCount > 0 || cell.status === 'defect') {
+  if (cell.status === 'defect') {
     return 'border-rose-400 bg-rose-50 text-rose-700 hover:border-rose-500';
   }
   if (cell.status === 'warning') {
@@ -439,29 +491,49 @@ const getMachineGridColumns = (gobCount: number): string =>
   `var(--sec-col) repeat(${gobCount}, minmax(0, 1fr))`;
 
 const GobCellBox: React.FC<{
+  machineName: string;
   cell: GobCell;
   selected: boolean;
   onSelect: () => void;
-}> = ({ cell, selected, onSelect }) => {
-  const hasDefects = cell.defectCount > 0;
-  const ariaLabel = `${cell.label}, Section ${cell.section}${
-    cell.cavityId ? `, Cavity ${cell.cavityId}` : ''
-  }${hasDefects ? `, ${cell.defectCount} defect${cell.defectCount === 1 ? '' : 's'}` : ''}`;
+}> = ({ machineName, cell, selected, onSelect }) => {
+  const isDefect = hasActiveDefect(cell);
+  const defectName = cell.defectName?.trim();
+  const baseLabel = `${machineName} · SECTION ${cell.section} · ${cell.label} (${cell.gob})${
+    cell.cavityId ? ` · Cavity ${cell.cavityId}` : ''
+  }`;
+  const defectDetails = defectName
+    ? `${defectName}${cell.defectCount > 0 ? ` (${cell.defectCount})` : ''}`
+    : cell.defectCount > 0
+      ? `${cell.defectCount} defect${cell.defectCount === 1 ? '' : 's'}`
+      : '';
+  const tooltipLabel = defectDetails ? `${baseLabel} — ${defectDetails}` : baseLabel;
+
+  const defectStyle = isDefect
+    ? ({
+        '--defect-bg': cell.defectBg || DEFAULT_FALLBACK_DEFECT_COLORS.bg,
+        '--defect-border': cell.defectBorder || DEFAULT_FALLBACK_DEFECT_COLORS.border,
+        '--defect-color': cell.defectColor || DEFAULT_FALLBACK_DEFECT_COLORS.color,
+        color: cell.defectColor || DEFAULT_FALLBACK_DEFECT_COLORS.color,
+      } as React.CSSProperties)
+    : undefined;
 
   return (
     <button
       type="button"
       onClick={onSelect}
-      aria-label={ariaLabel}
+      aria-label={tooltipLabel}
       aria-pressed={selected}
-      title={ariaLabel}
+      title={tooltipLabel}
+      style={defectStyle}
       className={`relative flex h-8 w-full min-w-0 items-center justify-center rounded-xs border text-[10px] font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 lg:h-[clamp(20px,2.7vh,32px)] xl:text-[11px] ${getGobCellClasses(
         cell,
         selected,
       )}`}
     >
-      {hasDefects ? (
-        <span>{cell.defectCount > 99 ? '99+' : cell.defectCount}</span>
+      {isDefect ? (
+        <span>
+          {cell.defectCount > 99 ? '99+' : cell.defectCount > 0 ? cell.defectCount : '!'}
+        </span>
       ) : selected ? (
         <span>{cell.gob}</span>
       ) : null}
@@ -580,6 +652,7 @@ const MachineColumn: React.FC<{
                 {row.cells.map((cell) => (
                   <GobCellBox
                     key={cell.id}
+                    machineName={machine.name}
                     cell={cell}
                     selected={selectedGobId === cell.id}
                     onSelect={() => onGobClick({ machine, section: row, gob: cell })}
@@ -664,6 +737,7 @@ export const MachineView: React.FC<MachineViewProps> = ({
 
   return (
     <div className={`w-full space-y-2 ${className}`}>
+      <style>{DEFECT_BLINK_CSS}</style>
       {selectedSummary && (
         <div className="flex items-center justify-between rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-1.5 text-xs font-semibold text-blue-900">
           <span>Selected: {selectedSummary}</span>

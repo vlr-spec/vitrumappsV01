@@ -7,7 +7,13 @@ import {
   type DefectGroup,
 } from '../../utils/defectCategories';
 import { useERP } from '../../context/ERPContext';
-import { MachineView } from './MachineView';
+import {
+  DEFAULT_MACHINE_CONFIGS,
+  MachineView,
+  type GobCell,
+  type MachineConfig,
+  type SectionRow,
+} from './MachineView';
 
 type TopTab = 'machine-view' | 'hot-end' | 'cold-end';
 type MachineId = 1 | 2 | 3 | 4;
@@ -176,18 +182,24 @@ const focusInput = (el: HTMLInputElement | null) => {
 };
 
 type DefectStyle = { bg: string; color: string; border: string };
+type DefectMeta = DefectStyle & { group?: string };
 
-const resolveDefectStyle = (value: string, defectGroups: DefectGroup[]): DefectStyle | null => {
+const CUSTOM_DEFECT_STYLE: DefectStyle = { bg: '#fee2e2', color: '#b91c1c', border: '#ef4444' };
+
+const resolveDefectMeta = (value: string, defectGroups: DefectGroup[]): DefectMeta | null => {
   const v = value.trim().toLowerCase();
   if (!v) return null;
   for (const g of defectGroups) {
     if (g.items.some((it) => it.trim().toLowerCase() === v)) {
       const s = styleForDefectCategory(g.group);
-      return { bg: s.bg, color: s.color, border: s.border };
+      return { bg: s.bg, color: s.color, border: s.border, group: g.group };
     }
   }
   return null;
 };
+
+const resolveDefectStyle = (value: string, defectGroups: DefectGroup[]): DefectStyle | null =>
+  resolveDefectMeta(value, defectGroups);
 
 // Map 24h "07:00" labels to API time keys like "7:00 AM" used by quality hourly grid
 const toApiTimeKey = (hhmm: string): string => {
@@ -855,6 +867,67 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
   const currentMachineData = formData[activeMachine];
   const layout = useMemo(() => getLayout(activeMachine), [activeMachine]);
 
+  const machineConfigs = useMemo<MachineConfig[]>(() => {
+    return DEFAULT_MACHINE_CONFIGS.map((machineConfig) => {
+      const machineId = machineConfig.id as MachineId;
+      const machineData = formData[machineId];
+      const { sections, subCols } = getLayout(machineId);
+      const defectsByKey = new Map<string, string[]>();
+
+      for (const shift of machineData?.shifts ?? []) {
+        for (const row of shift.rows) {
+          if (row.kind !== 'hour') continue;
+          for (const section of sections) {
+            for (const sub of subCols) {
+              const k = cellKey(section, sub);
+              const raw = row.values.checks[k]?.trim();
+              if (!raw) continue;
+              const list = defectsByKey.get(k);
+              if (list) list.push(raw);
+              else defectsByKey.set(k, [raw]);
+            }
+          }
+        }
+      }
+
+      if (defectsByKey.size === 0) return machineConfig;
+
+      const rows: SectionRow[] = machineConfig.rows.map((row) => {
+        let rowHasDefect = false;
+        const cells: GobCell[] = row.cells.map((cell) => {
+          const logged = defectsByKey.get(cellKey(row.section, cell.gob));
+          if (!logged || logged.length === 0) return cell;
+
+          rowHasDefect = true;
+          const latestDefect = logged[logged.length - 1];
+          const uniqueDefects = Array.from(new Set(logged));
+          const meta = resolveDefectMeta(latestDefect, defectGroups);
+          const style = meta ?? CUSTOM_DEFECT_STYLE;
+
+          return {
+            ...cell,
+            status: 'defect',
+            defectCount: logged.length,
+            defectName: uniqueDefects.join(', '),
+            defectBg: style.bg,
+            defectColor: style.color,
+            defectBorder: style.border,
+            defectCategory: meta?.group,
+          };
+        });
+
+        return rowHasDefect ? { ...row, status: 'defect', cells } : row;
+      });
+
+      const hasAnyDefect = rows.some((r) => r.status === 'defect');
+      return {
+        ...machineConfig,
+        status: hasAnyDefect ? 'defect' : 'idle',
+        rows,
+      };
+    });
+  }, [formData, defectGroups]);
+
   // Resolve job names from ERP context (jobId -> job name). Fallback to jobId.
   const erp = useERP();
   const erpJobs = erp.jobs ?? [];
@@ -1262,7 +1335,25 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
               : 'flex-1 min-h-0 overflow-auto p-4 md:p-5 bg-slate-50/30'
           }
         >
-          {activeTab === 'machine-view' && <MachineView />}
+          {activeTab === 'machine-view' && (
+            <MachineView
+              machines={machineConfigs}
+              onSelectMachine={(machine) => {
+                const id = machine.id;
+                if (id === 1 || id === 2 || id === 3 || id === 4) {
+                  setActiveMachine(id);
+                  setActiveTab('hot-end');
+                }
+              }}
+              onSelectGob={(selection) => {
+                const id = selection.machine.id;
+                if (id === 1 || id === 2 || id === 3 || id === 4) {
+                  setActiveMachine(id);
+                  setActiveTab('hot-end');
+                }
+              }}
+            />
+          )}
           {activeTab === 'cold-end' && (<EmptyState title="Cold End Inspection" description="This view is reserved for cold end inspection records. Configure inspection checkpoints, defect logging, and review workflows here when the cold end module is defined." />)}
           {activeTab === 'hot-end' && (
             <InspectionTable
