@@ -15,7 +15,7 @@ import {
   type SectionRow,
 } from './MachineView';
 
-type TopTab = 'machine-view' | 'hot-end' | 'cold-end';
+type TopTab = 'machine-view' | 'hourly-hot-end' | 'hot-end' | 'cold-end';
 type MachineId = 1 | 2 | 3 | 4;
 type SaveStatus = { kind: 'idle' | 'draft' | 'submitted' | 'exported' | 'error'; message: string };
 
@@ -33,6 +33,7 @@ interface MouldRowData {
   jobId: string;
   jobName: string;
   checks: Record<string, string>;
+  changedKeys?: Record<string, boolean>; // highlight only cells that changed at this mould-change row
   eff: string;
   weightF: string;
   weightR: string;
@@ -65,9 +66,104 @@ interface HourJobInfo {
   jobName: string;
 }
 
+interface HourlyHotEndRow {
+  section: number;
+  cavity: string; // F / M / R
+  mould: string;
+  mouldTouched?: boolean; // true when user manually edited/cleared this cell; prevents auto carry-forward overwrite
+  weight: string;
+  defects: string[];
+  remark: string;
+}
+
+interface HourlyHotEndMachineData {
+  date: string;
+  // keyed by date -> hourSlot -> rows (source of truth)
+  byDateHour: Record<string, Record<string, HourlyHotEndRow[]>>;
+}
+
+const HOURLY_TIME_SLOTS = [
+  '7 AM','8 AM','9 AM','10 AM','11 AM','12 PM','1 PM','2 PM','3 PM','4 PM','5 PM','6 PM',
+  '7 PM','8 PM','9 PM','10 PM','11 PM','12 AM','1 AM','2 AM','3 AM','4 AM','5 AM','6 AM',
+] as const;
+type HourSlot = typeof HOURLY_TIME_SLOTS[number];
+
+const HOUR_SLOT_TO_24H: Record<string, string> = {
+  '7 AM': '07:00', '8 AM': '08:00', '9 AM': '09:00', '10 AM': '10:00', '11 AM': '11:00', '12 PM': '12:00',
+  '1 PM': '13:00', '2 PM': '14:00', '3 PM': '15:00', '4 PM': '16:00', '5 PM': '17:00', '6 PM': '18:00',
+  '7 PM': '19:00', '8 PM': '20:00', '9 PM': '21:00', '10 PM': '22:00', '11 PM': '23:00', '12 AM': '00:00',
+  '1 AM': '01:00', '2 AM': '02:00', '3 AM': '03:00', '4 AM': '04:00', '5 AM': '05:00', '6 AM': '06:00',
+};
+const HOUR_24H_TO_SLOT: Record<string, HourSlot> = Object.fromEntries(
+  Object.entries(HOUR_SLOT_TO_24H).map(([slot, hh]) => [hh, slot as HourSlot])
+) as Record<string, HourSlot>;
+
+const slotToRegisterHour = (slot: string): string | null => HOUR_SLOT_TO_24H[slot] ?? null;
+const registerHourToSlot = (hhmm: string): HourSlot | null => HOUR_24H_TO_SLOT[hhmm] ?? null;
+
+const slotTo24Hour = (slot: string): string | null => HOUR_SLOT_TO_24H[slot] ?? null;
+const SLOT_INDEX: Record<string, number> = Object.fromEntries(HOURLY_TIME_SLOTS.map((s, i) => [s, i])) as Record<string, number>;
+
+const pad2 = (n: number) => String(n).padStart(2, '0');
+const dateToKey = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const addDaysKey = (dateKey: string, days: number): string => {
+  const [y, m, d] = dateKey.split('-').map((v) => parseInt(v, 10));
+  const dt = new Date(y, (m || 1) - 1, d || 1);
+  dt.setDate(dt.getDate() + days);
+  return dateToKey(dt);
+};
+const cmpDateKey = (a: string, b: string) => a.localeCompare(b);
+
+type HourlyMouldSource = 'manual' | 'carry' | 'none';
+
+const getEffectiveMouldForCell = (
+  byDateHour: Record<string, Record<string, HourlyHotEndRow[]>> | undefined,
+  dateKey: string,
+  hourSlot: string,
+  section: number,
+  cavity: string,
+): { value: string; source: HourlyMouldSource; fromDate?: string; fromHour?: string } => {
+  if (!byDateHour) return { value: '', source: 'none' };
+  const slotIdx = SLOT_INDEX[hourSlot] ?? 0;
+
+  const readCell = (dKey: string, slot: string) => {
+    const rows = byDateHour[dKey]?.[slot];
+    if (!rows) return undefined;
+    return rows.find((r) => r.section === section && r.cavity === cavity);
+  };
+
+  // same day, earlier-or-equal hours (nearest first)
+  for (let i = slotIdx; i >= 0; i--) {
+    const slot = HOURLY_TIME_SLOTS[i];
+    const cell = readCell(dateKey, slot);
+    if (cell && cell.mouldTouched) {
+      return { value: cell.mould ?? '', source: 'manual', fromDate: dateKey, fromHour: slot };
+    }
+  }
+  // previous days: scan existing dates strictly prior to dateKey from newest to oldest, latest hour to earliest
+  if (dateKey !== '__no_date__') {
+    const prevDateKeys = Object.keys(byDateHour)
+      .filter((k) => /^\d{4}-\d{2}-\d{2}$/.test(k) && cmpDateKey(k, dateKey) < 0)
+      .sort((a, b) => cmpDateKey(b, a));
+    for (const dKey of prevDateKeys) {
+      const dayMap = byDateHour[dKey];
+      if (!dayMap) continue;
+      for (let i = HOURLY_TIME_SLOTS.length - 1; i >= 0; i--) {
+        const slot = HOURLY_TIME_SLOTS[i];
+        const cell = dayMap[slot]?.find((r) => r.section === section && r.cavity === cavity);
+        if (cell && cell.mouldTouched) {
+          return { value: cell.mould ?? '', source: 'carry', fromDate: dKey, fromHour: slot };
+        }
+      }
+    }
+  }
+  return { value: '', source: 'none' };
+};
+
 const TOP_TABS: { id: TopTab; label: string }[] = [
   { id: 'machine-view', label: 'Machine View' },
-  { id: 'hot-end', label: 'Hot End Inspection' },
+  { id: 'hourly-hot-end', label: 'Hourly Hotend Inspection Report' },
+  { id: 'hot-end', label: 'Hot End Inspection Register' },
   { id: 'cold-end', label: 'Cold End Inspection' },
 ];
 
@@ -78,6 +174,25 @@ const SHIFT_HOUR_LABELS: string[][] = [
   ['15:00', '16:00', '17:00', '18:00', '19:00', '20:00', '21:00', '22:00'],
   ['23:00', '00:00', '01:00', '02:00', '03:00', '04:00', '05:00', '06:00'],
 ];
+
+const getTodayLocalDate = (): string => {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
+const getLiveHourSlot = (): HourSlot => {
+  const h = new Date().getHours(); // 0-23 local
+  const map: Record<number, HourSlot> = {
+    0: '12 AM', 1: '1 AM', 2: '2 AM', 3: '3 AM', 4: '4 AM', 5: '5 AM', 6: '6 AM',
+    7: '7 AM', 8: '8 AM', 9: '9 AM', 10: '10 AM', 11: '11 AM', 12: '12 PM',
+    13: '1 PM', 14: '2 PM', 15: '3 PM', 16: '4 PM', 17: '5 PM', 18: '6 PM',
+    19: '7 PM', 20: '8 PM', 21: '9 PM', 22: '10 PM', 23: '11 PM',
+  };
+  return map[h] ?? '7 AM';
+};
 
 const SECTIONS_A = [1, 2, 3, 4, 5, 6, 7, 8] as const;
 const SECTIONS_B = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
@@ -105,6 +220,41 @@ const getLayout = (machine: MachineId): { sections: number[]; subCols: string[];
   }
   return { sections: [...SECTIONS_B], subCols: [...SUBCOLS_B], layoutName: 'Layout B' };
 };
+
+const makeHourlyRows = (machine: MachineId): HourlyHotEndRow[] => {
+  const { sections, subCols } = getLayout(machine);
+  const rows: HourlyHotEndRow[] = [];
+  for (const section of sections) {
+    for (const cavity of subCols) {
+      rows.push({ section, cavity, mould: '', weight: '', defects: [], remark: '' });
+    }
+  }
+  return rows;
+};
+
+const makeHourRowsMap = (machine: MachineId): Record<string, HourlyHotEndRow[]> => {
+  const rowsByHour: Record<string, HourlyHotEndRow[]> = {};
+  for (const h of HOURLY_TIME_SLOTS) rowsByHour[h] = makeHourlyRows(machine);
+  return rowsByHour;
+};
+
+const makeEmptyHourlyMachineData = (machine: MachineId): HourlyHotEndMachineData => ({
+  date: '',
+  byDateHour: {},
+});
+
+const getHourlyRowsFor = (machineData: HourlyHotEndMachineData, machine: MachineId, date: string, hour: string): HourlyHotEndRow[] => {
+  const d = machineData.byDateHour[date];
+  const rows = d?.[hour];
+  return rows ?? makeHourlyRows(machine);
+};
+
+const makeInitialHourlyData = (): Record<MachineId, HourlyHotEndMachineData> => ({
+  1: makeEmptyHourlyMachineData(1),
+  2: makeEmptyHourlyMachineData(2),
+  3: makeEmptyHourlyMachineData(3),
+  4: makeEmptyHourlyMachineData(4),
+});
 
 const makeEmptyRowValues = (): RowValues => ({
   checks: {},
@@ -216,32 +366,77 @@ const normalizeJobId = (v: unknown): string => {
 };
 
 // Build shift rows by merging existing rows (preserve entered mould/values) with hourly job info.
-const buildShiftRows = (shiftIndex: number, existingRows: ShiftRow[] | undefined, jobsByTime: Record<string, HourJobInfo>): ShiftRow[] => {
+// Also inserts/syncs mould rows from effective mould maps (Hourly Hotend source of truth) and
+// marks changedKeys for mid-shift (and shift-boundary) mould changes (for yellow highlight).
+const buildShiftRows = (
+  shiftIndex: number,
+  existingRows: ShiftRow[] | undefined,
+  jobsByTime: Record<string, HourJobInfo>,
+  mouldByTime?: Record<string, Record<string, string>>,
+  sections: number[] = [],
+  subCols: string[] = [],
+  prevShiftLastMap?: Record<string, string>,
+): ShiftRow[] => {
   const times = SHIFT_HOUR_LABELS[shiftIndex] ?? [];
   const existingByKey = new Map<string, ShiftRow>();
   for (const r of existingRows ?? []) existingByKey.set(r.key, r);
+
+  const mapsEqual = (a: Record<string, string> | undefined, b: Record<string, string> | undefined) => {
+    if (!a || !b) return false;
+    for (const sec of sections) for (const sub of subCols) { const k = cellKey(sec, sub); if ((a[k] ?? '') !== (b[k] ?? '')) return false; }
+    return true;
+  };
+  const diffKeys = (prevMap: Record<string, string> | undefined, nextMap: Record<string, string>) => {
+    const out: Record<string, boolean> = {};
+    for (const sec of sections) for (const sub of subCols) { const k = cellKey(sec, sub); if ((prevMap?.[k] ?? '') !== (nextMap[k] ?? '')) out[k] = true; }
+    return out;
+  };
+  const hasAnyValue = (map: Record<string, string> | undefined) => {
+    if (!map) return false;
+    for (const sec of sections) for (const sub of subCols) { if ((map[cellKey(sec, sub)] ?? '').trim() !== '') return true; }
+    return false;
+  };
 
   const rows: ShiftRow[] = [];
   // initial mould row (always first)
   const initialKey = `mould-initial-${shiftIndex}`;
   const existingInitial = existingByKey.get(initialKey);
-  rows.push(existingInitial && existingInitial.kind === 'mould' ? { ...existingInitial } : makeMouldRow(initialKey));
+  const firstHour = times[0] ?? '07:00';
+  const initialMap = mouldByTime?.[firstHour];
+  const baseInitial = existingInitial && existingInitial.kind === 'mould' ? { ...existingInitial } : makeMouldRow(initialKey);
+  const initialChangedKeys =
+    initialMap && hasAnyValue(prevShiftLastMap) ? diffKeys(prevShiftLastMap, initialMap) : {};
+  rows.push(
+    initialMap
+      ? { ...baseInitial, checks: { ...baseInitial.checks, ...initialMap }, changedKeys: initialChangedKeys }
+      : { ...baseInitial, changedKeys: {} },
+  );
 
   let prevJobId = '';
   let hasPrev = false;
+  let prevMouldMap: Record<string, string> | undefined = initialMap ? { ...initialMap } : undefined;
   for (const t of times) {
     const info = jobsByTime[t];
     const jobId = info?.jobId ?? '';
     const jobName = info?.jobName ?? '';
+    const currentMap = mouldByTime?.[t];
 
-    // Mid-shift job change: insert mould row above this hour (when job actually changes to a different non-empty/empty as per jobId change)
-    if (hasPrev && jobId !== prevJobId) {
-      const mouldKey = `mould-${shiftIndex}-${t}-${jobId || 'none'}`;
-      const existingMould = existingByKey.get(mouldKey);
-      const mouldRow: MouldRowData = existingMould && existingMould.kind === 'mould'
+    const jobChanged = hasPrev && jobId !== prevJobId;
+    const changedDiff = currentMap && prevMouldMap ? diffKeys(prevMouldMap, currentMap) : {};
+    const mouldChanged = !!(currentMap && prevMouldMap && !mapsEqual(prevMouldMap, currentMap) && Object.values(changedDiff).some(Boolean));
+
+    // Mid-shift change: insert mould row directly above this hour when job OR mould values change
+    if (mouldChanged || jobChanged) {
+      const mouldKey = `mould-change-${shiftIndex}-${t}`;
+      const existingMould = existingByKey.get(mouldKey) ?? (jobChanged ? existingByKey.get(`mould-${shiftIndex}-${t}-${jobId || 'none'}`) : undefined);
+      const base = existingMould && existingMould.kind === 'mould'
         ? { ...existingMould, jobId, jobName }
         : makeMouldRow(mouldKey, jobId, jobName);
-      rows.push(mouldRow);
+      rows.push(
+        currentMap
+          ? { ...base, checks: { ...base.checks, ...currentMap }, changedKeys: mouldChanged ? changedDiff : {} }
+          : { ...base, changedKeys: {} },
+      );
     }
 
     const hourKey = `hour-${t}`;
@@ -254,6 +449,7 @@ const buildShiftRows = (shiftIndex: number, existingRows: ShiftRow[] | undefined
 
     prevJobId = jobId;
     hasPrev = true;
+    if (currentMap) prevMouldMap = { ...currentMap };
   }
   return rows;
 };
@@ -524,6 +720,515 @@ const DefectDropdown: React.FC<{
   );
 };
 
+const MultiDefectDropdown: React.FC<{
+  values: string[];
+  onChange: (v: string[]) => void;
+  defectGroups: DefectGroup[];
+  isLoading: boolean;
+  placeholder?: string;
+  cellId: string;
+  hoveredCellId: string | null;
+  onCellHover: (id: string | null) => void;
+}> = ({ values, onChange, defectGroups, isLoading, placeholder = '', cellId, hoveredCellId, onCellHover }) => {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const [tooltipPos, setTooltipPos] = useState<{ top: number; left: number; width: number } | null>(null);
+  const anchorRef = useRef<HTMLDivElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [pos, setPos] = useState<{ top: number; left: number; width: number; maxH: number; openUp: boolean }>({
+    top: 0, left: 0, width: 320, maxH: 300, openUp: false,
+  });
+
+  const isHovered = hoveredCellId === cellId;
+  const selectedSet = useMemo(() => new Set(values.map((v) => v.trim().toLowerCase())), [values]);
+
+  const updatePos = useCallback(() => {
+    const el = anchorRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - r.bottom;
+    const spaceAbove = r.top;
+    const openUp = spaceBelow < 280 && spaceAbove > spaceBelow;
+    const width = Math.max(320, Math.min(420, r.width + 40));
+    let left = r.left;
+    left = Math.max(8, Math.min(left, window.innerWidth - width - 8));
+    const maxH = Math.min(320, Math.max(160, (openUp ? spaceAbove : spaceBelow) - 12));
+    setPos({ top: openUp ? r.top - 4 : r.bottom + 4, left, width, maxH, openUp });
+  }, []);
+
+  useEffect(() => {
+    if (!open) { setSearch(''); return; }
+    updatePos();
+    const onScroll = (e: Event) => {
+      if (popRef.current && popRef.current.contains(e.target as Node)) return;
+      updatePos();
+    };
+    window.addEventListener('resize', updatePos);
+    window.addEventListener('scroll', onScroll, true);
+    return () => {
+      window.removeEventListener('resize', updatePos);
+      window.removeEventListener('scroll', onScroll, true);
+    };
+  }, [open, updatePos]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (anchorRef.current?.contains(t) || popRef.current?.contains(t)) return;
+      setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { setOpen(false); inputRef.current?.blur(); } };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
+  }, [open]);
+
+  useEffect(() => {
+    if (!isHovered) return;
+    const clear = () => onCellHover(null);
+    window.addEventListener('scroll', clear, true);
+    return () => window.removeEventListener('scroll', clear, true);
+  }, [isHovered, onCellHover]);
+
+  const q = search.toLowerCase().trim();
+  const filtered = defectGroups
+    .map((g) => ({ ...g, items: g.items.filter((d) => d.toLowerCase().includes(q)) }))
+    .filter((g) => g.items.length > 0);
+
+  const toggle = (name: string) => {
+    const key = name.trim().toLowerCase();
+    if (!key) return;
+    if (selectedSet.has(key)) {
+      onChange(values.filter((v) => v.trim().toLowerCase() !== key));
+    } else {
+      onChange([...values, name.trim()]);
+    }
+  };
+
+  const addCustomFromSearch = () => {
+    const raw = search.trim();
+    if (!raw) return;
+    // prefer exact match from filtered/master list
+    const exact = filtered.flatMap((g) => g.items).find((it) => it.toLowerCase() === raw.toLowerCase());
+    const toAdd = exact ?? raw;
+    const key = toAdd.toLowerCase();
+    if (!selectedSet.has(key)) onChange([...values, toAdd]);
+    setSearch('');
+  };
+
+  useLayoutEffect(() => {
+    if (!isHovered || values.length === 0 || !anchorRef.current) {
+      setTooltipPos(null);
+      return;
+    }
+    const r = anchorRef.current.getBoundingClientRect();
+    const width = Math.min(360, Math.max(180, r.width));
+    let left = r.left;
+    left = Math.max(8, Math.min(left, window.innerWidth - width - 8));
+    setTooltipPos({ top: r.top - 8, left, width });
+  }, [isHovered, values]);
+
+  return (
+    <div
+      ref={anchorRef}
+      style={{ position: 'relative', width: '100%', minHeight: '30px', height: '100%' }}
+      onMouseEnter={() => onCellHover(cellId)}
+      onMouseLeave={() => { if (hoveredCellId === cellId) onCellHover(null); }}
+    >
+      <div
+        onMouseDown={(e) => {
+          // keep focus flow stable and always open
+          if ((e.target as HTMLElement)?.tagName?.toLowerCase() !== 'input') {
+            e.preventDefault();
+          }
+          setOpen(true);
+          requestAnimationFrame(() => inputRef.current?.focus());
+        }}
+        onClick={() => { setOpen(true); inputRef.current?.focus(); }}
+        style={{
+          minHeight: '32px',
+          height: '100%',
+          padding: '2px 6px',
+          display: 'flex',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: 4,
+          cursor: 'text',
+          backgroundColor: open ? '#eff6ff' : 'transparent',
+          boxShadow: open ? 'inset 0 0 0 1px #2563eb' : 'none',
+        }}
+      >
+        {values.map((v) => {
+          const st = resolveDefectStyle(v, defectGroups);
+          return (
+            <span
+              key={v}
+              title={v}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                maxWidth: '100%',
+                padding: '1px 6px',
+                borderRadius: 4,
+                fontSize: '10px',
+                fontWeight: 700,
+                lineHeight: 1.3,
+                backgroundColor: st?.bg ?? '#f1f5f9',
+                color: st?.color ?? C.textMain,
+                border: `1px solid ${st?.border ?? '#cbd5e1'}`,
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {v}
+            </span>
+          );
+        })}
+        <input
+          ref={inputRef}
+          type="text"
+          value={open ? search : ''}
+          placeholder={values.length === 0 ? (placeholder || 'Select / type defect') : ''}
+          onFocus={() => { setOpen(true); }}
+          onClick={() => setOpen(true)}
+          onChange={(e) => { setSearch(e.target.value); if (!open) setOpen(true); }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') { e.preventDefault(); addCustomFromSearch(); }
+            if (e.key === 'Backspace' && !search && values.length > 0) {
+              e.preventDefault();
+              onChange(values.slice(0, -1));
+            }
+          }}
+          onBlur={() => { /* close handled by outside click */ }}
+          style={{
+            flex: 1,
+            minWidth: values.length === 0 ? '80px' : '40px',
+            width: values.length === 0 ? '100%' : '40px',
+            border: 'none',
+            outline: 'none',
+            background: 'transparent',
+            fontSize: '12px',
+            fontWeight: 600,
+            color: C.textMain,
+            padding: '2px 0',
+          }}
+        />
+      </div>
+      {isHovered && values.length > 0 && !open && tooltipPos && createPortal(
+        <div
+          style={{
+            position: 'fixed',
+            left: tooltipPos.left,
+            top: tooltipPos.top,
+            transform: 'translateY(-100%)',
+            zIndex: 100000,
+            width: tooltipPos.width,
+            padding: '8px 10px',
+            fontSize: '11px',
+            fontWeight: 700,
+            lineHeight: 1.4,
+            color: C.textMain,
+            backgroundColor: '#ffffff',
+            border: '1px solid #cbd5e1',
+            borderRadius: 6,
+            boxShadow: '0 8px 20px rgba(15,23,42,0.2)',
+            whiteSpace: 'normal',
+            wordBreak: 'break-word',
+            pointerEvents: 'none',
+          }}
+          role="tooltip"
+        >
+          <div style={{ fontSize: '9px', fontWeight: 800, letterSpacing: '0.06em', textTransform: 'uppercase', color: C.textMuted, marginBottom: 4 }}>Selected defects ({values.length})</div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+            {values.map((v) => {
+              const st = resolveDefectStyle(v, defectGroups);
+              return <span key={v} style={{ padding: '1px 6px', borderRadius: 4, backgroundColor: st?.bg ?? '#f1f5f9', color: st?.color ?? C.textMain, border: `1px solid ${st?.border ?? '#cbd5e1'}` }}>{v}</span>;
+            })}
+          </div>
+        </div>,
+        document.body
+      )}
+      {open && createPortal(
+        <div
+          ref={popRef}
+          style={{
+            position: 'fixed',
+            top: pos.openUp ? undefined : pos.top,
+            bottom: pos.openUp ? (window.innerHeight - pos.top) : undefined,
+            left: pos.left,
+            width: pos.width,
+            maxHeight: pos.maxH,
+            zIndex: 99999,
+            backgroundColor: '#ffffff',
+            border: '1px solid #cbd5e1',
+            borderRadius: 6,
+            boxShadow: '0 10px 28px rgba(15,23,42,0.18)',
+            display: 'flex',
+            flexDirection: 'column',
+            overflow: 'hidden',
+          }}
+        >
+          <div style={{ padding: '6px 8px', borderBottom: '1px solid #f1f5f9', flexShrink: 0 }}>
+            <input
+              autoFocus
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search defects..."
+              style={{ width: '100%', padding: '6px 8px', fontSize: '12px', fontWeight: 600, border: '1px solid #e2e8f0', borderRadius: 4, outline: 'none', color: C.textMain, boxSizing: 'border-box' }}
+            />
+          </div>
+          <div style={{ overflowY: 'auto', flex: 1 }}>
+            {isLoading && <div style={{ padding: '12px', fontSize: '12px', color: C.textMuted, textAlign: 'center' }}>Loading defects...</div>}
+            {!isLoading && filtered.length === 0 && <div style={{ padding: '12px', fontSize: '12px', color: C.textMuted, textAlign: 'center' }}>No defects found</div>}
+            {filtered.map((g) => {
+              const s = styleForDefectCategory(g.group);
+              return (
+                <div key={g.group}>
+                  <div style={{ padding: '5px 10px', fontSize: '10px', fontWeight: 800, letterSpacing: '0.06em', textTransform: 'uppercase', color: s.color, backgroundColor: s.bg, borderTop: `1px solid ${s.border}`, position: 'sticky', top: 0, zIndex: 1 }}>{g.group}</div>
+                  {g.items.map((item) => {
+                    const active = selectedSet.has(item.toLowerCase());
+                    return (
+                      <div
+                        key={item}
+                        title={item}
+                        onMouseDown={(e) => { e.preventDefault(); toggle(item); }}
+                        style={{ padding: '7px 12px', fontSize: '12px', fontWeight: 700, color: C.textMain, cursor: 'pointer', backgroundColor: active ? '#eff6ff' : 'transparent', display: 'flex', alignItems: 'flex-start', gap: 8, lineHeight: 1.3 }}
+                        onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = active ? '#e0ecff' : '#f8fafc'; }}
+                        onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = active ? '#eff6ff' : 'transparent'; }}
+                      >
+                        <span style={{ width: 16, height: 16, marginTop: 1, borderRadius: 4, border: `1px solid ${active ? '#2563eb' : '#cbd5e1'}`, backgroundColor: active ? '#2563eb' : '#fff', color: '#fff', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: '10px', flexShrink: 0 }}>{active ? '✓' : ''}</span>
+                        <span style={{ flex: 1, wordBreak: 'break-word' }}>{item}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </div>
+          <div style={{ padding: '6px 10px', borderTop: '1px solid #f1f5f9', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+            <span style={{ fontSize: '11px', color: C.textMuted }}>Selected: <b style={{ color: C.textMain }}>{values.length}</b></span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              {search.trim() && (
+                <button type="button" onMouseDown={(e) => { e.preventDefault(); addCustomFromSearch(); }} style={{ fontSize: '11px', color: '#2563eb', background: 'none', border: 'none', cursor: 'pointer', fontWeight: 700, flexShrink: 0 }}>
+                  Add "{search.trim()}"
+                </button>
+              )}
+              <button type="button" onMouseDown={(e) => { e.preventDefault(); onChange([]); setSearch(''); }} style={{ fontSize: '11px', color: '#dc2626', background: 'none', border: 'none', cursor: 'pointer', fontWeight: 700, flexShrink: 0 }}>Clear</button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+    </div>
+  );
+};
+
+interface HourlyHotEndTableProps {
+  rows: HourlyHotEndRow[];
+  machine: MachineId;
+  dateKey: string;
+  defectGroups: DefectGroup[];
+  defectsLoading: boolean;
+  onRowChange: (rowIndex: number, field: 'mould' | 'weight' | 'remark', value: string) => void;
+  onRowDefectsChange: (rowIndex: number, defects: string[]) => void;
+  getEffectiveMould: (section: number, cavity: string) => { value: string; source: HourlyMouldSource; fromDate?: string; fromHour?: string };
+}
+
+const HourlyHotEndTable: React.FC<HourlyHotEndTableProps> = ({
+  rows,
+  machine,
+  dateKey,
+  defectGroups,
+  defectsLoading,
+  onRowChange,
+  onRowDefectsChange,
+  getEffectiveMould,
+}) => {
+  const { sections, subCols } = getLayout(machine);
+  const [hoveredCellId, setHoveredCellId] = useState<string | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const onScroll = () => setHoveredCellId(null);
+    el.addEventListener('scroll', onScroll);
+    return () => el.removeEventListener('scroll', onScroll);
+  }, []);
+
+  const BLUE = {
+    border: '#bfdbfe',
+    borderSoft: '#dbeafe',
+    headerBg: '#eff6ff',
+    headerBg2: '#dbeafe',
+    headerText: '#1e3a8a',
+    sectionDivider: '#64748b',
+    sectionAccent: '#3b82f6',
+    rowAlt: '#f8fbff',
+  };
+
+  const th: React.CSSProperties = {
+    padding: '9px 10px',
+    color: BLUE.headerText,
+    fontWeight: 800,
+    fontSize: '12px',
+    borderBottom: `1px solid ${BLUE.border}`,
+    borderRight: `1px solid ${BLUE.border}`,
+    backgroundColor: BLUE.headerBg,
+    textAlign: 'center',
+    whiteSpace: 'nowrap',
+    verticalAlign: 'middle',
+    position: 'sticky',
+    top: 0,
+    zIndex: 20,
+  };
+  const td: React.CSSProperties = {
+    borderBottom: `1px solid ${BLUE.borderSoft}`,
+    borderRight: `1px solid ${BLUE.borderSoft}`,
+    padding: 0,
+    verticalAlign: 'middle',
+    height: '34px',
+    fontSize: '12px',
+    color: C.textMain,
+    backgroundColor: C.white,
+  };
+  const sectionEndBorder = `2px solid ${BLUE.sectionDivider}`;
+
+  // group rows by section in display order
+  const rowsBySection = sections.map((sec) => ({
+    section: sec,
+    rows: rows.map((r, idx) => ({ r, idx })).filter(({ r }) => r.section === sec),
+  }));
+
+  return (
+    <div style={{ backgroundColor: C.white, border: `1px solid ${BLUE.border}`, borderRadius: 10, boxShadow: '0 1px 2px rgba(37,99,235,0.06)', overflow: 'hidden' }}>
+      <div ref={scrollRef} style={{ overflowX: 'auto' }} onScroll={() => setHoveredCellId(null)}>
+        <table style={{ width: '100%', minWidth: 920, borderCollapse: 'separate', borderSpacing: 0, fontSize: '12px', tableLayout: 'fixed' }}>
+          <thead>
+            <tr>
+              <th style={{ ...th, width: 72, minWidth: 72, textAlign: 'center', backgroundColor: BLUE.headerBg2 }}>Sec No</th>
+              <th style={{ ...th, width: 72, minWidth: 72, textAlign: 'center', backgroundColor: BLUE.headerBg2 }}>Cavity</th>
+              <th style={{ ...th, width: 150, minWidth: 120, backgroundColor: BLUE.headerBg2 }}>Mould</th>
+              <th style={{ ...th, width: 120, minWidth: 100, backgroundColor: BLUE.headerBg2 }}>Weight</th>
+              <th style={{ ...th, minWidth: 340, textAlign: 'left', paddingLeft: 12, backgroundColor: BLUE.headerBg2 }}>Defects</th>
+              <th style={{ ...th, width: 220, minWidth: 180, textAlign: 'left', paddingLeft: 12, borderRight: 'none', backgroundColor: BLUE.headerBg2 }}>Remark</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rowsBySection.flatMap(({ section, rows: sectionRows }) => {
+              return sectionRows.map(({ r, idx }, rowInSection) => {
+                const isLastInSection = rowInSection === sectionRows.length - 1;
+                const bottomBorder = isLastInSection ? sectionEndBorder : `1px solid ${BLUE.borderSoft}`;
+                const cellIdBase = `hh-${machine}-${idx}`;
+                return (
+                  <tr key={`${section}-${r.cavity}-${idx}`} style={{ backgroundColor: rowInSection % 2 === 0 ? C.white : BLUE.rowAlt }}>
+                    {rowInSection === 0 && (
+                      <td
+                        rowSpan={sectionRows.length}
+                        style={{
+                          ...td,
+                          textAlign: 'center',
+                          fontWeight: 800,
+                          fontSize: '13px',
+                          color: BLUE.headerText,
+                          backgroundColor: BLUE.headerBg,
+                          borderBottom: sectionEndBorder,
+                          borderRight: `1px solid ${BLUE.border}`,
+                          padding: '4px 6px',
+                        }}
+                      >
+                        {section}
+                      </td>
+                    )}
+                    <td
+                      style={{
+                        ...td,
+                        textAlign: 'center',
+                        fontWeight: 800,
+                        color: '#1e40af',
+                        backgroundColor: BLUE.headerBg,
+                        borderBottom: bottomBorder,
+                        borderRight: `1px solid ${BLUE.border}`,
+                        padding: '4px 6px',
+                      }}
+                    >
+                      {r.cavity}
+                    </td>
+                    <td style={{ ...td, borderBottom: bottomBorder, borderRight: `1px solid ${BLUE.borderSoft}`, backgroundColor: 'inherit' }}>
+                      {(() => {
+                        const effectiveInfo = getEffectiveMould(section, r.cavity);
+                        const displayMould = r.mouldTouched ? r.mould : effectiveInfo.value;
+                        const isCarried = !r.mouldTouched && effectiveInfo.value !== '';
+                        const carryTitle = isCarried
+                          ? `Carried forward from ${effectiveInfo.fromDate === dateKey ? effectiveInfo.fromHour : `${effectiveInfo.fromDate} ${effectiveInfo.fromHour}`}`
+                          : undefined;
+                        return (
+                          <input
+                            type="text"
+                            value={displayMould}
+                            title={carryTitle}
+                            onChange={(e) => onRowChange(idx, 'mould', e.target.value)}
+                            onFocus={(e) => focusInput(e.currentTarget)}
+                            onBlur={(e) => { e.currentTarget.style.borderColor = 'transparent'; e.currentTarget.style.boxShadow = 'none'; e.currentTarget.style.backgroundColor = 'transparent'; e.currentTarget.style.color = isCarried ? '#475569' : ''; }}
+                            style={{ ...textStyle, color: isCarried ? '#475569' : C.textMain }}
+                            aria-label={`Section ${section} ${r.cavity} mould`}
+                          />
+                        );
+                      })()}
+                    </td>
+                    <td style={{ ...td, borderBottom: bottomBorder, borderRight: `1px solid ${BLUE.borderSoft}`, backgroundColor: 'inherit' }}>
+                      <input
+                        type="number"
+                        inputMode="decimal"
+                        value={r.weight}
+                        onChange={(e) => onRowChange(idx, 'weight', e.target.value)}
+                        onFocus={(e) => focusInput(e.currentTarget)}
+                        onBlur={(e) => { e.currentTarget.style.borderColor = 'transparent'; e.currentTarget.style.boxShadow = 'none'; e.currentTarget.style.backgroundColor = 'transparent'; e.currentTarget.style.color = ''; }}
+                        style={numericStyle}
+                        aria-label={`Section ${section} ${r.cavity} weight`}
+                      />
+                    </td>
+                    <td style={{ ...td, borderBottom: bottomBorder, borderRight: `1px solid ${BLUE.borderSoft}`, minWidth: 340, backgroundColor: 'inherit' }}>
+                      <MultiDefectDropdown
+                        values={r.defects}
+                        onChange={(vals) => onRowDefectsChange(idx, vals)}
+                        defectGroups={defectGroups}
+                        isLoading={defectsLoading}
+                        placeholder="Type / select defect"
+                        cellId={`${cellIdBase}-defects`}
+                        hoveredCellId={hoveredCellId}
+                        onCellHover={setHoveredCellId}
+                      />
+                    </td>
+                    <td style={{ ...td, borderBottom: bottomBorder, borderRight: 'none', minWidth: 180, backgroundColor: 'inherit' }}>
+                      <input
+                        type="text"
+                        value={r.remark}
+                        onChange={(e) => onRowChange(idx, 'remark', e.target.value)}
+                        onFocus={(e) => focusInput(e.currentTarget)}
+                        onBlur={(e) => { e.currentTarget.style.borderColor = 'transparent'; e.currentTarget.style.boxShadow = 'none'; e.currentTarget.style.backgroundColor = 'transparent'; e.currentTarget.style.color = ''; }}
+                        style={textStyle}
+                        aria-label={`Section ${section} ${r.cavity} remark`}
+                      />
+                    </td>
+                  </tr>
+                );
+              });
+            })}
+          </tbody>
+        </table>
+      </div>
+      <div style={{ borderTop: `1px solid ${BLUE.border}`, backgroundColor: BLUE.headerBg, padding: '7px 12px', fontSize: '10px', color: '#475569', display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+        <span><span style={{ fontWeight: 800, color: BLUE.headerText }}>Sections:</span> {sections.join(', ')} &nbsp;|&nbsp; <span style={{ fontWeight: 800, color: BLUE.headerText }}>Cavities:</span> {subCols.join(' / ')}</span>
+        <span style={{ color: '#334155' }}>{sections.length} sections × {subCols.length} cavities</span>
+      </div>
+    </div>
+  );
+};
+
 const EmptyState: React.FC<{ title: string; description: string }> = ({ title, description }) => {
   return (
     <div className="bg-white border border-slate-200 rounded-xl shadow-sm p-6 md:p-8">
@@ -553,6 +1258,7 @@ const EmptyState: React.FC<{ title: string; description: string }> = ({ title, d
   subCols: string[];
   defectGroups: DefectGroup[];
   defectsLoading: boolean;
+  date: string;
   onMouldCheckChange: (shiftIndex: number, rowKey: string, key: string, value: string) => void;
   onMouldFieldChange: (
     shiftIndex: number,
@@ -567,6 +1273,8 @@ const EmptyState: React.FC<{ title: string; description: string }> = ({ title, d
     value: string,
     checkKey?: string,
   ) => void;
+  getHourlyDefects: (hour24: string, section: number, cavity: string) => string[];
+  setHourlyDefects: (hour24: string, section: number, cavity: string, defects: string[]) => void;
 }
 
 const InspectionTable: React.FC<InspectionTableProps> = ({
@@ -575,9 +1283,12 @@ const InspectionTable: React.FC<InspectionTableProps> = ({
   subCols,
   defectGroups,
   defectsLoading,
+  date,
   onMouldCheckChange,
   onMouldFieldChange,
   onHourChange,
+  getHourlyDefects,
+  setHourlyDefects,
 }) => {
   const sectionColSpan = sections.length * subCols.length;
   const [hoveredCellId, setHoveredCellId] = useState<string | null>(null);
@@ -593,10 +1304,10 @@ const InspectionTable: React.FC<InspectionTableProps> = ({
   }, []);
 
   const thBase: React.CSSProperties = {
-    padding: '7px 6px',
+    padding: '4px 4px',
     color: C.headerText,
     fontWeight: 800,
-    fontSize: '12px',
+    fontSize: '11px',
     letterSpacing: '0.02em',
     borderBottom: `1px solid ${C.border}`,
     borderRight: `1px solid ${C.border}`,
@@ -610,18 +1321,16 @@ const InspectionTable: React.FC<InspectionTableProps> = ({
     borderRight: `1px solid ${C.border}`,
     padding: 0,
     verticalAlign: 'middle',
-    height: '32px',
+    height: '28px',
   };
 
   const headRow1Ref = useRef<HTMLTableRowElement>(null);
   const headRow2Ref = useRef<HTMLTableRowElement>(null);
   const [head1H, setHead1H] = useState(34);
-  const [head2H, setHead2H] = useState(34);
 
   useLayoutEffect(() => {
     const measure = () => {
       if (headRow1Ref.current) setHead1H(headRow1Ref.current.getBoundingClientRect().height);
-      if (headRow2Ref.current) setHead2H(headRow2Ref.current.getBoundingClientRect().height);
     };
     measure();
     window.addEventListener('resize', measure);
@@ -629,54 +1338,47 @@ const InspectionTable: React.FC<InspectionTableProps> = ({
   }, [sections.length, subCols.length]);
 
   const top2 = head1H;
-  const top3 = head1H + head2H;
 
   // helper: is this sub-column the last in its section group? (outer boundary)
   const isSectionEnd = (subIdx: number) => subIdx === subCols.length - 1;
 
   const sectionEndBorder = `2px solid ${C.borderStrong}`;
   const shiftEndBorder = `2px solid ${C.borderStrong}`;
+  const MOULD_CHANGE_BG = '#fef9c3';
+  const MOULD_CHANGE_BORDER = '#eab308';
+  const MOULD_CHANGE_TEXT = '#713f12';
 
   return (
-    <div style={{ backgroundColor: C.white, border: `1px solid ${C.border}`, borderRadius: 8, boxShadow: '0 1px 2px rgba(0,0,0,0.04)', overflow: 'hidden' }}>
-      <div ref={scrollRef} style={{ overflowX: 'auto' }} onScroll={() => setHoveredCellId(null)}>
-        <table style={{ width: '100%', minWidth: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '12px', tableLayout: 'auto' }}>
+    <div style={{ backgroundColor: C.white, border: `1px solid ${C.border}`, borderRadius: 8, boxShadow: '0 1px 2px rgba(0,0,0,0.04)', overflow: 'visible' }}>
+      <div ref={scrollRef} style={{ overflowX: 'auto', overflowY: 'visible', maxHeight: 'none', borderRadius: 8 }} onScroll={() => setHoveredCellId(null)}>
+        <table style={{ width: '100%', minWidth: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '11px', tableLayout: 'auto' }}>
         <thead>
           <tr ref={headRow1Ref}>
-            <th rowSpan={2} style={{ ...thBase, position: 'sticky', top: 0, left: 0, zIndex: 30, minWidth: 76, width: 76, textAlign: 'left', paddingLeft: 10, boxShadow: `inset 0 -1px 0 ${C.border}` }}>Shift</th>
-            <th rowSpan={2} style={{ ...thBase, position: 'sticky', top: 0, left: 76, zIndex: 30, minWidth: 86, width: 86, textAlign: 'left', paddingLeft: 10, boxShadow: `inset 0 -1px 0 ${C.border}`, borderRight: sectionEndBorder }}>Sections</th>
-            <th colSpan={sectionColSpan} style={{ ...thBase, position: 'sticky', top: 0, zIndex: 20, fontSize: '12px', boxShadow: `inset 0 -1px 0 ${C.border}`, borderRight: sectionEndBorder }}>Section Checks</th>
-            <th rowSpan={2} style={{ ...thBase, position: 'sticky', top: 0, zIndex: 20, minWidth: 72, width: 72, boxShadow: `inset 0 -1px 0 ${C.border}` }}>Eff%</th>
-            <th colSpan={2} style={{ ...thBase, position: 'sticky', top: 0, zIndex: 20, minWidth: 140, boxShadow: `inset 0 -1px 0 ${C.border}` }}>Weight</th>
-            <th rowSpan={2} style={{ ...thBase, position: 'sticky', top: 0, zIndex: 20, minWidth: 180, borderRight: 'none', boxShadow: `inset 0 -1px 0 ${C.border}` }}>Remark</th>
-          </tr>
-          <tr ref={headRow2Ref}>
+            <th rowSpan={2} style={{ ...thBase, position: 'sticky', top: 0, left: 0, zIndex: 30, minWidth: 68, width: 68, textAlign: 'left', paddingLeft: 8, boxShadow: `inset 0 -1px 0 ${C.border}` }}>Shift</th>
+            <th rowSpan={2} style={{ ...thBase, position: 'sticky', top: 0, left: 68, zIndex: 30, minWidth: 78, width: 78, textAlign: 'left', paddingLeft: 8, boxShadow: `inset 0 -1px 0 ${C.border}`, borderRight: sectionEndBorder }}>Sections</th>
             {sections.map((section) => (
               <th
                 key={`sec-${section}`}
                 colSpan={subCols.length}
-                style={{ ...thBase, position: 'sticky', top: top2, zIndex: 20, minWidth: subCols.length * 60, fontSize: '13px', fontWeight: 800, boxShadow: `inset 0 -1px 0 ${C.border}`, borderRight: sectionEndBorder }}
+                style={{ ...thBase, position: 'sticky', top: 0, zIndex: 20, minWidth: subCols.length * 52, fontSize: '12px', fontWeight: 800, boxShadow: `inset 0 -1px 0 ${C.border}`, borderRight: sectionEndBorder }}
               >
                 {section}
               </th>
             ))}
-            <th style={{ ...thBase, position: 'sticky', top: top2, zIndex: 20, minWidth: 70, width: 70, fontSize: '12px', fontWeight: 800, boxShadow: `inset 0 -1px 0 ${C.border}` }}>F</th>
-            <th style={{ ...thBase, position: 'sticky', top: top2, zIndex: 20, minWidth: 70, width: 70, fontSize: '12px', fontWeight: 800, boxShadow: `inset 0 -1px 0 ${C.border}` }}>R</th>
+            <th rowSpan={2} style={{ ...thBase, position: 'sticky', top: 0, zIndex: 20, minWidth: 64, width: 64, boxShadow: `inset 0 -1px 0 ${C.border}` }}>Eff%</th>
+            <th colSpan={2} style={{ ...thBase, position: 'sticky', top: 0, zIndex: 20, minWidth: 124, boxShadow: `inset 0 -1px 0 ${C.border}` }}>Weight</th>
+            <th rowSpan={2} style={{ ...thBase, position: 'sticky', top: 0, zIndex: 20, minWidth: 160, borderRight: 'none', boxShadow: `inset 0 -1px 0 ${C.border}` }}>Remark</th>
           </tr>
-          <tr>
-            <th style={{ ...thBase, position: 'sticky', top: top3, left: 0, zIndex: 30, fontSize: '10px', color: C.textMuted, padding: '3px 4px', boxShadow: `inset 0 -1px 0 ${C.border}` }}>&nbsp;</th>
-            <th style={{ ...thBase, position: 'sticky', top: top3, left: 76, zIndex: 30, fontSize: '10px', color: C.textMuted, padding: '3px 4px', boxShadow: `inset 0 -1px 0 ${C.border}`, borderRight: sectionEndBorder }}>&nbsp;</th>
+          <tr ref={headRow2Ref}>
             {sections.flatMap((section) =>
               subCols.map((sub, subIdx) => (
-                <th key={`sub-${section}-${sub}`} style={{ ...thBase, position: 'sticky', top: top3, zIndex: 20, minWidth: 60, padding: '4px 4px', fontSize: '12px', color: '#334155', fontWeight: 800, boxShadow: `inset 0 -1px 0 ${C.border}`, borderRight: isSectionEnd(subIdx) ? sectionEndBorder : `1px solid ${C.border}` }}>
+                <th key={`sub-${section}-${sub}`} style={{ ...thBase, position: 'sticky', top: top2, zIndex: 20, minWidth: 52, padding: '3px 3px', fontSize: '11px', color: '#334155', fontWeight: 800, boxShadow: `inset 0 -1px 0 ${C.border}`, borderRight: isSectionEnd(subIdx) ? sectionEndBorder : `1px solid ${C.border}` }}>
                   {sub}
                 </th>
               )),
             )}
-            <th style={{ ...thBase, position: 'sticky', top: top3, zIndex: 20, padding: '3px 2px', fontSize: '10px', color: C.textMuted, boxShadow: `inset 0 -1px 0 ${C.border}` }}>%</th>
-            <th style={{ ...thBase, position: 'sticky', top: top3, zIndex: 20, padding: '3px 2px', fontSize: '10px', color: C.textMuted, boxShadow: `inset 0 -1px 0 ${C.border}` }}>F</th>
-            <th style={{ ...thBase, position: 'sticky', top: top3, zIndex: 20, padding: '3px 2px', fontSize: '10px', color: C.textMuted, boxShadow: `inset 0 -1px 0 ${C.border}` }}>R</th>
-            <th style={{ ...thBase, position: 'sticky', top: top3, zIndex: 20, padding: '3px 2px', fontSize: '10px', color: C.textMuted, borderRight: 'none', boxShadow: `inset 0 -1px 0 ${C.border}` }}>&nbsp;</th>
+            <th style={{ ...thBase, position: 'sticky', top: top2, zIndex: 20, minWidth: 62, width: 62, fontSize: '11px', fontWeight: 800, boxShadow: `inset 0 -1px 0 ${C.border}` }}>F</th>
+            <th style={{ ...thBase, position: 'sticky', top: top2, zIndex: 20, minWidth: 62, width: 62, fontSize: '11px', fontWeight: 800, boxShadow: `inset 0 -1px 0 ${C.border}` }}>R</th>
           </tr>
         </thead>
         <tbody>
@@ -721,8 +1423,8 @@ const InspectionTable: React.FC<InspectionTableProps> = ({
                             backgroundColor: shiftBg,
                             color: shiftColor,
                             fontWeight: 800,
-                            fontSize: '13px',
-                            padding: '8px 10px',
+                            fontSize: '12px',
+                            padding: '6px 8px',
                             borderRight: `1px solid ${shiftBorder}`,
                             borderBottom: shiftEndBorder,
                             verticalAlign: 'top',
@@ -735,7 +1437,7 @@ const InspectionTable: React.FC<InspectionTableProps> = ({
                         style={{
                           ...tdBase,
                           position: 'sticky',
-                          left: 76,
+                          left: 68,
                           zIndex: 10,
                           backgroundColor: stickyBg,
                           fontWeight: isMould ? 800 : 700,
@@ -756,34 +1458,67 @@ const InspectionTable: React.FC<InspectionTableProps> = ({
                           const k = cellKey(section, sub);
                           const borderRight = isSectionEnd(subIdx) ? sectionEndBorder : `1px solid ${C.border}`;
                           if (isMould) {
+                            const changed = !!mouldRow?.changedKeys?.[k];
                             return (
-                              <td key={`${rowKey}-${k}`} style={{ ...tdBase, backgroundColor: bg, borderRight, borderBottom: rowBottom }}>
-                                <input
-                                  type="number"
-                                  inputMode="decimal"
-                                  style={numericStyle}
-                                  value={mouldRow?.checks[k] ?? ''}
-                                  onChange={(e) => onMouldCheckChange(shiftIndex, rowKey, k, e.target.value)}
-                                  onFocus={(e) => focusInput(e.currentTarget)}
-                                  onBlur={(e) => { e.currentTarget.style.borderColor='transparent'; e.currentTarget.style.boxShadow='none'; e.currentTarget.style.backgroundColor='transparent'; e.currentTarget.style.color=''; }}
-                                  aria-label={`${shiftLabel} ${label} section ${section} ${sub}`}
-                                />
+                              <td
+                                key={`${rowKey}-${k}`}
+                                style={{
+                                  ...tdBase,
+                                  backgroundColor: changed ? MOULD_CHANGE_BG : bg,
+                                  borderRight,
+                                  borderBottom: rowBottom,
+                                  padding: '4px 4px',
+                                  textAlign: 'center',
+                                  fontSize: 12,
+                                  fontWeight: 800,
+                                  color: changed ? MOULD_CHANGE_TEXT : C.textMain,
+                                  fontVariantNumeric: 'tabular-nums',
+                                  boxShadow: changed ? `inset 0 0 0 1.5px ${MOULD_CHANGE_BORDER}` : undefined,
+                                }}
+                                title={changed ? `Mould changed (${section}${sub}: ${mouldRow?.checks[k] || 'cleared'})` : undefined}
+                              >
+                                {mouldRow?.checks[k] ?? ''}
                               </td>
                             );
                           }
-                          const cellId = `${shiftIndex}-${rowKey}-${section}-${sub}`;
+                          const hour24 = hourRow?.time ?? '';
+                          const syncedDefs = hour24 ? getHourlyDefects(hour24, section, sub) : [];
+                          // Source of truth: hourly defects (multi). Fall back to any legacy single value only when no hourly date/entry.
+                          const legacy = (hourRow?.values.checks[k] ?? '').trim();
+                          const values = syncedDefs.length > 0 ? syncedDefs : (legacy ? [legacy] : []);
                           return (
-                            <td key={`${rowKey}-${k}`} style={{ ...tdBase, backgroundColor: 'inherit', borderRight, borderBottom: rowBottom }}>
-                              <DefectDropdown
-                                value={hourRow?.values.checks[k] ?? ''}
-                                onChange={(v) => onHourChange(shiftIndex, rowKey, 'checks', v, k)}
-                                defectGroups={defectGroups}
-                                isLoading={defectsLoading}
-                                align="center"
-                                cellId={cellId}
-                                hoveredCellId={hoveredCellId}
-                                onCellHover={setHoveredCellId}
-                              />
+                            <td key={`${rowKey}-${k}`} style={{ ...tdBase, backgroundColor: 'inherit', borderRight, borderBottom: rowBottom, padding: '2px 4px', verticalAlign: 'middle' }}>
+                              <div style={{ minHeight: 28, display: 'flex', alignItems: 'center', justifyContent: 'center', flexWrap: 'wrap', gap: 4 }}>
+                                {values.length === 0 ? (
+                                  <span style={{ color: '#94a3b8', fontSize: 11 }}>&nbsp;</span>
+                                ) : values.map((v) => {
+                                  const st = resolveDefectStyle(v, defectGroups);
+                                  return (
+                                    <span
+                                      key={`${rowKey}-${k}-${v}`}
+                                      title={v}
+                                      style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        maxWidth: '100%',
+                                        padding: '1px 6px',
+                                        borderRadius: 4,
+                                        fontSize: '10px',
+                                        fontWeight: 700,
+                                        lineHeight: 1.3,
+                                        backgroundColor: st?.bg ?? '#f1f5f9',
+                                        color: st?.color ?? C.textMain,
+                                        border: `1px solid ${st?.border ?? '#cbd5e1'}`,
+                                        whiteSpace: 'nowrap',
+                                        overflow: 'hidden',
+                                        textOverflow: 'ellipsis',
+                                      }}
+                                    >
+                                      {v}
+                                    </span>
+                                  );
+                                })}
+                              </div>
                             </td>
                           );
                         }),
@@ -838,9 +1573,29 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
   const [activeMachine, setActiveMachine] = useState<MachineId>(1);
   const [formData, setFormData] = useState<Record<MachineId, MachineFormData>>(() => makeInitialData());
   const [saveStatus, setSaveStatus] = useState<SaveStatus>({ kind: 'idle', message: '' });
+
+  // Hourly Hotend Inspection Report (SOURCE OF TRUTH, independent local state per machine/date/hour)
+  const [activeHourlyMachine, setActiveHourlyMachine] = useState<MachineId>(1);
+  const [activeHourlyHour, setActiveHourlyHour] = useState<HourSlot>(() => getLiveHourSlot());
+  const [hourlyData, setHourlyData] = useState<Record<MachineId, HourlyHotEndMachineData>>(() => makeInitialHourlyData());
+  const [hourlySaveStatus, setHourlySaveStatus] = useState<SaveStatus>({ kind: 'idle', message: '' });
+  const [hourlyProductName, setHourlyProductName] = useState<string>('');
+  const [hourlyProductLoading, setHourlyProductLoading] = useState(false);
+
+  // Machine View uses same source of truth; defaults to currently selected hourly hour/date
+  const [machineViewHour, setMachineViewHour] = useState<HourSlot>(() => getLiveHourSlot());
+  const [machineViewDate, setMachineViewDate] = useState<string>(() => getTodayLocalDate());
+
+  // Manual-override flags: once user changes date/hour, do not auto-overwrite with live clock.
+  const [registerDateTouched, setRegisterDateTouched] = useState(false);
+  const [hourlyDateTouched, setHourlyDateTouched] = useState(false);
+  const [machineViewDateTouched, setMachineViewDateTouched] = useState(false);
+  const [hourTouched, setHourTouched] = useState(false);
+
   const [defectGroups, setDefectGroups] = useState<DefectGroup[]>([]);
   const [defectsLoading, setDefectsLoading] = useState(false);
   const [jobsLoading, setJobsLoading] = useState(false);
+  const [jobsByMachineDate, setJobsByMachineDate] = useState<Record<string, Record<string, HourJobInfo>[]>>({});
   const [appHeaderH, setAppHeaderH] = useState(64);
 
   useEffect(() => {
@@ -864,50 +1619,171 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
     return () => window.removeEventListener('resize', measure);
   }, []);
 
+  // Live defaults on initial mount only (no overwrite after manual user change)
+  useEffect(() => {
+    const today = getTodayLocalDate();
+    const liveHour = getLiveHourSlot();
+    if (!hourTouched) {
+      setActiveHourlyHour(liveHour);
+      setMachineViewHour(liveHour);
+    }
+    if (!machineViewDateTouched) setMachineViewDate((d) => d || today);
+    if (!registerDateTouched) {
+      setFormData((prev) => {
+        let changed = false;
+        const next = { ...prev } as Record<MachineId, MachineFormData>;
+        (MACHINES as MachineId[]).forEach((m) => {
+          if (!next[m].date) { next[m] = { ...next[m], date: today }; changed = true; }
+        });
+        return changed ? next : prev;
+      });
+    }
+    if (!hourlyDateTouched) {
+      setHourlyData((prev) => {
+        let changed = false;
+        const next = { ...prev } as Record<MachineId, HourlyHotEndMachineData>;
+        (MACHINES as MachineId[]).forEach((m) => {
+          if (!next[m].date) { next[m] = { ...next[m], date: today }; changed = true; }
+        });
+        return changed ? next : prev;
+      });
+    }
+    // run once on mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const currentMachineData = formData[activeMachine];
   const layout = useMemo(() => getLayout(activeMachine), [activeMachine]);
+  const currentHourlyData = hourlyData[activeHourlyMachine];
 
-  const machineConfigs = useMemo<MachineConfig[]>(() => {
-    return DEFAULT_MACHINE_CONFIGS.map((machineConfig) => {
-      const machineId = machineConfig.id as MachineId;
-      const machineData = formData[machineId];
-      const { sections, subCols } = getLayout(machineId);
-      const defectsByKey = new Map<string, string[]>();
+  // Sync defaults for Machine View selectors from hourly tab context
+  const effectiveMachineViewDate = machineViewDate || currentHourlyData.date || currentMachineData.date || '';
+  const effectiveMachineViewHour = machineViewHour || activeHourlyHour;
 
-      for (const shift of machineData?.shifts ?? []) {
-        for (const row of shift.rows) {
-          if (row.kind !== 'hour') continue;
-          for (const section of sections) {
-            for (const sub of subCols) {
-              const k = cellKey(section, sub);
-              const raw = row.values.checks[k]?.trim();
-              if (!raw) continue;
-              const list = defectsByKey.get(k);
-              if (list) list.push(raw);
-              else defectsByKey.set(k, [raw]);
-            }
-          }
+  const ensureHourlySlot = (prev: Record<MachineId, HourlyHotEndMachineData>, machineId: MachineId, date: string, hour: string) => {
+    const machine = prev[machineId];
+    const byDate = machine.byDateHour[date] ?? makeHourRowsMap(machineId);
+    const hourRows = byDate[hour] ?? makeHourlyRows(machineId);
+    return { machine, byDate, hourRows };
+  };
+
+  // --- Source-of-truth accessors for Hourly Hotend / Register / Machine View ---
+  const getHourlyDefectsFor = useCallback((machineId: MachineId, date: string, hour24: string, section: number, cavity: string): string[] => {
+    const dk = date || '__no_date__';
+    const slot = registerHourToSlot(hour24);
+    if (!slot) return [];
+    const rows = hourlyData[machineId]?.byDateHour?.[dk]?.[slot]
+      ?? (date ? hourlyData[machineId]?.byDateHour?.['__no_date__']?.[slot] : undefined);
+    if (!rows) return [];
+    const row = rows.find((r) => r.section === section && r.cavity === cavity);
+    return row?.defects ?? [];
+  }, [hourlyData]);
+
+  const getEffectiveMouldInfoFor = useCallback((
+    machineId: MachineId,
+    date: string,
+    slot: string,
+    section: number,
+    cavity: string,
+  ): { value: string; source: HourlyMouldSource; fromDate?: string; fromHour?: string } => {
+    const dk = date || '__no_date__';
+    const byDateHour = hourlyData[machineId]?.byDateHour;
+    const res = getEffectiveMouldForCell(byDateHour, dk, slot, section, cavity);
+    if (res.source !== 'none' || !date) return res;
+    return getEffectiveMouldForCell(byDateHour, '__no_date__', slot, section, cavity);
+  }, [hourlyData]);
+
+  const getEffectiveMouldFor = useCallback((machineId: MachineId, date: string, slot: string, section: number, cavity: string): string => {
+    return getEffectiveMouldInfoFor(machineId, date, slot, section, cavity).value;
+  }, [getEffectiveMouldInfoFor]);
+
+  const buildSyncedShiftsForMachine = useCallback((
+    machine: MachineFormData,
+    machineId: MachineId,
+    jobsByTimeByShift: Record<string, HourJobInfo>[],
+  ): ShiftValues[] => {
+    const date = machine.date;
+    const dk = date || '__no_date__';
+    const { sections, subCols } = getLayout(machineId);
+
+    const buildSlotMap = (targetDateKey: string, slot: string): Record<string, string> => {
+      const mm: Record<string, string> = {};
+      for (const sec of sections) {
+        for (const sub of subCols) {
+          mm[cellKey(sec, sub)] = getEffectiveMouldFor(machineId, targetDateKey === '__no_date__' ? '' : targetDateKey, slot, sec, sub);
         }
       }
+      return mm;
+    };
 
-      if (defectsByKey.size === 0) return machineConfig;
+    const mouldByTimeByShift: Record<string, Record<string, string>>[] = [0, 1, 2].map((si) => {
+      const map: Record<string, Record<string, string>> = {};
+      for (const t of (SHIFT_HOUR_LABELS[si] ?? [])) {
+        const slot = registerHourToSlot(t);
+        if (!slot) continue;
+        map[t] = buildSlotMap(dk, slot);
+      }
+      return map;
+    });
+
+    const prevShiftLastMaps: (Record<string, string> | undefined)[] = [
+      date ? buildSlotMap(addDaysKey(date, -1), '6 AM') : undefined,
+      mouldByTimeByShift[0]?.['14:00'],
+      mouldByTimeByShift[1]?.['22:00'],
+    ];
+
+    return machine.shifts.map((shift, si) => {
+      const jobsByTime = jobsByTimeByShift[si] ?? {};
+      const mouldByTime = mouldByTimeByShift[si] ?? {};
+      const nextRows = buildShiftRows(si, shift.rows, jobsByTime, mouldByTime, sections, subCols, prevShiftLastMaps[si]);
+      return { rows: nextRows };
+    });
+  }, [getEffectiveMouldFor]);
+
+  // Machine View reads from Hourly Hotend Inspection Report (source of truth) for selected date+hour
+  const machineConfigs = useMemo<MachineConfig[]>(() => {
+    const date = effectiveMachineViewDate;
+    const slot = effectiveMachineViewHour;
+    const dateKey = date || '__no_date__';
+    return DEFAULT_MACHINE_CONFIGS.map((machineConfig) => {
+      const machineId = machineConfig.id as MachineId;
+      const sourceRows =
+        hourlyData[machineId]?.byDateHour?.[dateKey]?.[slot]
+        ?? (date ? hourlyData[machineId]?.byDateHour?.['__no_date__']?.[slot] : [])
+        ?? [];
 
       const rows: SectionRow[] = machineConfig.rows.map((row) => {
         let rowHasDefect = false;
         const cells: GobCell[] = row.cells.map((cell) => {
-          const logged = defectsByKey.get(cellKey(row.section, cell.gob));
-          if (!logged || logged.length === 0) return cell;
+          const entry = sourceRows.find((r) => r.section === row.section && r.cavity === cell.gob);
+          const defects = (entry?.defects ?? []).filter((d) => d && d.trim());
+          const mouldNo = getEffectiveMouldFor(machineId, date, slot, row.section, cell.gob);
+
+          const base: GobCell = {
+            ...cell,
+            mouldNo: mouldNo || undefined,
+            cavityId: undefined,
+            defectName: undefined,
+            defectCount: 0,
+            defectBg: undefined,
+            defectColor: undefined,
+            defectBorder: undefined,
+            defectCategory: undefined,
+            status: 'idle',
+          };
+
+          if (defects.length === 0) return base;
 
           rowHasDefect = true;
-          const latestDefect = logged[logged.length - 1];
-          const uniqueDefects = Array.from(new Set(logged));
+          const uniqueDefects = Array.from(new Set(defects));
+          const latestDefect = uniqueDefects[uniqueDefects.length - 1];
           const meta = resolveDefectMeta(latestDefect, defectGroups);
           const style = meta ?? CUSTOM_DEFECT_STYLE;
 
           return {
-            ...cell,
+            ...base,
             status: 'defect',
-            defectCount: logged.length,
+            defectCount: uniqueDefects.length,
             defectName: uniqueDefects.join(', '),
             defectBg: style.bg,
             defectColor: style.color,
@@ -916,7 +1792,7 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
           };
         });
 
-        return rowHasDefect ? { ...row, status: 'defect', cells } : row;
+        return rowHasDefect ? { ...row, status: 'defect', cells } : { ...row, status: 'idle', cells };
       });
 
       const hasAnyDefect = rows.some((r) => r.status === 'defect');
@@ -926,7 +1802,7 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
         rows,
       };
     });
-  }, [formData, defectGroups]);
+  }, [hourlyData, defectGroups, effectiveMachineViewDate, effectiveMachineViewHour, getEffectiveMouldFor]);
 
   // Resolve job names from ERP context (jobId -> job name). Fallback to jobId.
   const erp = useERP();
@@ -951,59 +1827,114 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
     return jobNameById.get(id) ?? id;
   }, [jobNameById]);
 
-  // Fetch hourly production report for selected machine+date and auto-insert mid-shift mould rows on job change.
+  // Fetch hourly production report jobs when machine or date changes (decoupled from hourlyData keystrokes).
   useEffect(() => {
     const date = currentMachineData.date;
-    if (!date) return;
+    const cacheKey = `${activeMachine}|${date || '__no_date__'}`;
+
+    const makeEmptyJobs = (): Record<string, HourJobInfo>[] =>
+      [0, 1, 2].map((si) => {
+        const m: Record<string, HourJobInfo> = {};
+        for (const t of (SHIFT_HOUR_LABELS[si] ?? [])) m[t] = { time: t, jobId: '', jobName: '' };
+        return m;
+      });
+
+    if (!date) {
+      setJobsByMachineDate((prev) => ({ ...prev, [cacheKey]: makeEmptyJobs() }));
+      return;
+    }
+
     let cancelled = false;
     setJobsLoading(true);
     (async () => {
+      let jobsByTimeByShift = makeEmptyJobs();
       try {
         const res = await qualityRepository.load(date);
         if (cancelled) return;
-        if (!res.ok) {
-          setSaveStatus({ kind: 'error', message: res.error || 'Could not load Hourly Production Report jobs for this date.' });
-          return;
-        }
-        const machineKey = String(activeMachine);
-        const machineHourly = (res.hourly?.[machineKey] ?? {}) as Record<string, any>;
-
-        const jobsByTimeByShift: Record<string, HourJobInfo>[] = [0, 1, 2].map((si) => {
-          const map: Record<string, HourJobInfo> = {};
-          for (const t of (SHIFT_HOUR_LABELS[si] ?? [])) {
-            const apiKey = toApiTimeKey(t);
-            const entry = machineHourly?.[apiKey];
-            const jobId = normalizeJobId(entry?.job_id);
-            const jobName = resolveJobName(jobId);
-            map[t] = { time: t, jobId, jobName };
-          }
-          return map;
-        });
-
-        setFormData((prev) => {
-          const machine = prev[activeMachine];
-          const nextShifts: ShiftValues[] = machine.shifts.map((shift, si) => {
-            const jobsByTime = jobsByTimeByShift[si] ?? {};
-            const nextRows = buildShiftRows(si, shift.rows, jobsByTime);
-            return { rows: nextRows };
+        if (res.ok) {
+          const machineKey = String(activeMachine);
+          const machineHourly = (res.hourly?.[machineKey] ?? {}) as Record<string, any>;
+          jobsByTimeByShift = [0, 1, 2].map((si) => {
+            const map: Record<string, HourJobInfo> = {};
+            for (const t of (SHIFT_HOUR_LABELS[si] ?? [])) {
+              const apiKey = toApiTimeKey(t);
+              const entry = machineHourly?.[apiKey];
+              const jobId = normalizeJobId(entry?.job_id);
+              const jobName = resolveJobName(jobId);
+              map[t] = { time: t, jobId, jobName };
+            }
+            return map;
           });
-          return { ...prev, [activeMachine]: { ...machine, shifts: nextShifts } };
-        });
+        } else {
+          setSaveStatus({ kind: 'error', message: res.error || 'Could not load Hourly Production Report jobs for this date.' });
+        }
       } catch (err) {
-        if (cancelled) return;
-        setSaveStatus({ kind: 'error', message: err instanceof Error ? err.message : 'Could not load Hourly Production Report jobs.' });
+        if (!cancelled) setSaveStatus({ kind: 'error', message: err instanceof Error ? err.message : 'Could not load Hourly Production Report jobs.' });
       } finally {
-        if (!cancelled) setJobsLoading(false);
+        if (!cancelled) {
+          setJobsByMachineDate((prev) => ({ ...prev, [cacheKey]: jobsByTimeByShift }));
+          setJobsLoading(false);
+        }
       }
     })();
     return () => { cancelled = true; };
   }, [activeMachine, currentMachineData.date, resolveJobName]);
 
+  // Synchronously sync Hourly Hotend mould numbers (including carry-forward & mid-shift changes) + loaded jobs into Register rows.
+  useEffect(() => {
+    const date = currentMachineData.date;
+    const cacheKey = `${activeMachine}|${date || '__no_date__'}`;
+    const jobsByTimeByShift = jobsByMachineDate[cacheKey] ?? [];
+    setFormData((prev) => {
+      const machine = prev[activeMachine];
+      const nextShifts = buildSyncedShiftsForMachine(machine, activeMachine, jobsByTimeByShift);
+      return { ...prev, [activeMachine]: { ...machine, shifts: nextShifts } };
+    });
+  }, [activeMachine, currentMachineData.date, hourlyData, jobsByMachineDate, buildSyncedShiftsForMachine]);
+
+  // Hourly Hotend Inspection Report: resolve Product name from hourly production report for selected machine/date
+  useEffect(() => {
+    const date = currentHourlyData.date;
+    if (!date) { setHourlyProductName(''); return; }
+    let cancelled = false;
+    setHourlyProductLoading(true);
+    (async () => {
+      try {
+        const res = await qualityRepository.load(date);
+        if (cancelled) return;
+        if (!res.ok) { setHourlyProductName(''); return; }
+        const machineKey = String(activeHourlyMachine);
+        const machineHourly = (res.hourly?.[machineKey] ?? {}) as Record<string, any>;
+        // pick first non-empty job name across all shift slots (chronological by SHIFT_HOUR_LABELS)
+        let found = '';
+        for (let si = 0; si < SHIFT_HOUR_LABELS.length && !found; si++) {
+          for (const t of (SHIFT_HOUR_LABELS[si] ?? [])) {
+            const apiKey = toApiTimeKey(t);
+            const entry = machineHourly?.[apiKey];
+            const jobId = normalizeJobId(entry?.job_id);
+            const name = resolveJobName(jobId);
+            if (name) { found = name; break; }
+          }
+        }
+        setHourlyProductName(found);
+      } catch {
+        if (!cancelled) setHourlyProductName('');
+      } finally {
+        if (!cancelled) setHourlyProductLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [activeHourlyMachine, currentHourlyData.date, resolveJobName]);
+
   const setDateField = (value: string) => {
+    setRegisterDateTouched(true);
     setFormData((prev) => ({
       ...prev,
       [activeMachine]: { ...prev[activeMachine], date: value },
     }));
+    // keep hourly source-of-truth date aligned for same machine
+    setHourlyData((prev) => ({ ...prev, [activeMachine]: { ...prev[activeMachine], date: value } }));
+    setMachineViewDate((d) => (machineViewDateTouched ? d : (value || d)));
     setSaveStatus({ kind: 'idle', message: '' });
   };
 
@@ -1076,6 +2007,84 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
     setSaveStatus({ kind: 'draft', message: `Saved for Machine ${activeMachine} (local session).` });
   };
 
+  // --- Hourly Hotend Inspection Report handlers (source of truth) ---
+  const currentHourlyDate = currentHourlyData.date;
+  const dateKey = currentHourlyDate || '__no_date__';
+  const currentHourlyRows = getHourlyRowsFor(currentHourlyData, activeHourlyMachine, dateKey, activeHourlyHour);
+
+  const setHourlyDate = (value: string) => {
+    setHourlyDateTouched(true);
+    setHourlyData((prev) => {
+      const machine = prev[activeHourlyMachine];
+      const nextByDateHour = { ...machine.byDateHour };
+      // migrate no-date draft into selected date if selected date has no data yet
+      if (value) {
+        const draft = nextByDateHour['__no_date__'];
+        if (draft && !nextByDateHour[value]) {
+          nextByDateHour[value] = draft;
+        }
+      }
+      return { ...prev, [activeHourlyMachine]: { ...machine, date: value, byDateHour: nextByDateHour } };
+    });
+    // keep register date aligned for same machine
+    setFormData((prev) => ({ ...prev, [activeHourlyMachine]: { ...prev[activeHourlyMachine], date: value } }));
+    setHourlySaveStatus({ kind: 'idle', message: '' });
+    setMachineViewDate((d) => (machineViewDateTouched ? d : (value || d)));
+  };
+  const updateHourlyRow = (rowIndex: number, field: 'mould' | 'weight' | 'remark', value: string) => {
+    setHourlyData((prev) => {
+      const { machine, byDate, hourRows } = ensureHourlySlot(prev, activeHourlyMachine, dateKey, activeHourlyHour);
+      const nextRows = hourRows.map((r, i) => {
+        if (i !== rowIndex) return r;
+        if (field === 'mould') return { ...r, mould: value, mouldTouched: true };
+        return { ...r, [field]: value } as HourlyHotEndRow;
+      });
+      return {
+        ...prev,
+        [activeHourlyMachine]: {
+          ...machine,
+          byDateHour: { ...machine.byDateHour, [dateKey]: { ...byDate, [activeHourlyHour]: nextRows } },
+        },
+      };
+    });
+    setHourlySaveStatus({ kind: 'idle', message: '' });
+  };
+  const updateHourlyRowDefects = (rowIndex: number, defects: string[]) => {
+    setHourlyData((prev) => {
+      const { machine, byDate, hourRows } = ensureHourlySlot(prev, activeHourlyMachine, dateKey, activeHourlyHour);
+      const nextRows = hourRows.map((r, i) => (i === rowIndex ? { ...r, defects } : r));
+      return {
+        ...prev,
+        [activeHourlyMachine]: {
+          ...machine,
+          byDateHour: { ...machine.byDateHour, [dateKey]: { ...byDate, [activeHourlyHour]: nextRows } },
+        },
+      };
+    });
+    setHourlySaveStatus({ kind: 'idle', message: '' });
+  };
+
+  const setHourlyDefectsFor = useCallback((machineId: MachineId, date: string, hour24: string, section: number, cavity: string, defects: string[]) => {
+    const slot = registerHourToSlot(hour24);
+    if (!slot) return;
+    const dk = date || '__no_date__';
+    setHourlyData((prev) => {
+      const { machine, byDate, hourRows } = ensureHourlySlot(prev, machineId, dk, slot);
+      const nextRows = hourRows.map((r) => (r.section === section && r.cavity === cavity ? { ...r, defects } : r));
+      return {
+        ...prev,
+        [machineId]: {
+          ...machine,
+          date: machine.date || date,
+          byDateHour: { ...machine.byDateHour, [dk]: { ...byDate, [slot]: nextRows } },
+        },
+      };
+    });
+  }, []);
+  const handleHourlySave = () => {
+    setHourlySaveStatus({ kind: 'draft', message: `Saved for Machine ${activeHourlyMachine} • ${activeHourlyHour} (local session).` });
+  };
+
   const activeJobNames = useMemo(() => {
     const names: string[] = [];
     const seen = new Set<string>();
@@ -1095,7 +2104,7 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
       const ExcelJS = (exceljsModule as any).Workbook ? (exceljsModule as any) : (exceljsModule as any).default;
       const workbook = new ExcelJS.Workbook();
       const ws = workbook.addWorksheet('Hot End Inspection', {
-        views: [{ state: 'frozen', ySplit: 6, xSplit: 2 }],
+        views: [{ state: 'frozen', ySplit: 5, xSplit: 2 }],
         pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
       });
 
@@ -1135,14 +2144,20 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
         for (let c = 1; c <= totalCols; c++) setBorder(ws.getCell(rIdx, c), { top: borderThin, bottom: borderThin, left: borderThin, right: borderThin });
       });
 
-      const hr1 = 4, hr2 = 5, hr3 = 6;
-      [hr1, hr2, hr3].forEach((r) => { ws.getRow(r).height = 18; });
+      const hr1 = 4, hr2 = 5;
+      [hr1, hr2].forEach((r) => { ws.getRow(r).height = 18; });
 
       ws.mergeCells(hr1, 1, hr2, 1); ws.getCell(hr1, 1).value = 'Shift';
       ws.mergeCells(hr1, 2, hr2, 2); ws.getCell(hr1, 2).value = 'Sections';
       const checksStart = 3;
       const checksEnd = 2 + sections.length * subCols.length;
-      ws.mergeCells(hr1, checksStart, hr1, checksEnd); ws.getCell(hr1, checksStart).value = 'Section Checks';
+      // section numbers on row 1
+      let col = checksStart;
+      for (const sec of sections) {
+        const start = col; const end = col + subCols.length - 1;
+        ws.mergeCells(hr1, start, hr1, end); ws.getCell(hr1, start).value = sec;
+        col = end + 1;
+      }
       const effCol = checksEnd + 1;
       ws.mergeCells(hr1, effCol, hr2, effCol); ws.getCell(hr1, effCol).value = 'Eff%';
       const wFCol = effCol + 1; const wRCol = effCol + 2;
@@ -1150,20 +2165,12 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
       const remarkCol = wRCol + 1;
       ws.mergeCells(hr1, remarkCol, hr2, remarkCol); ws.getCell(hr1, remarkCol).value = 'Remark';
 
-      let col = checksStart;
-      for (const sec of sections) {
-        const start = col; const end = col + subCols.length - 1;
-        ws.mergeCells(hr2, start, hr2, end); ws.getCell(hr2, start).value = sec;
-        col = end + 1;
-      }
+      // subcolumns + F/R on row 2
+      col = checksStart;
+      for (const _sec of sections) { for (let si = 0; si < subCols.length; si++) { ws.getCell(hr2, col).value = subCols[si]; col++; } }
       ws.getCell(hr2, wFCol).value = 'F'; ws.getCell(hr2, wRCol).value = 'R';
 
-      ws.getCell(hr3, 1).value = ''; ws.getCell(hr3, 2).value = '';
-      col = checksStart;
-      for (const _sec of sections) { for (let si = 0; si < subCols.length; si++) { ws.getCell(hr3, col).value = subCols[si]; col++; } }
-      ws.getCell(hr3, effCol).value = '%'; ws.getCell(hr3, wFCol).value = 'F'; ws.getCell(hr3, wRCol).value = 'R'; ws.getCell(hr3, remarkCol).value = '';
-
-      for (let r = hr1; r <= hr3; r++) {
+      for (let r = hr1; r <= hr2; r++) {
         for (let c = 1; c <= totalCols; c++) {
           const cell = ws.getCell(r, c);
           cell.fill = headerFill;
@@ -1172,17 +2179,27 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
           setBorder(cell, { top: borderThin, left: borderThin, bottom: borderThin, right: borderThin });
         }
       }
-      for (let r = hr1; r <= hr3; r++) setBorder(ws.getCell(r, 2), { right: borderMed });
+      for (let r = hr1; r <= hr2; r++) setBorder(ws.getCell(r, 2), { right: borderMed });
       col = checksStart;
-      for (const _sec of sections) { const end = col + subCols.length - 1; for (let r = hr1; r <= hr3; r++) setBorder(ws.getCell(r, end), { right: borderMed }); col = end + 1; }
-      for (let r = hr1; r <= hr3; r++) setBorder(ws.getCell(r, checksEnd), { right: borderMed });
+      for (const _sec of sections) { const end = col + subCols.length - 1; for (let r = hr1; r <= hr2; r++) setBorder(ws.getCell(r, end), { right: borderMed }); col = end + 1; }
+      for (let r = hr1; r <= hr2; r++) setBorder(ws.getCell(r, checksEnd), { right: borderMed });
 
       ws.getColumn(1).width = 10; ws.getColumn(2).width = 10;
       for (let c = checksStart; c <= checksEnd; c++) ws.getColumn(c).width = 6.5;
       ws.getColumn(effCol).width = 8; ws.getColumn(wFCol).width = 8; ws.getColumn(wRCol).width = 8; ws.getColumn(remarkCol).width = 24;
 
-      let excelRow = hr3 + 1;
-      currentMachineData.shifts.forEach((shift, shiftIndex) => {
+      let excelRow = hr2 + 1;
+      const exportCacheKey = `${activeMachine}|${currentMachineData.date || '__no_date__'}`;
+      const exportShifts = buildSyncedShiftsForMachine(
+        currentMachineData,
+        activeMachine,
+        jobsByMachineDate[exportCacheKey] ?? [],
+      );
+      const mouldRowFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } } as const;
+      const mouldChangedFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF9C3' } } as const;
+      const mouldChangedBorder = { style: 'thin', color: { argb: 'FFEAB308' } } as const;
+
+      exportShifts.forEach((shift, shiftIndex) => {
         const shiftLabel = SHIFT_LABELS[shiftIndex];
         const rows = shift.rows;
         const startRowForShift = excelRow;
@@ -1190,34 +2207,63 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
         rows.forEach((row, rowIndex) => {
           const rr = ws.getRow(excelRow); rr.height = 18;
           const isMould = row.kind === 'mould';
-          const label = isMould ? 'Mould' : (row.kind === 'hour' ? row.time : '');
+          const mouldRow = row.kind === 'mould' ? row : null;
+          const hourRow = row.kind === 'hour' ? row : null;
+          const label = isMould ? 'Mould' : (hourRow?.time ?? '');
           ws.getCell(excelRow, 1).value = shiftLabel;
           ws.getCell(excelRow, 2).value = label;
+
+          const changedCols = new Set<number>();
           let c = checksStart;
           for (const sec of sections) {
             for (let si = 0; si < subCols.length; si++) {
-              const k = cellKey(sec, subCols[si]);
-              const v = isMould ? (row.checks[k] ?? '') : ((row as HourRowData).values.checks[k] ?? '');
-              ws.getCell(excelRow, c).value = v || '';
+              const sub = subCols[si];
+              const k = cellKey(sec, sub);
+              if (isMould) {
+                ws.getCell(excelRow, c).value = mouldRow?.checks[k] ?? '';
+                if (mouldRow?.changedKeys?.[k]) changedCols.add(c);
+              } else {
+                const syncedDefs = hourRow?.time
+                  ? getHourlyDefectsFor(activeMachine, currentMachineData.date, hourRow.time, sec, sub)
+                  : [];
+                const legacy = (hourRow?.values.checks[k] ?? '').trim();
+                const v = syncedDefs.length > 0 ? syncedDefs.join(', ') : legacy;
+                ws.getCell(excelRow, c).value = v || '';
+              }
               c++;
             }
           }
-          ws.getCell(excelRow, effCol).value = (isMould ? row.eff : (row as HourRowData).values.eff) || '';
-          ws.getCell(excelRow, wFCol).value = (isMould ? row.weightF : (row as HourRowData).values.weightF) || '';
-          ws.getCell(excelRow, wRCol).value = (isMould ? row.weightR : (row as HourRowData).values.weightR) || '';
-          ws.getCell(excelRow, remarkCol).value = (isMould ? row.remark : (row as HourRowData).values.remark) || '';
+          ws.getCell(excelRow, effCol).value = (isMould ? mouldRow?.eff : hourRow?.values.eff) || '';
+          ws.getCell(excelRow, wFCol).value = (isMould ? mouldRow?.weightF : hourRow?.values.weightF) || '';
+          ws.getCell(excelRow, wRCol).value = (isMould ? mouldRow?.weightR : hourRow?.values.weightR) || '';
+          ws.getCell(excelRow, remarkCol).value = (isMould ? mouldRow?.remark : hourRow?.values.remark) || '';
 
           const isLastInShift = rowIndex === rows.length - 1;
           for (let cc = 1; cc <= totalCols; cc++) {
             const cell = ws.getCell(excelRow, cc);
-            cell.font = { size: 10, bold: isMould || cc <= 2, color: { argb: 'FF1E293B' } };
+            const isChangedMouldCell = isMould && changedCols.has(cc);
+            cell.font = {
+              size: 10,
+              bold: isMould || cc <= 2,
+              color: { argb: isChangedMouldCell ? 'FF713F12' : 'FF1E293B' },
+            };
+            if (isChangedMouldCell) {
+              cell.fill = mouldChangedFill;
+            } else if (isMould && cc >= 2) {
+              cell.fill = mouldRowFill;
+            }
             cell.alignment = { horizontal: cc === 2 || cc === remarkCol ? 'left' : 'center', vertical: 'middle' };
             let isGroupEnd = cc === 2 || cc === checksEnd;
             if (!isGroupEnd && cc >= checksStart && cc <= checksEnd) {
               const offset = cc - checksStart;
               isGroupEnd = ((offset + 1) % subCols.length) === 0;
             }
-            setBorder(cell, { top: borderThin, left: borderThin, bottom: isLastInShift ? borderMed : borderThin, right: isGroupEnd ? borderMed : borderThin });
+            setBorder(cell, {
+              top: isChangedMouldCell ? mouldChangedBorder : borderThin,
+              left: isChangedMouldCell ? mouldChangedBorder : borderThin,
+              bottom: isLastInShift ? borderMed : (isChangedMouldCell ? mouldChangedBorder : borderThin),
+              right: isGroupEnd ? borderMed : (isChangedMouldCell ? mouldChangedBorder : borderThin),
+            });
           }
           const shiftCell = ws.getCell(excelRow, 1);
           shiftCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: shiftIndex === 0 ? 'FFEAF2FF' : shiftIndex === 1 ? 'FFE8FAF0' : 'FFFFFCE8' } };
@@ -1251,21 +2297,11 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
 
   return (
     <div
-      className={
-        isMachineView
-          ? 'w-full p-2 md:p-3 animate-in fade-in duration-200'
-          : 'p-4 md:p-6 max-w-[1800px] mx-auto animate-in fade-in duration-200'
-      }
-      style={isMachineView ? undefined : { height: `calc(100vh - ${appHeaderH}px)` }}
+      className="p-4 md:p-6 w-full max-w-[1800px] mx-auto animate-in fade-in duration-200"
+      style={{ height: `calc(100vh - ${appHeaderH}px)` }}
     >
-      <div
-        className={
-          isMachineView
-            ? 'flex flex-col bg-white border border-slate-200 rounded-xl shadow-sm'
-            : 'h-full min-h-0 flex flex-col bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden'
-        }
-      >
-        <div className="shrink-0 bg-white">
+      <div className="h-full min-h-0 flex flex-col bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
+        <div className="shrink-0 bg-white z-20">
           <div className="px-4 md:px-5 pt-3 border-b border-slate-200 bg-white">
             <div className="flex items-center gap-1 overflow-x-auto">
               {TOP_TABS.map((tab) => {
@@ -1279,82 +2315,202 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
             </div>
           </div>
 
-          {!isMachineView && (
-            <div className="p-4 md:p-5 space-y-4 border-b border-slate-200 bg-white">
-              {activeTab === 'hot-end' && (
-                <div className="space-y-4">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    {MACHINES.map((m) => {
-                      const active = activeMachine === m;
-                      return (
-                        <button key={m} type="button" onClick={() => setActiveMachine(m)} className={`px-4 py-2 rounded-lg text-sm font-semibold border transition-colors ${active ? 'bg-blue-700 text-white border-blue-700 shadow-sm' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'}`} aria-pressed={active}>
-                          Machine {m}
-                        </button>
-                      );
-                    })}
+          <div className="px-4 md:px-5 py-4 border-b border-slate-200 bg-white">
+            {activeTab === 'machine-view' && (
+              <div className="bg-slate-50/60 border border-slate-200 rounded-lg p-3 md:p-4">
+                <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+                  <div className="flex flex-wrap items-end gap-3">
+                    <label className="block">
+                      <span className="block text-xs font-bold text-slate-700 mb-1">Date</span>
+                      <input
+                        type="date"
+                        value={effectiveMachineViewDate}
+                        onChange={(e) => { setMachineViewDateTouched(true); setMachineViewDate(e.target.value); }}
+                        className="w-[170px] max-w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="block text-xs font-bold text-slate-700 mb-1">Hour</span>
+                      <select
+                        value={effectiveMachineViewHour}
+                        onChange={(e) => { setHourTouched(true); const slot = e.target.value as HourSlot; setMachineViewHour(slot); setActiveHourlyHour(slot); }}
+                        className="w-[130px] max-w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                      >
+                        {HOURLY_TIME_SLOTS.map((slot) => (
+                          <option key={slot} value={slot}>{slot}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <div className="text-xs text-slate-500 pb-2">
+                      Showing defects from <span className="font-semibold text-slate-700">Hourly Hotend Inspection</span> for the selected date &amp; hour.
+                    </div>
                   </div>
+                  <div className="text-[11px] font-semibold text-blue-700">Active hour: {effectiveMachineViewHour}</div>
+                </div>
+              </div>
+            )}
 
-                  <div className="bg-slate-50/60 border border-slate-200 rounded-lg p-3 md:p-4">
-                    <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-2xl flex-1">
-                        <label className="block">
-                          <span className="block text-xs font-bold text-slate-700 mb-1">Date</span>
-                          <input type="date" value={currentMachineData.date} onChange={(e) => setDateField(e.target.value)} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
-                        </label>
-                        <div className="block">
-                          <span className="block text-xs font-bold text-slate-700 mb-1">Job Name(s) <span className="font-normal text-slate-400">(from Hourly Production Report)</span></span>
-                          <div className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-800">
-                            {activeJobNames.length > 0 ? activeJobNames.join(', ') : <span className="text-slate-400 font-normal">{jobsLoading ? 'Loading...' : '—'}</span>}
-                          </div>
+            {activeTab === 'hot-end' && (
+              <div className="space-y-4">
+                <div className="flex items-center gap-2 flex-wrap">
+                  {MACHINES.map((m) => {
+                    const active = activeMachine === m;
+                    return (
+                      <button key={m} type="button" onClick={() => setActiveMachine(m)} className={`px-4 py-2 rounded-lg text-sm font-semibold border transition-colors ${active ? 'bg-blue-700 text-white border-blue-700 shadow-sm' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'}`} aria-pressed={active}>
+                        Machine {m}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="bg-slate-50/60 border border-slate-200 rounded-lg p-3 md:p-4">
+                  <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-2xl flex-1">
+                      <label className="block">
+                        <span className="block text-xs font-bold text-slate-700 mb-1">Date</span>
+                        <input type="date" value={currentMachineData.date} onChange={(e) => setDateField(e.target.value)} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
+                      </label>
+                      <div className="block">
+                        <span className="block text-xs font-bold text-slate-700 mb-1">Job Name(s) <span className="font-normal text-slate-400">(from Hourly Production Report)</span></span>
+                        <div className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-800">
+                          {activeJobNames.length > 0 ? activeJobNames.join(', ') : <span className="text-slate-400 font-normal">{jobsLoading ? 'Loading...' : '—'}</span>}
                         </div>
                       </div>
+                    </div>
 
-                      <div className="flex flex-col items-start lg:items-end gap-1.5">
-                        <div className="flex items-center gap-2">
-                          <button type="button" onClick={handleSave} className="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-colors">Save</button>
-                          <button type="button" onClick={handleExport} className="inline-flex items-center justify-center rounded-lg border border-blue-700 bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 transition-colors shadow-sm">Export</button>
-                        </div>
-                        {saveStatus.kind !== 'idle' && (
-                          <p className={`text-xs font-semibold ${saveStatus.kind === 'exported' ? 'text-emerald-700' : saveStatus.kind === 'error' ? 'text-red-600' : 'text-slate-600'}`} role="status" aria-live="polite">{saveStatus.message}</p>
-                        )}
+                    <div className="flex flex-col items-start lg:items-end gap-1.5">
+                      <div className="flex items-center gap-2">
+                        <button type="button" onClick={handleSave} className="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-colors">Save</button>
+                        <button type="button" onClick={handleExport} className="inline-flex items-center justify-center rounded-lg border border-blue-700 bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 transition-colors shadow-sm">Export</button>
                       </div>
+                      {saveStatus.kind !== 'idle' && (
+                        <p className={`text-xs font-semibold ${saveStatus.kind === 'exported' ? 'text-emerald-700' : saveStatus.kind === 'error' ? 'text-red-600' : 'text-slate-600'}`} role="status" aria-live="polite">{saveStatus.message}</p>
+                      )}
                     </div>
                   </div>
                 </div>
-              )}
+              </div>
+            )}
 
-              {activeTab === 'cold-end' && (<div className="pt-1"><p className="text-sm font-semibold text-slate-700">Cold End Inspection</p><p className="text-xs text-slate-500 mt-0.5">Select a tab to configure this view.</p></div>)}
-            </div>
-          )}
+            {activeTab === 'hourly-hot-end' && (
+              <div className="space-y-3">
+                <div className="bg-slate-50/60 border border-slate-200 rounded-lg p-3 md:p-4">
+                  <div className="flex flex-col gap-3 xl:flex-row xl:items-end xl:justify-between">
+                    <div className="flex flex-wrap items-end gap-3">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {MACHINES.map((m) => {
+                          const active = activeHourlyMachine === m;
+                          return (
+                            <button key={m} type="button" onClick={() => setActiveHourlyMachine(m)} className={`px-4 py-2 rounded-lg text-sm font-semibold border transition-colors ${active ? 'bg-blue-700 text-white border-blue-700 shadow-sm' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'}`} aria-pressed={active}>
+                              Machine {m}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <label className="block">
+                        <span className="block text-xs font-bold text-slate-700 mb-1">Date</span>
+                        <input type="date" value={currentHourlyData.date} onChange={(e) => setHourlyDate(e.target.value)} placeholder="dd-mm-yyyy" className="w-[170px] max-w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
+                      </label>
+
+                      <label className="block">
+                        <span className="block text-xs font-bold text-slate-700 mb-1">Shift</span>
+                        <select
+                          value={(() => { const idx = HOURLY_TIME_SLOTS.indexOf(activeHourlyHour); return idx <= 7 ? 1 : idx <= 15 ? 2 : 3; })()}
+                          onChange={(e) => { const v = Number(e.target.value); const slot = (v === 1 ? '7 AM' : v === 2 ? '3 PM' : '11 PM') as HourSlot; setHourTouched(true); setActiveHourlyHour(slot); setMachineViewHour(slot); }}
+                          className="w-[130px] max-w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                        >
+                          <option value={1}>Shift 1</option>
+                          <option value={2}>Shift 2</option>
+                          <option value={3}>Shift 3</option>
+                        </select>
+                      </label>
+
+                      <div className="block min-w-[220px] max-w-[360px] flex-1">
+                        <span className="block text-xs font-bold text-slate-700 mb-1">Product</span>
+                        <div className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-800 truncate" title={hourlyProductName || ''}>
+                          {currentHourlyData.date ? (hourlyProductLoading ? <span className="text-slate-400 font-normal">Loading...</span> : (hourlyProductName || <span className="text-slate-400 font-normal">—</span>)) : <span className="text-slate-400 font-normal">—</span>}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col items-start xl:items-end gap-1.5 shrink-0">
+                      <button type="button" onClick={handleHourlySave} className="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-colors">Save</button>
+                      {hourlySaveStatus.kind !== 'idle' && (
+                        <p className={`text-xs font-semibold ${hourlySaveStatus.kind === 'exported' ? 'text-emerald-700' : hourlySaveStatus.kind === 'error' ? 'text-red-600' : 'text-slate-600'}`} role="status" aria-live="polite">{hourlySaveStatus.message}</p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="mt-3 pt-3 border-t border-slate-200">
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <span className="text-xs font-bold text-slate-700">Time (7 AM – 6 AM)</span>
+                      <span className="text-[11px] font-semibold text-blue-700">Selected: {activeHourlyHour}</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {HOURLY_TIME_SLOTS.map((slot) => {
+                        const active = activeHourlyHour === slot;
+                        return (
+                          <button
+                            key={slot}
+                            type="button"
+                            onClick={() => { setHourTouched(true); setActiveHourlyHour(slot); setMachineViewHour(slot); }}
+                            className={`px-2.5 py-1.5 rounded-md text-[11px] font-bold border transition-colors min-w-[54px] ${active ? 'bg-blue-700 text-white border-blue-700 shadow-sm' : 'bg-white text-slate-600 border-slate-200 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-200'}`}
+                            aria-pressed={active}
+                          >
+                            {slot}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'cold-end' && (<div className="pt-1"><p className="text-sm font-semibold text-slate-700">Cold End Inspection</p><p className="text-xs text-slate-500 mt-0.5">Select a tab to configure this view.</p></div>)}
+          </div>
         </div>
 
-        <div
-          className={
-            isMachineView
-              ? 'bg-slate-50/30 p-2 md:p-3'
-              : 'flex-1 min-h-0 overflow-auto p-4 md:p-5 bg-slate-50/30'
-          }
-        >
+        <div className="flex-1 min-h-0 overflow-auto p-4 md:p-5 bg-slate-50/30">
           {activeTab === 'machine-view' && (
             <MachineView
               machines={machineConfigs}
               onSelectMachine={(machine) => {
                 const id = machine.id;
                 if (id === 1 || id === 2 || id === 3 || id === 4) {
-                  setActiveMachine(id);
-                  setActiveTab('hot-end');
+                  setActiveHourlyMachine(id);
+                  setActiveHourlyHour(effectiveMachineViewHour);
+                  setHourlyData((prev) => ({ ...prev, [id]: { ...prev[id], date: effectiveMachineViewDate || prev[id].date } }));
+                  setActiveTab('hourly-hot-end');
                 }
               }}
               onSelectGob={(selection) => {
                 const id = selection.machine.id;
                 if (id === 1 || id === 2 || id === 3 || id === 4) {
-                  setActiveMachine(id);
-                  setActiveTab('hot-end');
+                  setActiveHourlyMachine(id);
+                  setActiveHourlyHour(effectiveMachineViewHour);
+                  setHourlyData((prev) => ({ ...prev, [id]: { ...prev[id], date: effectiveMachineViewDate || prev[id].date } }));
+                  setActiveTab('hourly-hot-end');
                 }
               }}
             />
           )}
           {activeTab === 'cold-end' && (<EmptyState title="Cold End Inspection" description="This view is reserved for cold end inspection records. Configure inspection checkpoints, defect logging, and review workflows here when the cold end module is defined." />)}
+          {activeTab === 'hourly-hot-end' && (
+            <HourlyHotEndTable
+              rows={currentHourlyRows}
+              machine={activeHourlyMachine}
+              dateKey={dateKey}
+              defectGroups={defectGroups}
+              defectsLoading={defectsLoading}
+              onRowChange={updateHourlyRow}
+              onRowDefectsChange={updateHourlyRowDefects}
+              getEffectiveMould={(section, cavity) =>
+                getEffectiveMouldInfoFor(activeHourlyMachine, currentHourlyDate, activeHourlyHour, section, cavity)
+              }
+            />
+          )}
           {activeTab === 'hot-end' && (
             <InspectionTable
               data={currentMachineData}
@@ -1362,9 +2518,12 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
               subCols={layout.subCols}
               defectGroups={defectGroups}
               defectsLoading={defectsLoading}
+              date={currentMachineData.date}
               onMouldCheckChange={handleMouldCheckChange}
               onMouldFieldChange={handleMouldFieldChange}
               onHourChange={handleHourChange}
+              getHourlyDefects={(hour24, section, cavity) => getHourlyDefectsFor(activeMachine, currentMachineData.date, hour24, section, cavity)}
+              setHourlyDefects={(hour24, section, cavity, defects) => setHourlyDefectsFor(activeMachine, currentMachineData.date, hour24, section, cavity, defects)}
             />
           )}
         </div>

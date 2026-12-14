@@ -1672,7 +1672,7 @@ const PRM_STYLES = `
   text-align: center !important; white-space: nowrap;
 }
 .prm-qaf10-mc {
-  background: #dce6f1 !important; font-weight: 700; white-space: nowrap;
+  background: #ffffff !important; font-weight: 700; white-space: nowrap;
   text-align: center !important;
 }
 .prm-qaf10-grid td.prm-qaf10-name { text-align: left !important; font-weight: 700; padding-left: 7px !important; }
@@ -1738,7 +1738,7 @@ const PRM_STYLES = `
 .prm-num-grid td { font-weight: 700; }
 .prm-num-title { font-size: 13px !important; padding: 5px 8px !important; letter-spacing: 0.02em; }
 .prm-num-mc {
-  background: #dce6f1 !important; font-weight: 700; white-space: nowrap; text-align: center !important;
+  background: #ffffff !important; font-weight: 700; white-space: nowrap; text-align: center !important;
 }
 .prm-num-grid td.prm-num-name { text-align: left !important; font-weight: 700; padding-left: 6px !important; }
 .prm-num-defect {
@@ -2509,8 +2509,8 @@ const QAF24_COLUMNS: ReadonlyArray<{ label: string; width: string }> = [
   { label: 'Date', width: '8%' },
   { label: 'Items', width: '14%' },
   { label: 'SQC / Stock', width: '5.5%' },
+  { label: 'Pack Type', width: '5.5%' },
   { label: 'Pcs/ pack', width: '4.5%' },
-  { label: 'Opening balance', width: '5.5%' },
   { label: 'Total Box', width: '5%' },
   { label: 'Total Qty.', width: '6%' },
   { label: 'OK Box', width: '4.5%' },
@@ -2528,9 +2528,8 @@ interface DisposalReportRow {
   date: string;
   item: string;
   sqcStock: string;
+  packType: string;
   pcsPerPack: number;
-  /** Cartons entering this resorting session (previous session's closing balance). */
-  openingBalanceCartons: number;
   totalBox: number;
   totalQty: number;
   okBox: number;
@@ -2561,21 +2560,6 @@ const formatMonthLabel = (month: string): string => {
   const d = new Date(year, mon - 1, 1);
   return `${d.toLocaleString('en-US', { month: 'long' })} - ${year}`;
 };
-
-/**
- * Whole-day shift for a stored ISO date, used only by report projections
- * (e.g. QA-F-24 reports the previous day's work). Returns the input untouched
- * when the date is blank/invalid. Handles month and year rollover via Date.
- */
-const addDaysIso = (value: string, days: number): string => {
-  const parts = parseLocalDayParts(value);
-  if (!parts) return value;
-  const d = new Date(parts.year, parts.month - 1, parts.day + days, 0, 0, 0, 0);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
-
-/** QA-F-24 is submitted the following day, so each session is reported +1 day. */
-const DISPOSAL_REPORT_DAY_OFFSET = 1;
 
 /** Rounds a quantity to 2 decimal places for display and totals. */
 const roundTo2 = (value: number): number => Math.round(value * 100) / 100;
@@ -2795,7 +2779,7 @@ const QaF10ReportSheet: React.FC<{
               <React.Fragment key={`qaf10-mc-${machineNo}`}>
                 {!hasRows ? (
                   <tr>
-                    <td className="prm-qaf10-mc">M/c. {machineNo}</td>
+                    <td className="prm-qaf10-mc">{machineNo}</td>
                     <td className="prm-qaf10-name">&nbsp;</td>
                     <td>&nbsp;</td>
                     <td>&nbsp;</td>
@@ -2817,7 +2801,7 @@ const QaF10ReportSheet: React.FC<{
                           <tr key={`qaf10-mc-${machineNo}-${row.sourceKey}-${rowIdx}`}>
                             {isFirstOfMachine && (
                               <td className="prm-qaf10-mc" rowSpan={totalMachineRows}>
-                                M/c. {machineNo}
+                                {machineNo}
                               </td>
                             )}
                             <td className="prm-qaf10-name">
@@ -2877,7 +2861,7 @@ const QaF10ReportSheet: React.FC<{
           ) : (
             qcHolds.map((hold, idx) => (
               <tr key={`qaf10-qchold-${hold.sourceKey}-${idx}`}>
-                <td className="prm-qaf10-mc">M/c. {hold.machineNo}</td>
+                <td className="prm-qaf10-mc">{hold.machineNo}</td>
                 <td className="prm-qaf10-name">{hold.jobName || '\u00a0'}</td>
                 <td>{hold.shift ? ROMAN_SHIFT[hold.shift] || String(hold.shift) : '\u00a0'}</td>
                 <td>{blankOr(hold.lotNo) || '\u00a0'}</td>
@@ -3255,7 +3239,6 @@ const DisposalOfNonConformityReportSheet: React.FC<{
   const rejBoxes = rows.reduce((s, r) => s + r.rejBox, 0);
   const rejQty = rows.reduce((s, r) => s + r.rejQty, 0);
   const totalCompletedCartons = roundTo2(rows.reduce((s, r) => s + r.completedCartons, 0));
-  const totalOpeningBalanceCartons = roundTo2(rows.reduce((s, r) => s + r.openingBalanceCartons, 0));
   const denom = okQty + rejQty;
   const totalRejPct = denom > 0 ? (rejQty / denom) * 100 : 0;
   const fmtPct = (pct: number, hasData: boolean) => (!hasData ? '-' : pct.toFixed(2));
@@ -3343,8 +3326,8 @@ const DisposalOfNonConformityReportSheet: React.FC<{
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', whiteSpace: 'nowrap' }}>{toDisplayDate(row.date)}</td>
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'left', whiteSpace: 'normal', overflowWrap: 'anywhere', overflow: 'visible' }} title={row.item}>{row.item}</td>
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.sqcStock}</td>
+              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.packType || ''}</td>
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.pcsPerPack || ''}</td>
-              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.openingBalanceCartons || ''}</td>
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.totalBox || ''}</td>
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.totalQty || ''}</td>
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.okBox || ''}</td>
@@ -3366,7 +3349,7 @@ const DisposalOfNonConformityReportSheet: React.FC<{
             <td style={{ padding: `${cellPadY}px ${cellPadX}px` }}></td>
             <td style={{ padding: `${cellPadY}px ${cellPadX}px` }}></td>
             <td style={{ padding: `${cellPadY}px ${cellPadX}px` }}></td>
-            <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{totalOpeningBalanceCartons || ''}</td>
+            <td style={{ padding: `${cellPadY}px ${cellPadX}px` }}></td>
             <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{totalBoxes}</td>
             <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{totalQty}</td>
             <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{okBoxes}</td>
@@ -6489,6 +6472,7 @@ export const ResortingModule: React.FC = () => {
     const emitSessions = (
       item: string,
       stock: string,
+      packType: string,
       pcsPerPack: number,
       sessions: Qaf24Session[],
       defects: string
@@ -6503,14 +6487,8 @@ export const ResortingModule: React.FC = () => {
           merged.push({ ...session });
         }
       }
-      // Opening balance only carries meaning when the job was sorted on more
-      // than one date. A same-date (no extended entry) job leaves it blank.
-      const showOpeningBalance = new Set(sessions.map((session) => session.date)).size > 1;
       for (const session of merged) {
-        // Project the source session onto the day the report is submitted so
-        // month filtering and the displayed Date both use the shifted day.
-        const shiftedDate = addDaysIso(session.date, DISPOSAL_REPORT_DAY_OFFSET);
-        if (!matchesDateRange(shiftedDate, start, end)) continue;
+        if (!matchesDateRange(session.date, start, end)) continue;
         const totalBox = Math.max(0, session.opening);
         if (totalBox <= 0) continue;
         const okBox = Math.min(Math.max(0, session.okBox), totalBox);
@@ -6522,11 +6500,11 @@ export const ResortingModule: React.FC = () => {
         rows.push({
           key: session.key,
           sr: 0,
-          date: shiftedDate,
+          date: session.date,
           item,
           sqcStock: stock,
+          packType,
           pcsPerPack,
-          openingBalanceCartons: showOpeningBalance ? totalBox : 0,
           totalBox,
           totalQty,
           okBox,
@@ -6589,6 +6567,7 @@ export const ResortingModule: React.FC = () => {
       emitSessions(
         bottleNameWithJobId(row),
         stockLabel ?? asText(row.lotNo),
+        asText(row.packType),
         Math.max(0, asNum(row.pcsPerPack)),
         sessions,
         asText(row.reason)
@@ -6624,6 +6603,7 @@ export const ResortingModule: React.FC = () => {
       emitSessions(
         bottleNameWithJobId({ jobId: row.batchId, bottleName: row.bottleName }),
         'Stock',
+        asText(row.packType),
         pcsPerPack,
         sessions,
         asText(row.defect)
@@ -8036,8 +8016,8 @@ export const ResortingModule: React.FC = () => {
               toDisplayDate(row.date),
               row.item,
               row.sqcStock,
+              row.packType || '',
               numOrBlank(row.pcsPerPack),
-              numOrBlank(row.openingBalanceCartons),
               numOrBlank(row.totalBox),
               numOrBlank(row.totalQty),
               numOrBlank(row.okBox),
@@ -8066,12 +8046,11 @@ export const ResortingModule: React.FC = () => {
           const okQty = disposalReportData.reduce((s, r) => s + r.okQty, 0);
           const rejBoxes = disposalReportData.reduce((s, r) => s + r.rejBox, 0);
           const rejQty = disposalReportData.reduce((s, r) => s + r.rejQty, 0);
-          const openingBalanceCartons = roundTo2(disposalReportData.reduce((s, r) => s + r.openingBalanceCartons, 0));
           const completedCartons = roundTo2(disposalReportData.reduce((s, r) => s + r.completedCartons, 0));
           const totalDenom = okQty + rejQty;
           const totalRow = sheet.addRow([
-            '', 'Total', '', '', '',
-            numOrBlank(openingBalanceCartons), totalBoxes, totalQty, okBoxes, okQty, rejBoxes, rejQty, completedCartons,
+            '', 'Total', '', '', '', '',
+            totalBoxes, totalQty, okBoxes, okQty, rejBoxes, rejQty, completedCartons,
             fmtPct(totalDenom > 0 ? (rejQty / totalDenom) * 100 : 0, totalDenom > 0),
             '',
           ]);
@@ -8083,7 +8062,7 @@ export const ResortingModule: React.FC = () => {
             cell.alignment = { horizontal: colNum === 2 ? 'left' : 'center', vertical: 'middle' };
           });
 
-          const qaf24Widths = [5, 13, 24, 9, 8, 10, 9, 10, 8, 10, 8, 10, 10, 8, 30];
+          const qaf24Widths = [5, 13, 24, 9, 9, 8, 10, 10, 8, 10, 8, 10, 10, 8, 30];
           qaf24Widths.forEach((width, idx) => {
             sheet.getColumn(idx + 1).width = width;
           });
@@ -8217,7 +8196,6 @@ export const ResortingModule: React.FC = () => {
                 cell.border = border;
                 cell.font = { bold: true, size: 9.5, name: 'Calibri' };
                 cell.alignment = { horizontal: 'center', vertical: 'middle' };
-                if (colNum === 1) cell.fill = headerFill;
               });
             }
             machineData.bottleRows.forEach((row, rowIdx) => {
@@ -8257,7 +8235,6 @@ export const ResortingModule: React.FC = () => {
                   vertical: 'middle',
                   wrapText: true,
                 };
-                if (colNum === 1) cell.fill = headerFill;
               });
               const gap = sheet.addRow(new Array(colCount).fill(''));
               gap.height = 16;
@@ -8408,13 +8385,12 @@ export const ResortingModule: React.FC = () => {
           const bottleGroups = qaf10ReportData.machineGroups.get(machineNo) ?? [];
           const startExcelRow = sheet.rowCount + 1;
           if (bottleGroups.length === 0) {
-            const r = sheet.addRow([`M/c. ${machineNo}`, '', '', '', '', '', '', '', '', '', '']);
+            const r = sheet.addRow([`${machineNo}`, '', '', '', '', '', '', '', '', '', '']);
             r.height = 20;
             r.eachCell({ includeEmpty: true }, (cell: any, colNum: number) => {
               cell.border = border;
               cell.font = { bold: true, size: 10, name: 'Calibri' };
               cell.alignment = { horizontal: colNum === 2 ? 'left' : 'center', vertical: 'middle', wrapText: true };
-              if (colNum === 1) cell.fill = headerFill;
             });
           } else {
             bottleGroups.forEach((group, groupIdx) => {
@@ -8427,7 +8403,7 @@ export const ResortingModule: React.FC = () => {
               group.rows.forEach((row, rowIdx) => {
                 const active = !row.isZero && (row.packs > 0 || row.qty > 0);
                 const r = sheet.addRow([
-                  groupIdx === 0 && rowIdx === 0 ? `M/c. ${machineNo}` : '',
+                  groupIdx === 0 && rowIdx === 0 ? `${machineNo}` : '',
                   qaf10BottleLabel(row),
                   active && row.shift ? ROMAN_SHIFT[row.shift] || String(row.shift) : '',
                   !row.isZero ? blankOr(row.lotNo) : '',
@@ -8448,7 +8424,6 @@ export const ResortingModule: React.FC = () => {
                     vertical: 'middle',
                     wrapText: true,
                   };
-                  if (colNum === 1) cell.fill = headerFill;
                 });
               });
             });
@@ -8508,7 +8483,7 @@ export const ResortingModule: React.FC = () => {
         } else {
           qaf10ReportData.qcHolds.forEach((hold) => {
             const r = sheet.addRow([
-              `M/c. ${hold.machineNo}`,
+              `${hold.machineNo}`,
               hold.jobName || '',
               hold.shift ? ROMAN_SHIFT[hold.shift] || String(hold.shift) : '',
               blankOr(hold.lotNo),
@@ -8529,7 +8504,6 @@ export const ResortingModule: React.FC = () => {
                 vertical: 'middle',
                 wrapText: true,
               };
-              if (colNum === 1) cell.fill = headerFill;
             });
           });
         }

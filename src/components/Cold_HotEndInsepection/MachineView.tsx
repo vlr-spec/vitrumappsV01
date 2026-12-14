@@ -24,6 +24,8 @@ export interface GobCell {
   gob: GobPosition;
   /** Short cavity label, e.g. "GOB 2". */
   label: string;
+  /** Mould number from the Hourly Hotend Inspection Report, e.g. "M-01". */
+  mouldNo?: string;
   /** Live inspection state. `idle` keeps the cell visually clean. */
   status: InspectionStatus;
   /** Defects currently logged against this cavity. */
@@ -73,11 +75,21 @@ export interface MachineViewProps {
    * double/triple-gob layout is rendered.
    */
   machines?: MachineConfig[];
+  /**
+   * Optional map of `GobCell.id` -> mould number from the Hourly Hotend
+   * Inspection Report for the selected date & hour.
+   */
+  mouldNumbersByGobId?: Record<string, string | undefined>;
   /** Controlled selection. Omit to let MachineView manage it internally. */
   selectedGobId?: string | null;
   onSelectGob?: (selection: GobSelection) => void;
   onSelectMachine?: (machine: MachineConfig) => void;
   onSelectSection?: (section: SectionRow, machine: MachineConfig) => void;
+  /**
+   * Optional Hourly Hotend Inspection Report component/section to render
+   * directly below MachineView on the same page.
+   */
+  hourlyReportSection?: React.ReactNode;
   className?: string;
 }
 
@@ -125,6 +137,7 @@ const buildMachineConfig = (definition: MachineDefinition): MachineConfig => {
       gobIndex,
       gob: column.gob,
       label: `GOB ${gobIndex + 1}`,
+      mouldNo: '',
       status: 'idle',
       defectCount: 0,
     }));
@@ -152,278 +165,6 @@ const buildMachineConfig = (definition: MachineDefinition): MachineConfig => {
 
 export const DEFAULT_MACHINE_CONFIGS: MachineConfig[] =
   MACHINE_DEFINITIONS.map(buildMachineConfig);
-
-/* ═══════════════════════════════════════════════════════════════════════════
- * Melting furnace & forehearth schematic
- * ═══════════════════════════════════════════════════════════════════════════ */
-
-interface FlowBranch {
-  id: string;
-  machineId: number;
-  label: string;
-  /** Path used when all 4 machines sit side-by-side (`lg+`), where staggered branches continue into connector stems. */
-  dDesktop: string;
-  /** Standalone path with terminal arrowhead for narrower screens where machines wrap. */
-  dCompact: string;
-  labelX: number;
-  labelY: number;
-  labelAnchor: 'start' | 'middle' | 'end';
-  chevrons: string[];
-  isLowerBranch: boolean;
-}
-
-const FLOW_BRANCHES: FlowBranch[] = [
-  {
-    id: 'forehearth-1',
-    machineId: 1,
-    label: 'FOREHEARTH 1',
-    dDesktop: 'M485 34 H146 V140',
-    dCompact: 'M485 34 H146 V140',
-    labelX: 315,
-    labelY: 23,
-    labelAnchor: 'middle',
-    chevrons: ['M404 29 L394 34 L404 39', 'M238 29 L228 34 L238 39', 'M141 85 L146 94 L151 85'],
-    isLowerBranch: false,
-  },
-  {
-    id: 'forehearth-2',
-    machineId: 2,
-    label: 'FOREHEARTH 2',
-    dDesktop: 'M485 74 H448 V150',
-    dCompact: 'M485 74 H448 V140',
-    labelX: 438,
-    labelY: 64,
-    labelAnchor: 'end',
-    chevrons: ['M472 69 L462 74 L472 79', 'M443 108 L448 117 L453 108'],
-    isLowerBranch: true,
-  },
-  {
-    id: 'forehearth-3',
-    machineId: 3,
-    label: 'FOREHEARTH 3',
-    dDesktop: 'M715 74 H752 V150',
-    dCompact: 'M715 74 H752 V140',
-    labelX: 762,
-    labelY: 64,
-    labelAnchor: 'start',
-    chevrons: ['M728 69 L738 74 L728 79', 'M747 108 L752 117 L757 108'],
-    isLowerBranch: true,
-  },
-  {
-    id: 'forehearth-4',
-    machineId: 4,
-    label: 'FOREHEARTH 4',
-    dDesktop: 'M715 34 H1054 V140',
-    dCompact: 'M715 34 H1054 V140',
-    labelX: 885,
-    labelY: 23,
-    labelAnchor: 'middle',
-    chevrons: ['M796 29 L806 34 L796 39', 'M962 29 L972 34 L962 39', 'M1049 85 L1054 94 L1059 85'],
-    isLowerBranch: false,
-  },
-];
-
-const ForehearthSchematic: React.FC<{ activeMachineId: number | null }> = ({ activeMachineId }) => {
-  return (
-    <div className="w-full overflow-x-auto lg:overflow-visible">
-      <svg
-        viewBox="0 0 1200 150"
-        role="img"
-        aria-label="Melting furnace feeding Forehearth 1 to 4 into Machines 1 to 4"
-        className="block h-auto w-full min-w-[720px] select-none lg:min-w-0"
-      >
-        <defs>
-          <pattern
-            id="furnace-hatch"
-            width="8"
-            height="8"
-            patternUnits="userSpaceOnUse"
-            patternTransform="rotate(45)"
-          >
-            <line x1="0" y1="0" x2="0" y2="8" stroke="#94a3b8" strokeWidth="1.3" />
-          </pattern>
-          <marker
-            id="fh-arrow"
-            viewBox="0 0 8 8"
-            refX="7"
-            refY="4"
-            markerWidth="6"
-            markerHeight="6"
-            orient="auto"
-          >
-            <path d="M0 0 L8 4 L0 8 Z" fill="#1e3a5f" />
-          </marker>
-          <marker
-            id="fh-arrow-active"
-            viewBox="0 0 8 8"
-            refX="7"
-            refY="4"
-            markerWidth="6"
-            markerHeight="6"
-            orient="auto"
-          >
-            <path d="M0 0 L8 4 L0 8 Z" fill="#2563eb" />
-          </marker>
-          <marker
-            id="fh-block-arrow"
-            viewBox="0 0 12 12"
-            refX="9"
-            refY="6"
-            markerWidth="7.5"
-            markerHeight="7.5"
-            orient="auto"
-          >
-            <path d="M1 1 L11 6 L1 11 L4 6 Z" fill="#1e3a5f" />
-          </marker>
-          <marker
-            id="fh-block-arrow-active"
-            viewBox="0 0 12 12"
-            refX="9"
-            refY="6"
-            markerWidth="7.5"
-            markerHeight="7.5"
-            orient="auto"
-          >
-            <path d="M1 1 L11 6 L1 11 L4 6 Z" fill="#2563eb" />
-          </marker>
-        </defs>
-
-        {/* Forehearth channels */}
-        {FLOW_BRANCHES.map((branch) => {
-          const isActive = activeMachineId === branch.machineId;
-          const strokeColor = isActive ? '#2563eb' : '#1e3a5f';
-          const strokeWidth = isActive ? 2.6 : 2;
-          const arrowId = branch.isLowerBranch
-            ? isActive
-              ? 'fh-block-arrow-active'
-              : 'fh-block-arrow'
-            : isActive
-              ? 'fh-arrow-active'
-              : 'fh-arrow';
-
-          return (
-            <g key={branch.id}>
-              {branch.isLowerBranch ? (
-                <>
-                  {/* Compact viewports (< lg): standalone arrowhead inside SVG */}
-                  <path
-                    d={branch.dCompact}
-                    fill="none"
-                    stroke={strokeColor}
-                    strokeWidth={strokeWidth}
-                    strokeLinecap="square"
-                    strokeLinejoin="miter"
-                    markerEnd={`url(#${arrowId})`}
-                    className="lg:hidden"
-                  />
-                  {/* Desktop 4-column layout (lg+): extends to bottom edge to meet drop stem */}
-                  <path
-                    d={branch.dDesktop}
-                    fill="none"
-                    stroke={strokeColor}
-                    strokeWidth={strokeWidth}
-                    strokeLinecap="square"
-                    strokeLinejoin="miter"
-                    className="hidden lg:block"
-                  />
-                </>
-              ) : (
-                <path
-                  d={branch.dDesktop}
-                  fill="none"
-                  stroke={strokeColor}
-                  strokeWidth={strokeWidth}
-                  strokeLinecap="square"
-                  strokeLinejoin="miter"
-                  markerEnd={`url(#${arrowId})`}
-                />
-              )}
-
-              {branch.chevrons.map((chevronD, idx) => (
-                <path
-                  key={`${branch.id}-c-${idx}`}
-                  d={chevronD}
-                  fill="none"
-                  stroke={strokeColor}
-                  strokeWidth="1.7"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              ))}
-
-              <text
-                x={branch.labelX}
-                y={branch.labelY}
-                textAnchor={branch.labelAnchor}
-                fontSize="11.5"
-                fontWeight="800"
-                letterSpacing="0.8"
-                fill={strokeColor}
-              >
-                {branch.label}
-              </text>
-            </g>
-          );
-        })}
-
-        {/* Melting Furnace */}
-        <g>
-          <rect
-            x="485"
-            y="8"
-            width="230"
-            height="84"
-            fill="#ffffff"
-            stroke="#1e3a5f"
-            strokeWidth="2"
-          />
-          <rect x="485" y="8" width="230" height="84" fill="url(#furnace-hatch)" opacity="0.45" />
-          <rect
-            x="493"
-            y="15"
-            width="214"
-            height="70"
-            fill="#ffffff"
-            stroke="#1e3a5f"
-            strokeWidth="1.4"
-          />
-          <text
-            x="600"
-            y="55"
-            textAnchor="middle"
-            fontSize="15.5"
-            fontWeight="800"
-            letterSpacing="1.2"
-            fill="#1e3a5f"
-          >
-            MELTING FURNACE
-          </text>
-        </g>
-      </svg>
-    </div>
-  );
-};
-
-/** Vertical forehearth extension connecting Forehearth 2 & 3 down to staggered Machines 2 & 3 on lg+ screens. */
-const ForehearthDropConnector: React.FC<{ active: boolean }> = ({ active }) => {
-  const strokeColor = active ? '#2563eb' : '#1e3a5f';
-  return (
-    <div className="-mt-px hidden justify-center lg:flex" aria-hidden="true">
-      <svg viewBox="0 0 18 34" className="block h-6 w-4.5 xl:h-8">
-        <line
-          x1="9"
-          y1="0"
-          x2="9"
-          y2="25"
-          stroke={strokeColor}
-          strokeWidth={active ? 2.6 : 2}
-          strokeLinecap="square"
-        />
-        <path d="M3 19 L9 31 L15 19 L9 24 Z" fill={strokeColor} />
-      </svg>
-    </div>
-  );
-};
 
 /* ═══════════════════════════════════════════════════════════════════════════
  * Machine column & gob grid
@@ -466,6 +207,16 @@ const DEFAULT_FALLBACK_DEFECT_COLORS = {
 const hasActiveDefect = (cell: GobCell): boolean =>
   cell.defectCount > 0 || Boolean(cell.defectName?.trim());
 
+const getDefectDisplayText = (cell: GobCell): string => {
+  const trimmed = cell.defectName?.trim();
+  if (trimmed) return trimmed;
+  if (cell.defectCategory?.trim()) return cell.defectCategory.trim();
+  if (cell.defectCount > 0) {
+    return `${cell.defectCount} Defect${cell.defectCount === 1 ? '' : 's'}`;
+  }
+  return 'Defect';
+};
+
 const getGobCellClasses = (cell: GobCell, selected: boolean): string => {
   if (hasActiveDefect(cell)) {
     return selected
@@ -473,7 +224,7 @@ const getGobCellClasses = (cell: GobCell, selected: boolean): string => {
       : 'mv-gob-defect-blink hover:brightness-95';
   }
   if (selected) {
-    return 'border-[#1e3a5f] bg-[#1e3a5f] text-white ring-2 ring-blue-200';
+    return 'border-blue-600 bg-blue-600 text-white ring-2 ring-blue-200 shadow-sm';
   }
   if (cell.status === 'defect') {
     return 'border-rose-400 bg-rose-50 text-rose-700 hover:border-rose-500';
@@ -484,29 +235,32 @@ const getGobCellClasses = (cell: GobCell, selected: boolean): string => {
   if (cell.status === 'ok') {
     return 'border-emerald-400 bg-emerald-50/70 text-emerald-700 hover:border-emerald-500';
   }
-  return 'border-[#334e68] bg-white text-slate-700 hover:border-blue-500 hover:bg-blue-50/50';
+  return 'border-blue-300/80 bg-white text-slate-700 hover:border-blue-500 hover:bg-blue-50/60';
 };
 
 const getMachineGridColumns = (gobCount: number): string =>
   `var(--sec-col) repeat(${gobCount}, minmax(0, 1fr))`;
 
-const GobCellBox: React.FC<{
+const GobPairBox: React.FC<{
   machineName: string;
   cell: GobCell;
+  mouldNo?: string;
   selected: boolean;
   onSelect: () => void;
-}> = ({ machineName, cell, selected, onSelect }) => {
+}> = ({ machineName, cell, mouldNo, selected, onSelect }) => {
+  const resolvedMouldNo = (mouldNo ?? cell.mouldNo ?? '').trim();
   const isDefect = hasActiveDefect(cell);
-  const defectName = cell.defectName?.trim();
+  const defectText = isDefect ? getDefectDisplayText(cell) : '';
+
   const baseLabel = `${machineName} · SECTION ${cell.section} · ${cell.label} (${cell.gob})${
-    cell.cavityId ? ` · Cavity ${cell.cavityId}` : ''
-  }`;
-  const defectDetails = defectName
-    ? `${defectName}${cell.defectCount > 0 ? ` (${cell.defectCount})` : ''}`
-    : cell.defectCount > 0
-      ? `${cell.defectCount} defect${cell.defectCount === 1 ? '' : 's'}`
-      : '';
-  const tooltipLabel = defectDetails ? `${baseLabel} — ${defectDetails}` : baseLabel;
+    resolvedMouldNo ? ` · Mould ${resolvedMouldNo}` : ''
+  }${cell.cavityId ? ` · Cavity ${cell.cavityId}` : ''}`;
+
+  const defectDetails = isDefect
+    ? `${defectText}${cell.defectCount > 0 ? ` (${cell.defectCount})` : ''}`
+    : '';
+
+  const tooltipLabel = defectDetails ? `${baseLabel} - ${defectDetails}` : baseLabel;
 
   const defectStyle = isDefect
     ? ({
@@ -518,46 +272,60 @@ const GobCellBox: React.FC<{
     : undefined;
 
   return (
-    <button
-      type="button"
-      onClick={onSelect}
-      aria-label={tooltipLabel}
-      aria-pressed={selected}
-      title={tooltipLabel}
-      style={defectStyle}
-      className={`relative flex h-8 w-full min-w-0 items-center justify-center rounded-xs border text-[10px] font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 lg:h-[clamp(20px,2.7vh,32px)] xl:text-[11px] ${getGobCellClasses(
-        cell,
-        selected,
-      )}`}
-    >
-      {isDefect ? (
-        <span>
-          {cell.defectCount > 99 ? '99+' : cell.defectCount > 0 ? cell.defectCount : '!'}
-        </span>
-      ) : selected ? (
-        <span>{cell.gob}</span>
-      ) : null}
-    </button>
+    <div className="flex min-h-11 w-full min-w-0 items-stretch lg:min-h-[clamp(40px,4.8vh,54px)]">
+      {/* Small mould number box on the left side */}
+      <div
+        title={resolvedMouldNo ? `Mould No: ${resolvedMouldNo}` : 'Mould No from Hourly Hotend Inspection'}
+        className={`flex w-10 shrink-0 items-center justify-center rounded-l-sm border border-r-0 border-blue-300/90 px-1 text-[10px] font-bold tabular-nums xl:w-11 xl:text-[11px] ${
+          resolvedMouldNo
+            ? 'bg-blue-100/75 text-[#1e3a5f]'
+            : 'bg-blue-50/65 text-slate-400'
+        }`}
+      >
+        <span className="truncate">{resolvedMouldNo || '-'}</span>
+      </div>
+
+      {/* Inspection / full defect name box */}
+      <button
+        type="button"
+        onClick={onSelect}
+        aria-label={tooltipLabel}
+        aria-pressed={selected}
+        title={tooltipLabel}
+        style={defectStyle}
+        className={`relative flex min-w-0 flex-1 items-center justify-center rounded-r-sm border px-1.5 py-1 text-center text-[10px] font-bold leading-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 xl:text-[11px] ${getGobCellClasses(
+          cell,
+          selected,
+        )}`}
+      >
+        {isDefect ? (
+          <span className="line-clamp-2 wrap-break-word">{defectText}</span>
+        ) : selected ? (
+          <span>{cell.gob}</span>
+        ) : null}
+      </button>
+    </div>
   );
 };
 
 const BottleConveyorBracket: React.FC<{ gobCount: number }> = ({ gobCount }) => (
   <div
-    className="mt-1.5 grid gap-1 xl:gap-1.5"
+    className="mt-3 grid gap-1.5 xl:gap-2"
     style={{ gridTemplateColumns: getMachineGridColumns(gobCount) }}
   >
     <span aria-hidden="true" />
     <div style={{ gridColumn: `2 / span ${gobCount}` }} className="flex flex-col items-center">
-      <div className="h-2 w-full border-x-[1.5px] border-b-[1.5px] border-[#334e68]" />
-      <span className="mt-0.5 text-[8.5px] font-bold uppercase tracking-[0.06em] text-[#1e3a5f] xl:text-[9.5px]">
+      <div className="h-3.5 w-full rounded-b-sm border-x-[1.5px] border-b-[1.5px] border-blue-400/75" />
+      <span className="mt-1 text-[9px] font-bold uppercase tracking-widest text-[#1e3a5f] xl:text-[10px]">
         BOTTLE CONVEYOR
       </span>
     </div>
   </div>
 );
 
-const MachineColumn: React.FC<{
+const MachineCard: React.FC<{
   machine: MachineConfig;
+  mouldNumbersByGobId?: Record<string, string | undefined>;
   selectedGobId: string | null;
   activeMachineId: number | null;
   activeSectionId: string | null;
@@ -566,6 +334,7 @@ const MachineColumn: React.FC<{
   onGobClick: (selection: GobSelection) => void;
 }> = ({
   machine,
+  mouldNumbersByGobId,
   selectedGobId,
   activeMachineId,
   activeSectionId,
@@ -574,96 +343,98 @@ const MachineColumn: React.FC<{
   onGobClick,
 }) => {
   const isMachineActive = activeMachineId === machine.id;
-  const isStaggeredDown = machine.id === 2 || machine.id === 3;
   const gridTemplateColumns = getMachineGridColumns(machine.gobCount);
 
   return (
-    <div className="flex w-full min-w-0 flex-col [--sec-col:66px] xl:[--sec-col:76px]">
-      {isStaggeredDown && <ForehearthDropConnector active={isMachineActive} />}
-
+    <div className="flex w-full min-w-0 flex-col [--sec-col:30px] xl:[--sec-col:34px]">
       <div
-        className={`flex w-full min-w-0 flex-col rounded-lg border p-2 transition-colors xl:p-2.5 ${
-          isStaggeredDown ? 'lg:mt-0.5' : 'lg:mt-1'
-        } ${
+        className={`flex w-full min-w-0 flex-col overflow-hidden rounded-xl border transition-colors ${
           isMachineActive
-            ? 'border-blue-300 bg-blue-50/25'
-            : 'border-slate-200/90 bg-white'
+            ? 'border-blue-400 bg-blue-50/20 shadow-sm'
+            : 'border-blue-200/90 bg-white shadow-sm'
         }`}
       >
-        {/* Machine Header */}
+        {/* Blue-themed Machine Header */}
         <button
           type="button"
           onClick={() => onMachineClick(machine)}
           aria-pressed={isMachineActive}
-          className="mb-1.5 flex flex-col items-center rounded py-0.5 text-center transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+          className={`flex flex-col items-center border-b px-3 py-2 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+            isMachineActive
+              ? 'border-blue-300 bg-blue-100/80'
+              : 'border-blue-200/80 bg-[#dbeafe]/75 hover:bg-[#dbeafe]'
+          }`}
         >
           <span
-            className={`text-xs font-extrabold uppercase tracking-wider xl:text-sm ${
-              isMachineActive ? 'text-blue-700' : 'text-[#1e3a5f]'
+            className={`text-sm font-extrabold uppercase tracking-[0.08em] xl:text-base ${
+              isMachineActive ? 'text-blue-800' : 'text-[#1e3a5f]'
             }`}
           >
             {machine.name}
           </span>
-          <span className="text-[8.5px] font-bold uppercase tracking-[0.03em] text-[#1e3a5f] xl:text-[10px]">
+          <span className="mt-0.5 text-[9px] font-bold uppercase tracking-[0.04em] text-blue-900/75 xl:text-[10px]">
             ({machine.sectionCount} SECTIONS | {machine.gobCount} GOBS - {machine.gobTypeLabel})
           </span>
         </button>
 
-        {/* GOB Column Headers */}
-        <div className="mb-1 grid gap-1 xl:gap-1.5" style={{ gridTemplateColumns }}>
-          <span aria-hidden="true" />
-          {machine.gobColumns.map((col) => (
-            <span
-              key={`${machine.id}-${col.gob}`}
-              className="truncate text-center text-[8.5px] font-bold uppercase tracking-tight text-[#1e3a5f] xl:text-[10px] xl:tracking-[0.03em]"
-              title={col.label}
-            >
-              {col.label}
-            </span>
-          ))}
-        </div>
-
-        {/* Section Rows */}
-        <div className="space-y-[3px] xl:space-y-1">
-          {machine.rows.map((row) => {
-            const isSectionActive = activeSectionId === row.id;
-            return (
+        <div className="p-3 xl:p-4">
+          {/* GOB Column Headers */}
+          <div className="mb-2 grid gap-1.5 xl:gap-2" style={{ gridTemplateColumns }}>
+            <span aria-hidden="true" />
+            {machine.gobColumns.map((col) => (
               <div
-                key={row.id}
-                className={`grid items-center gap-1 rounded-xs xl:gap-1.5 ${
-                  isSectionActive ? 'bg-blue-50/80' : ''
-                }`}
-                style={{ gridTemplateColumns }}
+                key={`${machine.id}-${col.gob}`}
+                className="truncate rounded-sm border border-blue-200/80 bg-[#eff6ff] px-1 py-1 text-center text-[9px] font-bold uppercase tracking-tight text-[#1e3a5f] xl:text-[10px] xl:tracking-[0.04em]"
+                title={col.label}
               >
-                <button
-                  type="button"
-                  onClick={() => onSectionClick(row, machine)}
-                  aria-pressed={isSectionActive}
-                  title={`Select ${row.label} on ${machine.name}`}
-                  className={`flex h-8 items-center whitespace-nowrap rounded-xs border px-1.5 text-left text-[9px] font-bold uppercase tracking-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 lg:h-[clamp(20px,2.7vh,32px)] xl:text-[10.5px] ${
-                    isSectionActive
-                      ? 'border-[#1e3a5f] bg-[#1e3a5f] text-white'
-                      : 'border-[#334e68] bg-white text-[#1e3a5f] hover:bg-slate-50'
-                  }`}
-                >
-                  {row.label}
-                </button>
-
-                {row.cells.map((cell) => (
-                  <GobCellBox
-                    key={cell.id}
-                    machineName={machine.name}
-                    cell={cell}
-                    selected={selectedGobId === cell.id}
-                    onSelect={() => onGobClick({ machine, section: row, gob: cell })}
-                  />
-                ))}
+                {col.label}
               </div>
-            );
-          })}
-        </div>
+            ))}
+          </div>
 
-        <BottleConveyorBracket gobCount={machine.gobCount} />
+          {/* Section Rows (plain section numbers 1, 2, 3...) */}
+          <div className="space-y-1.5 xl:space-y-2">
+            {machine.rows.map((row) => {
+              const isSectionActive = activeSectionId === row.id;
+              return (
+                <div
+                  key={row.id}
+                  className={`grid items-center gap-1.5 rounded-md px-0.5 py-0.5 xl:gap-2 ${
+                    isSectionActive ? 'bg-blue-50/80' : 'hover:bg-blue-50/35'
+                  }`}
+                  style={{ gridTemplateColumns }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSectionClick(row, machine)}
+                    aria-pressed={isSectionActive}
+                    title={`Section ${row.section} on ${machine.name}`}
+                    className={`flex min-h-11 w-full items-center justify-center rounded text-[12px] font-bold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 lg:min-h-[clamp(40px,4.8vh,54px)] xl:text-[13px] ${
+                      isSectionActive
+                        ? 'bg-blue-600 text-white'
+                        : 'text-[#1e3a5f] hover:bg-blue-100/70 hover:text-blue-800'
+                    }`}
+                  >
+                    {row.section}
+                  </button>
+
+                  {row.cells.map((cell) => (
+                    <GobPairBox
+                      key={cell.id}
+                      machineName={machine.name}
+                      cell={cell}
+                      mouldNo={mouldNumbersByGobId?.[cell.id]}
+                      selected={selectedGobId === cell.id}
+                      onSelect={() => onGobClick({ machine, section: row, gob: cell })}
+                    />
+                  ))}
+                </div>
+              );
+            })}
+          </div>
+
+          <BottleConveyorBracket gobCount={machine.gobCount} />
+        </div>
       </div>
     </div>
   );
@@ -675,16 +446,26 @@ const MachineColumn: React.FC<{
 
 export const MachineView: React.FC<MachineViewProps> = ({
   machines,
+  mouldNumbersByGobId,
   selectedGobId,
   onSelectGob,
   onSelectMachine,
   onSelectSection,
+  hourlyReportSection,
   className = '',
 }) => {
   const machineConfigs = useMemo<MachineConfig[]>(
     () => machines ?? DEFAULT_MACHINE_CONFIGS,
     [machines],
   );
+
+  const machineById = useMemo(() => {
+    const map = new Map<number, MachineConfig>();
+    for (const m of machineConfigs) {
+      map.set(m.id, m);
+    }
+    return map;
+  }, [machineConfigs]);
 
   const [internalSelectedGobId, setInternalSelectedGobId] = useState<string | null>(null);
   const [activeMachineId, setActiveMachineId] = useState<number | null>(null);
@@ -699,12 +480,16 @@ export const MachineView: React.FC<MachineViewProps> = ({
       for (const row of machine.rows) {
         const cell = row.cells.find((item) => item.id === resolvedSelectedGobId);
         if (cell) {
-          return `${machine.name} · ${row.label} · ${cell.label} (${cell.gob})`;
+          const mould = (mouldNumbersByGobId?.[cell.id] ?? cell.mouldNo ?? '').trim();
+          const defectInfo = hasActiveDefect(cell) ? ` · ${getDefectDisplayText(cell)}` : '';
+          return `${machine.name} · Section ${row.section} · ${cell.label} (${cell.gob})${
+            mould ? ` · Mould ${mould}` : ''
+          }${defectInfo}`;
         }
       }
     }
     return null;
-  }, [machineConfigs, resolvedSelectedGobId]);
+  }, [machineConfigs, mouldNumbersByGobId, resolvedSelectedGobId]);
 
   const handleGobClick = useCallback(
     (selection: GobSelection) => {
@@ -735,47 +520,94 @@ export const MachineView: React.FC<MachineViewProps> = ({
     [onSelectSection],
   );
 
+  const machine1 = machineById.get(1);
+  const machine2 = machineById.get(2);
+  const machine3 = machineById.get(3);
+  const machine4 = machineById.get(4);
+  const extraMachines = machineConfigs.filter((m) => ![1, 2, 3, 4].includes(m.id));
+
+  const renderCard = (machine: MachineConfig) => (
+    <MachineCard
+      key={machine.id}
+      machine={machine}
+      mouldNumbersByGobId={mouldNumbersByGobId}
+      selectedGobId={resolvedSelectedGobId}
+      activeMachineId={activeMachineId}
+      activeSectionId={activeSectionId}
+      onMachineClick={handleMachineClick}
+      onSectionClick={handleSectionClick}
+      onGobClick={handleGobClick}
+    />
+  );
+
   return (
-    <div className={`w-full space-y-2 ${className}`}>
+    <div className={`flex w-full flex-col gap-4 ${className}`}>
       <style>{DEFECT_BLINK_CSS}</style>
       {selectedSummary && (
-        <div className="flex items-center justify-between rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-1.5 text-xs font-semibold text-blue-900">
-          <span>Selected: {selectedSummary}</span>
+        <div className="flex items-center justify-between rounded-lg border border-blue-200 bg-blue-50/80 px-4 py-2.5 text-[13px] font-semibold text-[#1e3a5f]">
+          <span className="truncate pr-3">Selected: {selectedSummary}</span>
           <button
             type="button"
             onClick={() => {
               if (selectedGobId === undefined) setInternalSelectedGobId(null);
               setActiveSectionId(null);
             }}
-            className="text-[11px] font-bold text-blue-700 hover:underline"
+            className="shrink-0 text-[11px] font-bold text-blue-700 hover:underline"
           >
             Clear
           </button>
         </div>
       )}
 
-      <div className="w-full rounded-xl border border-slate-200 bg-white p-2 shadow-sm sm:p-2.5 lg:p-3">
-        <div className="w-full">
-          {/* Top Furnace & Forehearth Diagram */}
-          <ForehearthSchematic activeMachineId={activeMachineId} />
-
-          {/* Four IS Machine Columns */}
-          <div className="mt-2 grid w-full grid-cols-1 items-start gap-3 sm:grid-cols-2 lg:mt-0 lg:grid-cols-4 lg:gap-3 xl:gap-4">
-            {machineConfigs.map((machine) => (
-              <MachineColumn
-                key={machine.id}
-                machine={machine}
-                selectedGobId={resolvedSelectedGobId}
-                activeMachineId={activeMachineId}
-                activeSectionId={activeSectionId}
-                onMachineClick={handleMachineClick}
-                onSectionClick={handleSectionClick}
-                onGobClick={handleGobClick}
-              />
-            ))}
-          </div>
+      <div className="w-full rounded-xl border border-blue-200/80 bg-white p-4 shadow-sm sm:p-5 lg:p-6 xl:p-7">
+        {/* Top Row: Machine 1 (left) and Machine 4 (right) with gap in between */}
+        <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(80px,0.4fr)_minmax(0,1fr)] xl:gap-8">
+          <div className="w-full min-w-0">{machine1 && renderCard(machine1)}</div>
+          <div aria-hidden="true" className="hidden lg:block" />
+          <div className="w-full min-w-0">{machine4 && renderCard(machine4)}</div>
         </div>
+
+        {/* Bottom Row: Machine 2 and Machine 3 extended length, closely paired/joined */}
+        {(machine2 || machine3) && (
+          <div className="mt-6 flex w-full flex-col items-stretch justify-center gap-4 sm:flex-row sm:items-start sm:gap-2 lg:mt-5 lg:gap-1 xl:gap-1.5">
+            {machine2 && (
+              <div className="w-full min-w-0 sm:w-[48%] lg:w-[45%] xl:w-[44%]">
+                {renderCard(machine2)}
+              </div>
+            )}
+            {machine3 && (
+              <div className="w-full min-w-0 sm:w-[48%] lg:w-[45%] xl:w-[44%]">
+                {renderCard(machine3)}
+              </div>
+            )}
+          </div>
+        )}
+
+        {extraMachines.length > 0 && (
+          <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {extraMachines.map(renderCard)}
+          </div>
+        )}
       </div>
+
+      {/* Hourly Hotend Inspection Report: compact/secondary below the main Machine View */}
+      {hourlyReportSection && (
+        <section
+          aria-label="Hourly Hotend Inspection Report"
+          className="w-full rounded-xl border border-slate-200 bg-white shadow-sm"
+        >
+          <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-slate-50/70 px-4 py-2.5">
+            <div className="min-w-0">
+              <h4 className="text-[11px] font-extrabold uppercase tracking-widest text-[#1e3a5f]">Hourly Hotend Inspection Report</h4>
+              <p className="mt-0.5 text-[10px] text-slate-500">Compact inspection log (scroll to view more rows)</p>
+            </div>
+            <span className="shrink-0 rounded border border-slate-200 bg-white px-2 py-0.5 text-[9px] font-bold uppercase tracking-[0.06em] text-slate-500">Secondary</span>
+          </div>
+          <div className="p-2.5 sm:p-3">
+            {hourlyReportSection}
+          </div>
+        </section>
+      )}
     </div>
   );
 };
