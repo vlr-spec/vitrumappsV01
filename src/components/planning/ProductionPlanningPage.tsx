@@ -2660,8 +2660,9 @@ doc.text(title, 14, 25);
     const replacedPart = (report.overwritten_days && report.overwritten_days > 0)
       ? `, ${report.overwritten_days} days replaced`
       : '';
+    const sheetPrefix = report.sheet_name ? `Sheet "${report.sheet_name}": ` : '';
     toast.success(
-      `${report.imported} days imported (${report.filled_days ?? 0} filled from gaps${replacedPart}), ${report.flagged} need a bottle (highlighted in red)`
+      `${sheetPrefix}${report.imported} days imported (${report.filled_days ?? 0} filled from gaps${replacedPart}), ${report.flagged} need a bottle (highlighted in red)`
     );
 
     const currentFrom = appliedFromDate || defaultPlanningRange.startIso;

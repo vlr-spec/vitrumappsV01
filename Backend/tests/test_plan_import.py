@@ -3687,6 +3687,510 @@ def test_section5_h_regression_original_endpoints():
         db.close()
 
 
+# =====================================================================
+# Sheet Selector Tests (Section 0 Guard + Section 3 a..i)
+# =====================================================================
+
+
+def _build_multi_sheet_workbook_bytes(active_index: int = 0) -> bytes:
+    """
+    Build an in-memory multi-sheet workbook with:
+      0: "Aug 2026" (Machine 1 & 2, August 2026, 3 named cells)
+      1: "Sep 2026" (Machine 1 & 3, September 2026, 2 named cells, different bottles)
+      2: "Plan Éàü 2026 " (spaces, accents, trailing space; Oct 2026, 1 named cell)
+      3: "Notes" (non-plan sheet without 'Machine N' headers)
+      4: "Hidden Plan" (sheet_state='hidden', should be omitted by list_import_sheets)
+      5: "VeryHidden" (sheet_state='veryHidden', should be omitted by list_import_sheets)
+    """
+    wb = openpyxl.Workbook()
+
+    # Sheet 0: Aug 2026
+    ws0 = wb.active
+    ws0.title = "Aug 2026"
+    ws0.append(["Date", "Machine 1", "Machine 2"])
+    ws0.append([date(2026, 8, 1), "100 Alpha Plain", None])
+    ws0.append([date(2026, 8, 2), None, "60IS"])
+    ws0.append([date(2026, 8, 5), "G-22", None])
+
+    # Sheet 1: Sep 2026 (2nd sheet, different month & bottles)
+    ws1 = wb.create_sheet("Sep 2026")
+    ws1.append(["Planning Month", "September 2026", None])
+    ws1.append(["Date", "Machine 1", "Machine 3"])
+    ws1.append([date(2026, 9, 10), "20 Oz", None])
+    ws1.append([date(2026, 9, 12), None, "G-22"])
+
+    # Sheet 2: spaces, accents, trailing space
+    ws2 = wb.create_sheet("Plan Éàü 2026 ")
+    ws2.append(["Date", "Machine 4"])
+    ws2.append([date(2026, 10, 1), "60IS"])
+
+    # Sheet 3: non-plan sheet "Notes"
+    ws3 = wb.create_sheet("Notes")
+    ws3.append(["Author", "Comment"])
+    ws3.append(["Planner", "Do not import this notes sheet"])
+
+    # Sheet 4: hidden sheet
+    ws4 = wb.create_sheet("Hidden Plan")
+    ws4.append(["Date", "Machine 1"])
+    ws4.append([date(2026, 11, 1), "100 Alpha Plain"])
+    ws4.sheet_state = "hidden"
+
+    # Sheet 5: veryHidden sheet
+    ws5 = wb.create_sheet("VeryHidden")
+    ws5.append(["Date", "Machine 1"])
+    ws5.append([date(2026, 12, 1), "G-22"])
+    ws5.sheet_state = "veryHidden"
+
+    wb.active = active_index
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def test_conftest_sqlite_only_guard_rejects_postgres_strings():
+    import importlib.util
+
+    conftest_path = os.path.join(os.path.dirname(__file__), "conftest.py")
+    spec = importlib.util.spec_from_file_location("tests_conftest_guard", conftest_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # SQLite URL strings pass without error
+    mod.verify_sqlite_only_urls("sqlite:///./test.db", "sqlite:///./test.db")
+
+    # Postgres-looking URL strings fail immediately via pytest.exit (no engine created)
+    with pytest.raises(pytest.exit.Exception, match="Refusing to run tests with non-SQLite"):
+        mod.verify_sqlite_only_urls(
+            "postgresql+psycopg2://user:pass@db.example.com:5432/prod",
+            "sqlite:///./test.db",
+        )
+    with pytest.raises(pytest.exit.Exception, match="Refusing to run tests with non-SQLite"):
+        mod.verify_sqlite_only_urls(
+            "sqlite:///./test.db",
+            "postgresql://user:pass@db.example.com/prod",
+        )
+
+
+def test_sheet_selector_a_list_import_sheets_metadata_and_zero_sql():
+    from sqlalchemy import event
+    from app.services.plan_import import list_import_sheets
+
+    content = _build_multi_sheet_workbook_bytes(active_index=1)  # Sep 2026 active
+
+    executed = []
+
+    def _count_sql(conn, cursor, statement, parameters, context, executemany):
+        executed.append(statement)
+
+    event.listen(engine, "before_cursor_execute", _count_sql)
+    try:
+        res = list_import_sheets(content)
+    finally:
+        event.remove(engine, "before_cursor_execute", _count_sql)
+
+    assert len(executed) == 0, f"list_import_sheets must execute 0 SQL queries, ran {len(executed)}"
+    assert res["active"] == "Sep 2026"
+    names = [s["name"] for s in res["sheets"]]
+    assert names == ["Aug 2026", "Sep 2026", "Plan Éàü 2026 ", "Notes"]
+
+    by_name = {s["name"]: s for s in res["sheets"]}
+    assert by_name["Aug 2026"] == {
+        "name": "Aug 2026",
+        "looks_like_plan": True,
+        "first_date": "2026-08-01",
+        "last_date": "2026-08-05",
+        "filled_cells": 3,
+    }
+    assert by_name["Sep 2026"] == {
+        "name": "Sep 2026",
+        "looks_like_plan": True,
+        "first_date": "2026-09-10",
+        "last_date": "2026-09-12",
+        "filled_cells": 2,
+    }
+    assert by_name["Plan Éàü 2026 "] == {
+        "name": "Plan Éàü 2026 ",
+        "looks_like_plan": True,
+        "first_date": "2026-10-01",
+        "last_date": "2026-10-01",
+        "filled_cells": 1,
+    }
+    assert by_name["Notes"] == {
+        "name": "Notes",
+        "looks_like_plan": False,
+        "first_date": None,
+        "last_date": None,
+        "filled_cells": 0,
+    }
+
+
+def test_sheet_selector_a2_active_hidden_falls_back_to_first_visible():
+    from app.services.plan_import import list_import_sheets
+
+    content = _build_multi_sheet_workbook_bytes(active_index=4)  # Hidden Plan active
+    res = list_import_sheets(content)
+    assert res["active"] == "Aug 2026"
+
+
+def test_sheet_selector_b_import_specific_sheet_only_matches_single_sheet():
+    from app.services.plan_import import execute_plan_import
+
+    multi_bytes = _build_multi_sheet_workbook_bytes(active_index=0)
+
+    # Single-sheet workbook equivalent to "Sep 2026"
+    wb_single = openpyxl.Workbook()
+    ws = wb_single.active
+    ws.title = "Sep 2026"
+    ws.append(["Planning Month", "September 2026", None])
+    ws.append(["Date", "Machine 1", "Machine 3"])
+    ws.append([date(2026, 9, 10), "20 Oz", None])
+    ws.append([date(2026, 9, 12), None, "G-22"])
+    buf_single = io.BytesIO()
+    wb_single.save(buf_single)
+    single_bytes = buf_single.getvalue()
+
+    db = SessionLocal()
+    try:
+        rep_single = execute_plan_import(db, single_bytes, dry_run=True, mode="skip")
+        rep_multi = execute_plan_import(db, multi_bytes, dry_run=False, mode="skip", sheet_name="Sep 2026")
+
+        assert rep_multi["sheet_name"] == "Sep 2026"
+        assert rep_multi["imported"] == rep_single["imported"] == 6  # M1: Sep 10-12 (3 trailing), M3: Sep 12-14 (3 trailing)
+        assert rep_multi["filled_days"] == rep_single["filled_days"] == 4
+        assert rep_multi["flagged"] == rep_single["flagged"] == 0
+        assert rep_multi["imported_from"] == "2026-09-10"
+        assert rep_multi["imported_to"] == "2026-09-14"
+
+        rows = db.query(ProductionJob).order_by(ProductionJob.machine_no, ProductionJob.plan_date).all()
+        assert len(rows) == 6
+        assert all(r.plan_date.month == 9 and r.plan_date.year == 2026 for r in rows)
+        assert set((r.machine_no, r.bottle_id) for r in rows) == {(1, 103), (3, 102)}
+    finally:
+        db.close()
+
+
+def test_sheet_selector_c_default_imports_active_sheet_backward_compatible():
+    from fastapi import UploadFile
+    from app.api.production.jobs import import_planning_excel
+
+    content = _build_multi_sheet_workbook_bytes(active_index=1)  # "Sep 2026" is active
+    db = SessionLocal()
+    try:
+        # Omit sheet_name completely to verify direct Python call / Form(None) compatibility
+        rep = import_planning_excel(
+            file=UploadFile(filename="multi.xlsx", file=io.BytesIO(content)),
+            dry_run=False,
+            mode="skip",
+            db=db,
+            _user=test_user,
+        )
+        assert rep["sheet_name"] == "Sep 2026"
+        rows = db.query(ProductionJob).all()
+        assert len(rows) == 6
+        assert all(r.plan_date.month == 9 for r in rows)
+    finally:
+        db.close()
+
+
+def test_sheet_selector_d_exact_match_unknown_case_and_unicode_spaces():
+    from fastapi import UploadFile, HTTPException
+    from app.api.production.jobs import import_planning_excel
+
+    content = _build_multi_sheet_workbook_bytes(active_index=0)
+    db = SessionLocal()
+    try:
+        # Unknown name, wrong case, and missing trailing space must all return 400 and write nothing
+        for bad_name in ["Does Not Exist", "sep 2026", "Plan Éàü 2026", "Hidden Plan", ""]:
+            with pytest.raises(HTTPException) as exc:
+                import_planning_excel(
+                    file=UploadFile(filename="multi.xlsx", file=io.BytesIO(content)),
+                    sheet_name=bad_name,
+                    dry_run=False,
+                    mode="skip",
+                    db=db,
+                    _user=test_user,
+                )
+            assert exc.value.status_code == 400
+            assert f"Sheet '{bad_name}' was not found in this file." in exc.value.detail
+
+        assert db.query(ProductionJob).count() == 0
+        assert db.query(JobMaster).count() == 0
+        assert db.query(MachineJobSequence).count() == 0
+
+        # Exact match with spaces, accents, and trailing space succeeds
+        rep = import_planning_excel(
+            file=UploadFile(filename="multi.xlsx", file=io.BytesIO(content)),
+            sheet_name="Plan Éàü 2026 ",
+            dry_run=False,
+            mode="skip",
+            db=db,
+            _user=test_user,
+        )
+        assert rep["sheet_name"] == "Plan Éàü 2026 "
+        assert rep["imported"] == 3  # Oct 1-3 trailing on M4
+        rows = db.query(ProductionJob).order_by(ProductionJob.plan_date).all()
+        assert [(r.plan_date, r.machine_no, r.bottle_id) for r in rows] == [
+            (date(2026, 10, 1), 4, 104),
+            (date(2026, 10, 2), 4, 104),
+            (date(2026, 10, 3), 4, 104),
+        ]
+    finally:
+        db.close()
+
+
+def test_sheet_selector_e_non_plan_sheet_returns_400_while_sheets_endpoint_lists_it():
+    from fastapi import UploadFile, HTTPException
+    from app.api.production.jobs import list_planning_excel_sheets, import_planning_excel
+
+    content = _build_multi_sheet_workbook_bytes(active_index=0)
+    sheets_res = list_planning_excel_sheets(
+        file=UploadFile(filename="multi.xlsx", file=io.BytesIO(content)),
+        _user=test_user,
+    )
+    notes_info = next(s for s in sheets_res["sheets"] if s["name"] == "Notes")
+    assert notes_info["looks_like_plan"] is False
+
+    db = SessionLocal()
+    try:
+        with pytest.raises(HTTPException) as exc:
+            import_planning_excel(
+                file=UploadFile(filename="multi.xlsx", file=io.BytesIO(content)),
+                sheet_name="Notes",
+                dry_run=False,
+                mode="skip",
+                db=db,
+                _user=test_user,
+            )
+        assert exc.value.status_code == 400
+        assert "Could not find 'Machine N' header cells" in exc.value.detail
+        assert db.query(ProductionJob).count() == 0
+    finally:
+        db.close()
+
+
+def test_sheet_selector_f_resolutions_for_other_sheet_ignored_with_warning():
+    from app.services.plan_import import execute_plan_import
+    from app.schemas.job import PlanImportResolution
+
+    wb = openpyxl.Workbook()
+    ws1 = wb.active
+    ws1.title = "Sheet One"
+    ws1.append(["Date", "Machine 1"])
+    ws1.append([date(2026, 8, 5), "Unknown Bottle S1"])
+
+    ws2 = wb.create_sheet("Sheet Two")
+    ws2.append(["Date", "Machine 1"])
+    ws2.append([date(2026, 8, 5), "G-22"])  # valid exact match on Sheet Two at same cell
+    ws2.append([date(2026, 8, 10), "100 Alpha Plain"])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    content = buf.getvalue()
+
+    db = SessionLocal()
+    try:
+        # Resolution meant for Sheet One's unmatched (2026-08-05, M1)
+        res = [PlanImportResolution(plan_date=date(2026, 8, 5), machine_no=1, bottle_id=101)]
+        rep = execute_plan_import(db, content, dry_run=False, mode="skip", resolutions=res, sheet_name="Sheet Two")
+        assert rep["sheet_name"] == "Sheet Two"
+        assert any("Ignored selection for 2026-08-05 Machine 1" in w for w in rep["warnings"])
+        # Aug 5-7 (trailing/long-gap? wait: Aug 5 -> Aug 10 has 4 empty days -> fills Aug 5-9 = 5d), Aug 10-12 = 3d
+        # Sheet Two imported G-22 (bottle_id 102) on Aug 5, NOT the resolved 101!
+        aug5 = db.query(ProductionJob).filter_by(plan_date=date(2026, 8, 5), machine_no=1).first()
+        assert aug5 is not None and aug5.bottle_id == 102
+    finally:
+        db.close()
+
+
+def test_sheet_selector_g_dry_run_constant_5_selects_and_skip_overwrite_preserved():
+    from sqlalchemy import event
+    from app.services.plan_import import execute_plan_import
+
+    content = _build_multi_sheet_workbook_bytes(active_index=0)
+    db = SessionLocal()
+    try:
+        # 1. Dry-run statement count with sheet_name="Aug 2026"
+        stmts = []
+
+        def _capture(conn, cursor, statement, parameters, context, executemany):
+            stmts.append(statement.strip())
+
+        event.listen(engine, "before_cursor_execute", _capture)
+        try:
+            dry = execute_plan_import(db, content, dry_run=True, mode="skip", sheet_name="Aug 2026")
+        finally:
+            event.remove(engine, "before_cursor_execute", _capture)
+
+        assert dry["sheet_name"] == "Aug 2026"
+        assert len(stmts) == 5, f"Expected 5 SELECT statements in dry_run, got {len(stmts)}: {stmts}"
+        assert all(s.upper().startswith("SELECT") for s in stmts)
+        assert db.query(ProductionJob).count() == 0
+
+        # 2. Import "Aug 2026" with skip: M1 Aug 1-4 (4d), Aug 5-7 (3d); M2 Aug 2-4 (3d) => 10 rows, 3 ids
+        res_aug = execute_plan_import(db, content, dry_run=False, mode="skip", sheet_name="Aug 2026")
+        assert res_aug["imported"] == 10
+        assert res_aug["filled_days"] == 7
+        assert db.query(JobMaster).count() == 3
+
+        # 3. Build another workbook overriding Aug 2026 M2 Aug 2 with a different bottle (105 "100 Alpha@60")
+        wb_over = openpyxl.Workbook()
+        ws_o = wb_over.active
+        ws_o.title = "Aug Overwrite"
+        ws_o.append(["Date", "Machine 2"])
+        ws_o.append([date(2026, 8, 2), "100 Alpha@60"])
+        buf_o = io.BytesIO()
+        wb_over.save(buf_o)
+
+        # mode="skip" skips the whole span
+        res_skip = execute_plan_import(db, buf_o.getvalue(), dry_run=False, mode="skip", sheet_name="Aug Overwrite")
+        assert res_skip["skipped_existing"] == 3
+        assert res_skip["imported"] == 0
+
+        # mode="overwrite" replaces the 3 days and updates bottle_id to 105
+        res_ov = execute_plan_import(db, buf_o.getvalue(), dry_run=False, mode="overwrite", sheet_name="Aug Overwrite")
+        assert res_ov["sheet_name"] == "Aug Overwrite"
+        assert res_ov["overwritten_days"] == 3
+        m2_aug2 = db.query(ProductionJob).filter_by(plan_date=date(2026, 8, 2), machine_no=2).first()
+        assert m2_aug2 is not None and m2_aug2.bottle_id == 105
+    finally:
+        db.close()
+
+
+def test_sheet_selector_h_endpoint_validation_and_rbac(monkeypatch):
+    from fastapi import UploadFile, HTTPException
+    from app.api.production.jobs import list_planning_excel_sheets, router as jobs_router
+
+    # 1. Non-.xlsx rejected (400)
+    with pytest.raises(HTTPException) as exc1:
+        list_planning_excel_sheets(
+            file=UploadFile(filename="plan.csv", file=io.BytesIO(b"a,b\n")),
+            _user=test_user,
+        )
+    assert exc1.value.status_code == 400
+    assert "Only .xlsx files are supported" in exc1.value.detail
+
+    # 2. > 5 MB rejected (400)
+    with pytest.raises(HTTPException) as exc2:
+        list_planning_excel_sheets(
+            file=UploadFile(filename="huge.xlsx", file=io.BytesIO(b"0" * (5 * 1024 * 1024 + 10))),
+            _user=test_user,
+        )
+    assert exc2.value.status_code == 400
+    assert "File size exceeds" in exc2.value.detail
+
+    # 3. Malformed .xlsx rejected (400)
+    with pytest.raises(HTTPException) as exc3:
+        list_planning_excel_sheets(
+            file=UploadFile(filename="bad.xlsx", file=io.BytesIO(b"not an excel zip")),
+            _user=test_user,
+        )
+    assert exc3.value.status_code == 400
+    assert "Failed to read Excel workbook" in exc3.value.detail
+
+    # 4. Route uses require_module_edit dependency & Viewer gets 403
+    sheets_route = next(
+        r for r in jobs_router.routes if getattr(r, "endpoint", None) is list_planning_excel_sheets
+    )
+    assert len(sheets_route.dependant.dependencies) == 1
+
+    viewer_user = AuthUser(
+        employee_id="VIEWER_SHEETS",
+        employee_name="Viewer",
+        email="viewer2@vitrum.com",
+        password="hash",
+        is_active=True,
+    )
+    monkeypatch.setattr(
+        perms_module,
+        "load_permissions",
+        lambda emp_id, db: {MODULE_PRODUCTION_PLANNING: {"read": True, "edit": False}},
+    )
+    check_fn = perms_module.require_module_edit(MODULE_PRODUCTION_PLANNING)
+    db = SessionLocal()
+    try:
+        with pytest.raises(perms_module.HTTPException) as exc4:
+            check_fn(user=viewer_user, db=db)
+        assert exc4.value.status_code == 403
+        assert "edit access to Production Planning is required" in exc4.value.detail
+    finally:
+        db.close()
+
+
+def test_sheet_selector_i_regression_original_routes():
+    from app.api.production.jobs import create_job, create_jobs_bulk
+    from app.schemas.job import ProductionJobCreate, ProductionJobBulkRequest, ExtendJobRequest
+
+    db = SessionLocal()
+    try:
+        nxt = get_next_job_id(machine_no=1, db=db, _user=test_user)
+        assert nxt["job_id"] == 101
+
+        res = reserve_next_job_id(machine_no=1, db=db, _user=test_user)
+        assert res["job_id"] == 101
+
+        job1 = create_job(
+            db=db,
+            job_in=ProductionJobCreate(
+                plan_date=date(2026, 8, 1),
+                machine_no=1,
+                start_time=datetime(2026, 8, 1, 7, 0),
+                bottle_id=101,
+                section=8,
+                weight=Decimal("150.00"),
+                speeds=Decimal("120.00"),
+            ),
+            _user=test_user,
+        )
+        assert job1.job_id == 102
+
+        bulk = create_jobs_bulk(
+            db=db,
+            bulk_in=ProductionJobBulkRequest(
+                jobs=[
+                    ProductionJobCreate(
+                        plan_date=date(2026, 8, 2),
+                        machine_no=1,
+                        start_time=datetime(2026, 8, 2, 7, 0),
+                        bottle_id=102,
+                        section=8,
+                        weight=Decimal("180.00"),
+                        speeds=Decimal("110.00"),
+                        status="Planned",
+                    )
+                ]
+            ),
+            _user=test_user,
+        )
+        assert len(bulk) == 1 and bulk[0]["job_id"] == 103
+
+        ext = extend_job(
+            req=ExtendJobRequest(
+                job_id=103,
+                plan_date=date(2026, 8, 2),
+                machine_no=1,
+                start_time=datetime(2026, 8, 2, 7, 0),
+                days=1,
+            ),
+            db=db,
+            _user=test_user,
+        )
+        assert len(ext) == 2 and any(r.plan_date == date(2026, 8, 3) and r.job_id == 103 for r in ext)
+
+        delete_job(
+            plan_date="2026-08-03",
+            machine_no=1,
+            start_time="07:00",
+            job_id=103,
+            db=db,
+            _user=test_user,
+        )
+        assert db.query(ProductionJob).filter_by(plan_date=date(2026, 8, 3), machine_no=1, job_id=103).first() is None
+    finally:
+        db.close()
+
+
+
 
 
 

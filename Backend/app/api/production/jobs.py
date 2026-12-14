@@ -31,8 +31,9 @@ from app.schemas.job import (
     PlanImportResponse,
     PlanImportResolution,
     PlanImportFlagsResponse,
+    PlanImportSheetsResponse,
 )
-from app.services.plan_import import execute_plan_import
+from app.services.plan_import import execute_plan_import, list_import_sheets
 from app.api.permissions import (
     require_module_read,
     require_module_edit,
@@ -895,10 +896,44 @@ def delete_jobs_bulk(
     return {"deleted": deleted}
 
 
+@router.post("/import/sheets/", response_model=PlanImportSheetsResponse)
+def list_planning_excel_sheets(
+    file: UploadFile = File(...),
+    _user: AuthUser = Depends(require_module_edit(MODULE_PRODUCTION_PLANNING)),
+):
+    """
+    List all visible worksheets in an uploaded Excel (.xlsx) workbook with metadata.
+    Performs zero database access. Protected by RBAC (Viewer gets 403).
+    """
+    if not file.filename or not file.filename.lower().endswith(".xlsx"):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid file type. Only .xlsx files are supported.",
+        )
+
+    content = file.file.read()
+    max_size = 5 * 1024 * 1024  # 5 MB
+    if len(content) > max_size:
+        raise HTTPException(
+            status_code=400,
+            detail=f"File size exceeds the 5 MB limit (received {len(content)} bytes).",
+        )
+
+    try:
+        return list_import_sheets(content)
+    except HTTPException:
+        raise
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to read Excel sheets: {str(exc)}")
+
+
 @router.post("/import/", response_model=PlanImportResponse)
 def import_planning_excel(
     file: UploadFile = File(...),
     resolutions: Optional[str] = Form(None, description="Optional JSON string of cell resolutions: [{'plan_date': 'YYYY-MM-DD', 'machine_no': int, 'bottle_id': int}]"),
+    sheet_name: Optional[str] = Form(None, description="Optional visible worksheet name to import"),
     dry_run: bool = Query(True, description="When true, parse and validate only without saving to DB"),
     mode: str = Query("skip", pattern="^(skip|overwrite)$", description="Handling of existing jobs: 'skip' or 'overwrite'"),
     db: Session = Depends(get_db),
@@ -949,9 +984,17 @@ def import_planning_excel(
                 except Exception as e:
                     raise HTTPException(status_code=422, detail=f"Malformed resolution item: {str(e)}")
 
+    # Normalize FastAPI Form(None) default when invoked directly in unit tests
+    resolved_sheet_name = sheet_name if isinstance(sheet_name, str) else getattr(sheet_name, "default", None)
+
     try:
         report = execute_plan_import(
-            db, content, dry_run=dry_run, mode=mode, resolutions=parsed_resolutions
+            db,
+            content,
+            dry_run=dry_run,
+            mode=mode,
+            resolutions=parsed_resolutions,
+            sheet_name=resolved_sheet_name,
         )
         return report
     except HTTPException:
