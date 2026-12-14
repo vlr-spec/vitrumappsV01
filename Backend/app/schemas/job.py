@@ -91,6 +91,19 @@ class PlanImportResolution(BaseModel):
     bottle_id: int
 
 
+class PlanImportSheetInfo(BaseModel):
+    name: str
+    looks_like_plan: bool
+    first_date: Optional[str] = None
+    last_date: Optional[str] = None
+    filled_cells: int = 0
+
+
+class PlanImportSheetsResponse(BaseModel):
+    sheets: List[PlanImportSheetInfo]
+    active: str
+
+
 class PlanImportResponse(BaseModel):
     dry_run: bool
     imported: int
@@ -103,6 +116,7 @@ class PlanImportResponse(BaseModel):
     warnings: List[str]
     imported_from: Optional[str] = None
     imported_to: Optional[str] = None
+    sheet_name: Optional[str] = None
 
 
 class PlanImportFlagsResponse(BaseModel):

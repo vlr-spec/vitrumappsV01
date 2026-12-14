@@ -18,6 +18,7 @@ import {
   PlanImportReport,
   PlanImportFlagCell,
   PlanImportResolutionPayload,
+  PlanImportSheetInfo,
   BottleSuggestion,
 } from '../../services/planningRepository';
 import { useERP } from '../../context/ERPContext';
@@ -59,6 +60,10 @@ export function ImportPlanModal({
 }: ImportPlanModalProps) {
   const { reloadJobsForWindow, reloadFlags, fromDate, toDate } = useERP();
   const [mode, setMode] = useState<'skip' | 'overwrite'>('skip');
+  const [sheets, setSheets] = useState<PlanImportSheetInfo[]>([]);
+  const [selectedSheetName, setSelectedSheetName] = useState<string | null>(null);
+  const [isLoadingSheets, setIsLoadingSheets] = useState(false);
+  const [sheetFallbackNote, setSheetFallbackNote] = useState<string | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isRechecking, setIsRechecking] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -67,7 +72,7 @@ export function ImportPlanModal({
 
   // Resolutions map: `${plan_date}|${machine_no}` -> bottle_id
   const [resolutions, setResolutions] = useState<Record<string, number>>({});
-  // Preserve full list of flagged cells from the initial parse of this file
+  // Preserve full list of flagged cells from the initial parse of the selected sheet
   const [allFlaggedCells, setAllFlaggedCells] = useState<PlanImportFlagCell[]>([]);
 
   // Searchable dropdown state for "Other bottle…"
@@ -77,7 +82,10 @@ export function ImportPlanModal({
   const modalRef = useRef<HTMLDivElement>(null);
   const reqSeqRef = useRef<number>(0);
   const previewAbortControllerRef = useRef<AbortController | null>(null);
+  const sheetsAbortControllerRef = useRef<AbortController | null>(null);
+  const lastPreviewSheetRef = useRef<string | null>(null);
   const isFirstRun = useRef<boolean>(true);
+  const skipNextResEffectRef = useRef<boolean>(false);
 
   // Cached master bottle list
   const allMasterBottles = useMemo(() => {
@@ -114,7 +122,9 @@ export function ImportPlanModal({
       targetFile: File,
       selectedMode: 'skip' | 'overwrite',
       currentResolutions: Record<string, number>,
-      isInitial: boolean = false
+      isInitial: boolean = false,
+      targetSheetName: string | null = null,
+      replaceFlaggedCells: boolean = false
     ) => {
       const seq = ++reqSeqRef.current;
       if (previewAbortControllerRef.current) {
@@ -143,13 +153,16 @@ export function ImportPlanModal({
           true,
           selectedMode,
           resolutionPayload,
-          controller.signal
+          controller.signal,
+          120000,
+          targetSheetName
         );
 
         if (seq !== reqSeqRef.current || controller.signal.aborted) return;
 
+        lastPreviewSheetRef.current = targetSheetName ?? res.sheet_name ?? null;
         setReport(res);
-        if (isInitial || allFlaggedCells.length === 0) {
+        if (isInitial || replaceFlaggedCells) {
           setAllFlaggedCells(res.flagged_cells || []);
         }
       } catch (err) {
@@ -166,46 +179,113 @@ export function ImportPlanModal({
         }
       }
     },
-    [allFlaggedCells.length]
+    []
   );
 
-  // When modal opens or file changes, reset mode and resolutions and trigger initial dry run
+  // When modal opens or file changes, list sheets first and trigger initial dry run
   useEffect(() => {
     if (isOpen && file) {
+      if (sheetsAbortControllerRef.current) {
+        sheetsAbortControllerRef.current.abort();
+      }
+      if (previewAbortControllerRef.current) {
+        previewAbortControllerRef.current.abort();
+      }
+
+      const sheetsController = new AbortController();
+      sheetsAbortControllerRef.current = sheetsController;
+
       setMode('skip');
       setResolutions({});
       setAllFlaggedCells([]);
       setOpenDropdownKey(null);
       setDropdownSearch('');
-      isFirstRun.current = true;
-      executeDryRun(file, 'skip', {}, true);
-    } else {
+      setSheets([]);
+      setSelectedSheetName(null);
+      setSheetFallbackNote(null);
       setReport(null);
       setError(null);
+      setIsLoadingSheets(true);
+      setIsAnalyzing(true);
+      lastPreviewSheetRef.current = null;
+      isFirstRun.current = true;
+      skipNextResEffectRef.current = false;
+
+      (async () => {
+        try {
+          const sheetsRes = await planningRepository.listImportSheets(file, sheetsController.signal);
+          if (sheetsController.signal.aborted) return;
+
+          const list = sheetsRes.sheets || [];
+          setSheets(list);
+          setIsLoadingSheets(false);
+
+          const activeItem = list.find(s => s.name === sheetsRes.active);
+          let defaultSheet: string | null = null;
+          if (activeItem && activeItem.looks_like_plan) {
+            defaultSheet = activeItem.name;
+          } else {
+            const firstPlan = list.find(s => s.looks_like_plan);
+            defaultSheet = firstPlan ? firstPlan.name : (sheetsRes.active || list[0]?.name || null);
+          }
+
+          setSelectedSheetName(defaultSheet);
+          executeDryRun(file, 'skip', {}, true, defaultSheet, true);
+        } catch {
+          if (sheetsController.signal.aborted) return;
+          setIsLoadingSheets(false);
+          setSheets([]);
+          setSelectedSheetName(null);
+          setSheetFallbackNote("Could not load sheet list; importing the workbook's active sheet.");
+          executeDryRun(file, 'skip', {}, true, null, true);
+        }
+      })();
+
+      return () => {
+        sheetsController.abort();
+      };
+    } else {
+      if (sheetsAbortControllerRef.current) {
+        sheetsAbortControllerRef.current.abort();
+      }
+      if (previewAbortControllerRef.current) {
+        previewAbortControllerRef.current.abort();
+      }
+      setReport(null);
+      setError(null);
+      setIsLoadingSheets(false);
       setIsAnalyzing(false);
       setIsSubmitting(false);
       setIsRechecking(false);
+      setSheets([]);
+      setSelectedSheetName(null);
+      setSheetFallbackNote(null);
       setResolutions({});
       setAllFlaggedCells([]);
       setOpenDropdownKey(null);
       setDropdownSearch('');
+      lastPreviewSheetRef.current = null;
     }
-  }, [isOpen, file]);
+  }, [isOpen, file, executeDryRun]);
 
-  // Debounced re-check when resolutions or mode changes (skipping initial dry run)
+  // Debounced re-check when resolutions change (skipping initial dry run and explicit sheet resets)
   useEffect(() => {
     if (!isOpen || !file) return;
     if (isFirstRun.current) {
       isFirstRun.current = false;
       return;
     }
+    if (skipNextResEffectRef.current) {
+      skipNextResEffectRef.current = false;
+      return;
+    }
 
     const timer = setTimeout(() => {
-      executeDryRun(file, mode, resolutions, false);
+      executeDryRun(file, mode, resolutions, false, selectedSheetName, false);
     }, 300);
 
     return () => clearTimeout(timer);
-  }, [resolutions, mode, file, isOpen, executeDryRun]);
+  }, [resolutions, file, isOpen, mode, selectedSheetName, executeDryRun]);
 
   // Handle Esc key to close modal
   useEffect(() => {
@@ -234,7 +314,20 @@ export function ImportPlanModal({
   const handleModeChange = (newMode: 'skip' | 'overwrite') => {
     if (newMode === mode || isAnalyzing || isSubmitting || !file) return;
     setMode(newMode);
-    executeDryRun(file, newMode, resolutions, false);
+    executeDryRun(file, newMode, resolutions, false, selectedSheetName, false);
+  };
+
+  const handleSheetChange = (newSheetName: string) => {
+    if (newSheetName === selectedSheetName || isSubmitting || !file) return;
+    if (Object.keys(resolutions).length > 0) {
+      skipNextResEffectRef.current = true;
+    }
+    setSelectedSheetName(newSheetName);
+    setResolutions({});
+    setAllFlaggedCells([]);
+    setOpenDropdownKey(null);
+    setDropdownSearch('');
+    executeDryRun(file, mode, {}, false, newSheetName, true);
   };
 
   const handleToggleSuggestion = (plan_date: string, machine_no: number, bottleId: number | null) => {
@@ -270,6 +363,9 @@ export function ImportPlanModal({
 
   const handleClose = () => {
     if (isSubmitting) return;
+    if (sheetsAbortControllerRef.current) {
+      sheetsAbortControllerRef.current.abort();
+    }
     if (previewAbortControllerRef.current) {
       previewAbortControllerRef.current.abort();
     }
@@ -291,11 +387,15 @@ export function ImportPlanModal({
         const [plan_date, mStr] = key.split('|');
         return { plan_date, machine_no: Number(mStr), bottle_id };
       });
+      const sheetToImport = lastPreviewSheetRef.current ?? selectedSheetName;
       const finalReport = await planningRepository.importPlanExcel(
         file,
         false,
         mode,
-        resolutionPayload
+        resolutionPayload,
+        undefined,
+        120000,
+        sheetToImport
       );
       if (onSuccess) onSuccess(finalReport);
       if (onImportSuccess) onImportSuccess(finalReport);
@@ -345,6 +445,9 @@ export function ImportPlanModal({
               </h3>
               <p className="text-xs text-gray-500 font-mono mt-0.5 truncate max-w-md">
                 {file.name} ({(file.size / 1024).toFixed(1)} KB)
+                {(selectedSheetName || report?.sheet_name)
+                  ? `  -  Sheet: ${selectedSheetName || report?.sheet_name}`
+                  : ''}
               </p>
             </div>
           </div>
@@ -360,7 +463,76 @@ export function ImportPlanModal({
         </div>
 
         {/* Modal Body */}
-        <div className="px-6 py-5 overflow-y-auto space-y-5 flex-1">
+        <div
+          className="px-6 py-5 overflow-y-auto space-y-5 flex-1"
+          aria-busy={isLoadingSheets || isAnalyzing || isRechecking || isSubmitting}
+        >
+          {/* Non-blocking Sheet List Fallback Note */}
+          {sheetFallbackNote && (
+            <div className="flex items-start gap-2.5 p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-amber-800 text-xs">
+              <AlertTriangle size={14} className="text-amber-600 shrink-0 mt-0.5" />
+              <span>{sheetFallbackNote}</span>
+            </div>
+          )}
+
+          {/* Sheet Loading Indicator */}
+          {isLoadingSheets && (
+            <div className="flex items-center gap-2 text-xs text-gray-600 bg-gray-50 px-3 py-2 rounded-md border border-gray-200">
+              <Loader2 size={13} className="animate-spin text-blue-600" />
+              <span>Reading workbook sheets...</span>
+            </div>
+          )}
+
+          {/* Sheet Selector (multi-sheet) or Single Sheet Info */}
+          {!isLoadingSheets && sheets.length > 1 && (
+            <div className="bg-gray-50 border border-gray-200 rounded-lg p-3">
+              <div className="flex items-center justify-between mb-1">
+                <label
+                  htmlFor="import-sheet-select"
+                  className="block text-xs font-semibold text-gray-700"
+                >
+                  Sheet to import
+                </label>
+                {isRechecking && (
+                  <span className="flex items-center gap-1 text-[11px] text-blue-600">
+                    <Loader2 size={11} className="animate-spin" />
+                    Updating preview...
+                  </span>
+                )}
+              </div>
+              <select
+                id="import-sheet-select"
+                value={selectedSheetName ?? ''}
+                onChange={e => handleSheetChange(e.target.value)}
+                disabled={isSubmitting}
+                className="w-full px-2.5 py-1.5 text-xs bg-white border border-gray-300 rounded-md text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 disabled:opacity-60"
+              >
+                {sheets.map(s => {
+                  const datePart =
+                    s.first_date && s.last_date
+                      ? `  (${s.first_date} to ${s.last_date})`
+                      : s.first_date
+                      ? `  (${s.first_date})`
+                      : '';
+                  const nonPlanPart = !s.looks_like_plan ? " - no 'Machine' header found" : '';
+                  return (
+                    <option key={s.name} value={s.name}>
+                      {`${s.name}${datePart}${nonPlanPart}`}
+                    </option>
+                  );
+                })}
+              </select>
+              <p className="mt-1 text-[11px] text-gray-500">
+                This file has {sheets.length} sheets. Only the selected sheet is imported.
+              </p>
+            </div>
+          )}
+          {!isLoadingSheets && sheets.length === 1 && (
+            <div className="text-xs text-gray-700 font-medium bg-gray-50 px-3 py-2 rounded-md border border-gray-200">
+              Sheet: <strong>{sheets[0].name}</strong>
+            </div>
+          )}
+
           {/* Error Message */}
           {error && (
             <div className="flex items-start gap-3 p-3.5 bg-red-50 border border-red-200 rounded-lg text-red-800 text-xs">
@@ -370,7 +542,7 @@ export function ImportPlanModal({
                 <p className="mt-0.5">{error}</p>
                 <button
                   type="button"
-                  onClick={() => executeDryRun(file, mode, resolutions, true)}
+                  onClick={() => executeDryRun(file, mode, resolutions, false, selectedSheetName, false)}
                   disabled={isAnalyzing || isRechecking}
                   className="mt-2 text-xs font-semibold text-red-700 underline hover:text-red-900"
                 >
@@ -391,11 +563,11 @@ export function ImportPlanModal({
           {/* Analysis Report */}
           {!isAnalyzing && report && (
             <>
-              {/* File Date Range */}
+              {/* Sheet Date Range */}
               {report.imported_from && report.imported_to && (
                 <div className="text-xs text-gray-600 font-medium flex items-center gap-1.5 bg-gray-50 px-3 py-2 rounded-md border border-gray-200">
                   <Calendar size={13} className="text-gray-500" />
-                  <span>Dates in this file: <strong>{report.imported_from}</strong> to <strong>{report.imported_to}</strong></span>
+                  <span>Dates in this sheet: <strong>{report.imported_from}</strong> to <strong>{report.imported_to}</strong></span>
                 </div>
               )}
 

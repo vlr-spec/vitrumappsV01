@@ -21,12 +21,11 @@ The Vitrum Glass application is an enterprise production-planning ERP specialize
 
 ### Core Capabilities
 - **Executive Performance Dashboard**: Real-time KPI summaries (actual vs planned production, gross tonnage draw, weight efficiency % WT EFF, pieces efficiency %, variance), interactive multi-machine bar charts, machine draw breakdown, hourly timelines, and print-isolated reporting views.
-- **Production Schedule Planning**: Multi-machine calendar scheduling, forward-cascading schedule adjustments, automatic changeover calculation, cumulative good bottle projections, and batch persistence with optimistic concurrency.
-- **Master Data Management**: Machine master configurations (Machines 1–4, Double/Triple Gob, maximum sections), bottle master specifications (catalog names, shared bottle weights), machine-specific section speed calibrations, packaging master specifications (`packaging_master` codes and descriptions), and factory holiday management.
-- **Quality Control (HPR)**: Hourly inspection registers, three-tier defect categorization (Critical, Major, Minor), weight distribution tracking (Front, Middle, Rear, Average), Weight Efficiency (% WT EFF), dual packaging configuration (TYPE 1 and TYPE 2: Pack Type, Pack Size, Cartons) with automated combined bottle math, and shift assignment logging. Supports per-shift Lehr Out Time tracking (0–119 minutes) with shift-lock protection, cross-shift/cross-midnight timeline carry-in, pre-9 AM carry-in split row insertion, continuous dual timelines (Production Timeline vs Packing Timeline) with an interactive visibility toggle button (`showProductionTimeline`, default hidden) integrated directly inside the lock column header cell, zero-schema timestamp duration encoding, uncapped actual efficiency reporting with one-decimal precision (`0.0%`), day totals for Statistical Quality Control (SQC), QC Hold quantities, and defect counts (NUM) across grid footers, multi-page landscape PDF exports with single-machine pagination (`addPage()`), and Excel export producing an `.xlsx` workbook containing four dedicated worksheets (`Machine 1` through `Machine 4`) mirroring the PDF styling.
-- **Re-Packing ERP Module (`numbering-SQC-QC-Hold`)**: Dedicated re-sorting and re-packing registers with database-backed persistence in schema `sqc` for both NUMBERING and SQC/QC HOLD workflows. Features 13-column grids, standardized Pack Size, dynamic job-anchored row insertion/removal (`+`/`-`), custom 12-hour floating time picker with shift-enforced hour constraints and 24-hour parsing fallback, GOB/mould/section tracking, employee master dropdowns for Checker Name and QA-Shift Executive, job-scoped pack type resolution, and fast date-keyed caching. Enforces strict schema conformity (`defective_bottles` is excluded from NUMBERING while retained in SQC/QC HOLD), strict backend rejection of bottle names in `job_id`, and full parent job/bottle ID inheritance on dynamically added extra rows.
-- **Reports Module (`ProductionReportModule`)**: Dedicated top-level reporting application module accessible from the main navigation sidebar (icon `FileBarChart`) and hash route `#reports`. Consolidates plant-wide reporting with two primary formats: a 17-column **Numbering Report** (pallet-sorting register) and the live **SQC / QC HOLD (QA-F-10) Non-Conforming Materials Report** aggregated from `repackingRepository` data by machine (1..4), job/bottle, shift, lot, and pack size, with automated carton and loose bottle quantity math, defect deduplication, Machinewise Bird Swing tracking sub-table, QC Hold quarantine log, QA sign-off signature blocks, branded Excel export (`.xlsx`), and print-isolated A4 landscape output. Registered in `APP_MODULES` and `STATIC_MODULE_NAMES`.
-- **Reporting & Exporting**: Branded executive export generation for daily schedules, bottle catalogs, and inspection records to Excel and PDF formats. Includes Machine Wise Production and Efficiency reports (`QualityReport`) and Multi-Machine Performance Reports (`AllMachineReport`) with timeline-accurate runtime and efficiency calculations, job-scoped remark isolation (preventing remarks from leaking across jobs on the same machine), minute-granular period start tracking, authoritative stored piece efficiency prioritization, centered Shift-Wise efficiency reporting with machine averages, machine-level subtotals with total runtime minutes, bottle row-wise overall efficiency calculation, and interactive total row visibility toggling.
+- **Production Schedule Planning**: Multi-machine calendar scheduling, forward-cascading schedule adjustments, automatic changeover calculation, cumulative good bottle projections, batch persistence with optimistic concurrency, and an **Excel Production Plan Import** workflow (`ImportPlanModal.tsx`, `POST /api/production/jobs/import/`) with dry-run validation, fuzzy bottle matching, interactive cell resolution, automatic gap-filling with trailing/long-gap capping (`TRAILING_SPAN_DAYS = 3`, `LONG_GAP_EMPTY_ROWS = 10`), fast set-based overwrite mode, and inline red grid highlighting for unresolved cells (`plan_import_flags`).
+- **Master Data Management**: Machine master configurations (Machines 1–4, Double/Triple Gob, maximum sections), bottle master specifications (catalog names, shared bottle weights, parent–child mappings via `ParentChildBottlePanel`), machine-specific section speed calibrations, packaging master specifications (`packaging_master` codes and descriptions), and factory holiday management.
+- **Quality Control (HPR) & Hot/Cold End Inspection**: Hourly inspection registers, dynamic open-category defect logging via `defectCategories.ts` (Critical, Major, Minor, Other, and future master categories), weight distribution tracking (Front, Middle, Rear, Average), Weight Efficiency (% WT EFF), triple packaging configuration (TYPE 1, TYPE 2, and independent echo/persist TYPE 3: Pack Type, Pack Size, Cartons), and shift assignment logging. Supports per-shift Lehr Out Time tracking (0–119 minutes) with shift-lock protection, cross-shift/cross-midnight timeline carry-in, pre-9 AM carry-in split row insertion, continuous dual timelines (Production Timeline vs Packing Timeline) with header visibility toggle (`showProductionTimeline`), zero-schema timestamp duration encoding, uncapped actual efficiency reporting, day totals (SQC/QC Hold/NUM), multi-page landscape PDF and 4-sheet Excel exports, Monthly Draw month selector & export, plus the **Hot & Cold Inspection** screen (`ColdandHotEndInspectionReport`, `MachineView`) for cavity/GOB defect visualization.
+- **Resorting & Re-Packing ERP Module (`ResortingModule` & `numbering-SQC-QC-Hold`)**: Dedicated re-sorting, inspection, and stock reconciliation registers backed by schema `sqc`: **Numbering**, **SQC / QC HOLD**, **Resorting Logs** (multi-day carry-forward logs for `sqc`, `qc`, `numbering`), **Repacking Entries** (`repacking_entries`), **PDI** (`pdi`), **Packing Conversions** (header + ordered waterfall conversion legs), and **Returned Stock / RFC** (`returned_stock_headers`, `returned_stock_defects`), alongside integrated QA-F-10, Numbering, and Disposal of Non-Conformity report exports and print layouts. Replaces the earlier standalone `ProductionReportModule` shell and is governed by `Quality Control` permissions via `SCREEN_MODULE_ALIASES`.
+- **Reporting & Exporting**: Branded executive export generation for daily schedules, bottle catalogs, and inspection records to Excel and PDF formats. Includes Machine Wise Production and Efficiency reports (`QualityReport`), Multi-Machine Performance Reports (`AllMachineReport`), and Daily Speed & Weight / Monthly Draw reports (`DailyMcSpeedWeightReport`) with timeline-accurate runtime and efficiency calculations, job-scoped remark isolation, minute-granular period start tracking, and interactive total row visibility toggling.
 - **Dynamic Access Control**: Database-backed permissions governing read and edit capabilities per employee across functional modules.
 
 ### Tech Stack
@@ -71,10 +70,10 @@ The application runs as a decoupled single-page application (SPA) communicating 
    - Connects to managed PostgreSQL using the `DATABASE_URL` environment variable.
 3. **Database Architecture**
    - Live PostgreSQL instances utilize four distinct schemas:
-     - `production`: Manufacturing schedule jobs, machines, bottles, configurations, holidays, and audit logs.
+     - `production`: Manufacturing schedule jobs, machines, bottles, configurations, holidays, Excel import flags (`plan_import_flags`), and audit logs.
      - `auth`: User authentication records, module catalog, and employee permissions.
      - `hpr`: Hourly production reports, shift assignments, packaging master, employee master, defect master, and quality inspection metrics.
-     - `sqc`: Statistical Quality Control and re-packing registers (`repacking_numbering`, `repacking_sqc_qc_hold`).
+     - `sqc`: Statistical Quality Control, repacking registers (`repacking_numbering`, `repacking_sqc_qc_hold`, `repacking_entries`), PDI (`pdi`), packing conversions (`packing_conversion_headers`, `packing_conversion_legs`), returned stock (`returned_stock_headers`, `returned_stock_defects`), and multi-day resorting logs (`sqc_resorting_logs`, `qc_hold_resorting_logs`, `numbering_resorting_logs`).
 
 ---
 
@@ -133,6 +132,8 @@ docker compose up --build
 | `DATABASE_URL` | Backend | PostgreSQL connection string | Yes | `postgresql://user:password@db-host:5432/dbname` (Defaults to `sqlite:///./vitrumglass.db`) |
 | `SESSION_IDLE_TIMEOUT_DAYS` | Backend | Inactivity window before an idle session token is invalidated | No | `30` (Default: `30`) |
 | `VITE_API_URL` | Frontend | Target backend API base URL | Yes | `https://api.example.com` (Default: `http://127.0.0.1:8000`) |
+
+*Env File Resolution*: `Settings` in [`Backend/app/core/config.py`](file:///d:/V10/production-planningV05/Backend/app/core/config.py) specifies `env_file=(".env", "Backend/.env")`, so running Uvicorn from either the repository root (`--app-dir Backend`) or `Backend/` resolves `Backend/.env` consistently.
 
 ### Database Connection Pooling (PostgreSQL Engine)
 For non-SQLite PostgreSQL connections, SQLAlchemy engine pooling in [`Backend/app/db/session.py`](file:///d:/V10/production-planningV05/Backend/app/db/session.py) is hardened against stale connections and connection drops:
@@ -248,6 +249,15 @@ Tables are mapped across three PostgreSQL schemas using SQLAlchemy models. When 
 - `holiday_date` (`Date`, **PK**, non-null)
 - `holiday_name` (`String(150)`, non-null)
 
+#### `production.plan_import_flags`
+*Unmatched or unconfigured Excel import cells highlighted in red on the planning grid.*
+- `id` (`BigInteger` / SQLite `Integer`, **PK**, auto-increment, index)
+- `plan_date` (`Date`, non-null)
+- `machine_no` (`Integer`, non-null)
+- `original_text` (`String(100)`, non-null) — *Raw bottle text from Excel.*
+- `created_at` (`DateTime`, server default `now()`)
+- **Constraints**: `uix_plan_import_flags_date_machine` unique on (`plan_date`, `machine_no`).
+
 ---
 
 ### Schema: `auth`
@@ -331,6 +341,9 @@ Tables are mapped across three PostgreSQL schemas using SQLAlchemy models. When 
 - `packing_category_2` (`String(100)`, nullable) — *TYPE 2 packaging category/type.*
 - `packing_size_2` (`Integer`, nullable) — *TYPE 2 pieces per pack.*
 - `cartons_2` (`Integer`, nullable) — *TYPE 2 carton count.*
+- `packing_category_3` (`String(100)`, nullable) — *TYPE 3 packaging category/type (independent echo/persist).*
+- `packing_size_3` (`Integer`, nullable) — *TYPE 3 pieces per pack.*
+- `cartons_3` (`Integer`, nullable) — *TYPE 3 carton count.*
 - `bottles_in_nos` (`Integer`, nullable) — *Total calculated bottles (`(packing_size * cartons) + (packing_size_2 * cartons_2)`).*
 - `efficiency_percent` (`Numeric(5,2)`, nullable)
 - `weight_efficiency` (`Numeric(10,2)`, nullable)
@@ -420,6 +433,54 @@ Tables are mapped across three PostgreSQL schemas using SQLAlchemy models. When 
 - `created_at` (`DateTime(timezone=True)`, server default `now()`)
 - `updated_at` (`DateTime(timezone=True)`, server default `now()`, on update `now()`)
 
+#### `sqc.repacking_entries`
+*Batch-keyed repacking input entries (`RepackingEntry`).*
+- `id` (`Text`, **PK**) — *UUID hex string generated by the API when omitted.*
+- `entry_id` (`String`, index, non-null) — *Groups multi-day rows under one logical entry.*
+- `entry_date` (`Date`, nullable)
+- `batch_id` (`Text`, nullable)
+- `bottle_id` (`Integer`, **FK** → `production.bottle_master.bottle_id`, nullable)
+- `pack_size` (`Integer`, nullable)
+- `pack_type` (`Text`, nullable)
+- `cartons` (`Integer`, nullable)
+- `bottles` (`Integer`, PostgreSQL `Computed("pack_size * cartons")`, nullable)
+- `resorting_date` (`Date`, nullable)
+- `ok_qty` (`Integer`, nullable)
+- `rejected` (`Integer`, nullable)
+- `balance` (`Integer`, PostgreSQL `Computed("cartons - ok_qty - rejected")`, nullable)
+- `remarks` (`Text`, nullable)
+- `status` (`Text`, nullable) — *`"pending"` or `"completed"`.*
+- `created_at` / `updated_at` (`DateTime(timezone=True)`)
+
+#### `sqc.pdi`
+*Pre-Dispatch Inspection (PDI) register rows (`PdiEntry`).*
+- `id` (`BigInteger` / SQLite `Integer`, `Identity(always=True)`, **PK**, index)
+- `entry_id` (`String`, index, non-null)
+- `pdi_date` (`Date`, non-null)
+- `batch_id` (`String`, nullable)
+- `bottle_id` (`Integer`, **FK** → `production.bottle_master.bottle_id`, nullable)
+- `pack_size` (`String`, nullable)
+- `pack_type` (`String`, nullable)
+- `cartons` (`Integer`, nullable), `bottles` (`Integer`, nullable), `resorting_date` (`Date`, nullable)
+- `ok_qty` (`Integer`, nullable), `rejected` (`Integer`, nullable), `balance` (`Integer`, nullable)
+- `remarks` (`Text`, nullable)
+- `status` (`String`, non-null, default `"Pending"`) — *CheckConstraint: `'Pending'` or `'Completed'`.*
+- `created_at` / `updated_at` (`DateTime(timezone=False)`)
+
+#### `sqc.packing_conversion_headers` & `sqc.packing_conversion_legs`
+*Multi-leg repacking conversion batches with generated totals and waterfall balances.*
+- **`packing_conversion_headers`**: `id` (`BigInteger`, **PK**), `entry_date`, `batch_id`, `bottle_id` (**FK** → `bottle_master`), `pack_size` (`> 0`), `pack_type`, `cartons` (`> 0`), `source_bottles` (`Computed("pack_size * cartons")`), `status` (`'pending'`|`'completed'`), `created_by`, `updated_by`, `created_at`, `updated_at`.
+- **`packing_conversion_legs`**: `id` (`BigInteger`, **PK**), `header_id` (**FK** → `packing_conversion_headers.id`, `CASCADE`), `leg_order` (`>= 1`, unique per `header_id`), `repack_size` (`> 0`), `repack_type`, `repack_cartons` (`>= 0`), `repack_bottles` (`Computed("repack_size * repack_cartons")`), `ok_bottles` (`>= 0`), `rejected_bottles` (`>= 0`), `balance_bottles` (`Computed("((repack_size * repack_cartons) - ok_bottles) - rejected_bottles")`), `remark`.
+
+#### `sqc.returned_stock_headers` & `sqc.returned_stock_defects`
+*Returned Stock (RFC) inspection headers and defect tags.*
+- **`returned_stock_headers`**: `id` (`BigInteger`, **PK**), `entry_id` (index, non-null), `entry_date`, `batch_id`, `bottle_id` (**FK** → `bottle_master`), `pack_size` (`> 0`), `pack_type`, `cartons` (`> 0`), `bottles` (`Computed("pack_size * cartons")`), `resorting_date`, `ok_cartons`, `rejected_cartons`, `balance_cartons` (`Computed("cartons - ok_cartons - rejected_cartons")`), `remarks`, `status` (`'pending'`|`'completed'`), `created_at`, `updated_at`.
+- **`returned_stock_defects`**: Composite **PK** (`header_id` **FK** → `returned_stock_headers.id` `CASCADE`, `defect_id` **FK** → `hpr.defect_master.defect_id` `RESTRICT`).
+
+#### `sqc.sqc_resorting_logs`, `sqc.qc_hold_resorting_logs`, `sqc.numbering_resorting_logs`
+*Multi-day continuation logs per sheet kind (`sqc`, `qc`, `numbering`).*
+- Columns: `id`, `source_key`, `depth` (`0` = parent, `>= 1` = continuation), `resorting_date`, `opening_packs`, `ok_qty`, `rejected`, `balance` (generated), `remarks`, `created_at`, `updated_at`. Unique on (`source_key`, `depth`).
+
 ---
 
 ## 6. API Reference & Conventions
@@ -473,7 +534,7 @@ Tables are mapped across three PostgreSQL schemas using SQLAlchemy models. When 
 
 #### Machines Router (`/api/production/machines`)
 - `GET /api/production/machines/`
-  - **Guard**: Read access to `Production Planning` or `Bottle Master`
+  - **Guard**: Read access to `Production Planning`, `Bottle Master`, or `Quality Control`
   - **Response**: `[ { "machine_no", "gob_type", "max_section" }, ... ]`
 - `POST /api/production/machines/`
   - **Guard**: Edit access to `Production Planning`
@@ -484,7 +545,7 @@ Tables are mapped across three PostgreSQL schemas using SQLAlchemy models. When 
 
 #### Products Router (`/api/production/products`)
 - `GET /api/production/products/bottles/`
-  - **Guard**: Read access to `Production Planning` or `Bottle Master`
+  - **Guard**: Read access to `Production Planning`, `Bottle Master`, or `Quality Control`
   - **Response**: `[ { "bottle_id", "bottle_name", "weight" }, ... ]`
 - `POST /api/production/products/bottles/`
   - **Guard**: Edit access to `Bottle Master`
@@ -493,7 +554,7 @@ Tables are mapped across three PostgreSQL schemas using SQLAlchemy models. When 
   - **Guard**: Edit access to `Bottle Master`
   - **Body**: `{ "bottle_name", "weight": optional }`
 - `GET /api/production/products/configurations/`
-  - **Guard**: Read access to `Production Planning` or `Bottle Master`
+  - **Guard**: Read access to `Production Planning`, `Bottle Master`, or `Quality Control`
   - **Query**: `machine_no` (optional)
   - **Response**: `[ { "machine_no", "bottle_id", "section", "weight", "speeds" }, ... ]`
 - `POST /api/production/products/configurations/`
@@ -512,15 +573,15 @@ Tables are mapped across three PostgreSQL schemas using SQLAlchemy models. When 
 
 #### Jobs Router (`/api/production/jobs`)
 - `GET /api/production/jobs/`
-  - **Guard**: Read access to `Production Planning`
+  - **Guard**: Read access to `Production Planning` or `Quality Control`
   - **Query**: `from_date` (ISO date), `to_date` (ISO date), `machine_no`, `limit`, `order_by`
   - **Response**: Array of job objects with nested `packaging` collections.
 - `POST /api/production/jobs/`
   - **Guard**: Edit access to `Production Planning`
-  - **Body**: Single job object with `packaging` array. Upserts by schedule coordinate key.
+  - **Body**: Single job object with `packaging` array. Upserts by schedule coordinate key and clears matching `plan_import_flags`.
 - `POST /api/production/jobs/bulk/`
   - **Guard**: Edit access to `Production Planning`
-  - **Body**: `{ "jobs": [ ... ] }` (Atomic bulk upsert of jobs and packaging rows).
+  - **Body**: `{ "jobs": [ ... ] }` (Atomic bulk upsert of jobs and packaging rows; clears matching `plan_import_flags`).
 - `GET /api/production/jobs/next-id/{machine_no}`
   - **Guard**: Read access to `Production Planning`
   - **Response**: `{ "machine_no", "next_job_id" }`
@@ -530,15 +591,28 @@ Tables are mapped across three PostgreSQL schemas using SQLAlchemy models. When 
 - `POST /api/production/jobs/extend/`
   - **Guard**: Edit access to `Production Planning`
   - **Body**: `{ "plan_date", "machine_no", "start_time", "days" }`
-  - **Response**: Array of affected jobs shifted forward on the same machine.
+  - **Response**: Array of affected jobs shifted forward on the same machine (clears matching `plan_import_flags`).
 - `DELETE /api/production/jobs/{plan_date}/{machine_no}/{start_time}`
   - **Guard**: Edit access to `Production Planning`
   - **Query**: `job_id`, `section` (optional)
-  - **Response**: HTTP 204 No Content (shifts subsequent jobs backward to close schedule gap).
+  - **Response**: HTTP 204 No Content (shifts subsequent jobs backward to close schedule gap; clears matching `plan_import_flags`).
 - `POST /api/production/jobs/bulk-delete/`
   - **Guard**: Edit access to `Production Planning`
   - **Body**: `{ "items": [ { "plan_date", "machine_no", "start_time", "job_id", "section" }, ... ] }`
   - **Response**: `{ "ok": true, "deleted": <count> }`
+- `POST /api/production/jobs/import/`
+  - **Guard**: Edit access to `Production Planning`
+  - **Query**: `dry_run` (bool, default `true`), `mode` (`"skip"` | `"overwrite"`, default `"skip"`)
+  - **Body**: Multipart `.xlsx` `file` (`<= 5 MB`) and optional `resolutions` JSON string (`[{ "plan_date", "machine_no", "bottle_id" }]`).
+  - **Response**: `PlanImportResponse` (`dry_run`, `imported`, `filled_days`, `overwritten_days`, `skipped_existing`, `flagged`, `resolved`, `flagged_cells`, `warnings`, `imported_from`, `imported_to`).
+- `GET /api/production/jobs/flags/`
+  - **Guard**: Read access to `Production Planning`
+  - **Query**: `from_date`, `to_date`, `machine_no` (all optional)
+  - **Response**: `{ "flags": { "YYYY-MM-DD": { "<machine_no>": { "original_text": "..." } } } }`
+- `DELETE /api/production/jobs/flags/`
+  - **Guard**: Edit access to `Production Planning`
+  - **Query**: Mutually exclusive single-cell (`plan_date` + `machine_no`) or date-range (`from_date` + `to_date`)
+  - **Response**: `{ "deleted": <count> }`
 
 #### Audit Logs Router (`/api/production/audit-logs`)
 - `GET /api/production/audit-logs/`
@@ -548,7 +622,7 @@ Tables are mapped across three PostgreSQL schemas using SQLAlchemy models. When 
 
 #### Holidays Router (`/api/production/holidays`)
 - `GET /api/production/holidays/`
-  - **Guard**: Read access to `Holiday Master` or `Production Planning`
+  - **Guard**: Read access to `Holiday Master`, `Production Planning`, or `Quality Control`
   - **Response**: `[ { "holiday_date", "holiday_name" }, ... ]`
 - `POST /api/production/holidays/`
   - **Guard**: Edit access to `Holiday Master`
@@ -562,7 +636,7 @@ Tables are mapped across three PostgreSQL schemas using SQLAlchemy models. When 
 
 #### Packaging Master Router (`/api/production/packaging`)
 - `GET /api/production/packaging/`
-  - **Guard**: Read access to `Bottle Master` or `Holiday Master`
+  - **Guard**: Read access to `Bottle Master`, `Holiday Master`, or `Quality Control`
   - **Response**: Array of packaging masters `[ { "packaging_id", "packaging_code", "packaging_description" }, ... ]`.
 - `POST /api/production/packaging/`
   - **Guard**: Edit access to `Bottle Master` or `Holiday Master`
@@ -647,6 +721,42 @@ Tables are mapped across three PostgreSQL schemas using SQLAlchemy models. When 
   - **Guard**: Edit access to `Quality Control`
   - **Body**: Array of SQC/QC Hold entries `[ { ... }, ... ]`. Atomically saves and updates the full day's SQC/QC Hold entries.
   - **Response**: Array of committed `SqcQcHoldEntryResponse` objects.
+- `GET /api/production/repacking/entries`, `GET /entries/{entry_id}`, `POST /entries`, `POST /entries/save`, `PUT /PATCH /entries/{entry_id}`, `DELETE /entries/{entry_id}`, `DELETE /entries/by-entry/{batch_entry_id}`
+  - **Guard**: Read/Edit access to `Quality Control`
+  - **Purpose**: CRUD and batch-save endpoints for `sqc.repacking_entries` grouped by `entry_id`.
+
+#### Resorting Logs Router (`/api/production/repacking/resorting-logs`)
+- `GET /api/production/repacking/resorting-logs`
+  - **Guard**: Read access to `Quality Control`
+  - **Query**: `kind` (`"sqc"` | `"qc"` | `"numbering"`, optional)
+  - **Response**: `{ "sqc": [...], "qc": [...], "numbering": [...] }`
+- `POST /api/production/repacking/resorting-logs/save`
+  - **Guard**: Edit access to `Quality Control`
+  - **Body**: `{ "kind", "items": [ { "source_key", "depth", "resorting_date", "opening_packs", "ok_qty", "rejected", "remarks" } ] }` — Validates contiguous depths and opening/balance continuity, atomically upserting rows and pruning trailing orphans.
+
+#### Packing Conversions Router (`/api/production/repacking/packing-conversions`)
+- `GET /api/production/repacking/packing-conversions` & `GET /{conversion_id}`
+  - **Guard**: Read access to `Quality Control`
+  - **Query**: `entry_date`, `from_date`, `to_date`, `batch_id`, `bottle_id`, `pack_type`, `search`, `status`, `page`, `page_size`
+- `POST /`, `PUT /{conversion_id}`, `POST /{conversion_id}/legs`, `DELETE /{conversion_id}/legs/{leg_id}`, `PATCH /{conversion_id}/status`, `DELETE /{conversion_id}`
+  - **Guard**: Edit access to `Quality Control`
+  - **Purpose**: Full CRUD for multi-leg packing conversions with server-computed waterfall balances and `'pending'`/`'completed'` transition validation.
+
+#### Returned Stock Router (`/api/production/repacking/returned-stock`)
+- `GET /api/production/repacking/returned-stock` & `GET /{header_id}`
+  - **Guard**: Read access to `Quality Control`
+  - **Query**: `from_date`, `to_date`, `bottle_id`, `batch_id`, `defect_ids`, `search`, `status`, `page`, `page_size`
+- `POST /`, `POST /save`, `PUT /{header_id}`, `DELETE /{header_id}`, `DELETE /by-entry/{entry_id}`
+  - **Guard**: Edit access to `Quality Control`
+  - **Purpose**: CRUD and multi-day batch sync for `sqc.returned_stock_headers` and `sqc.returned_stock_defects`.
+
+#### PDI Router (`/api/production/repacking/pdi`)
+- `GET /api/production/repacking/pdi` & `GET /{pdi_id}`
+  - **Guard**: Read access to `Quality Control`
+  - **Query**: `from_date`, `to_date`, `bottle_id`, `batch_id`, `search`, `status`, `page`, `page_size`
+- `POST /`, `POST /save`, `PUT/PATCH /{pdi_id}`, `DELETE /{pdi_id}`, `DELETE /by-entry/{entry_id}`
+  - **Guard**: Edit access to `Quality Control`
+  - **Purpose**: CRUD and multi-day batch sync for `sqc.pdi`.
 
 ---
 
@@ -690,26 +800,28 @@ Source code is located under `src/`.
 ### Directory Architecture
 - `src/components/`
   - `dashboard/`: `DashboardModule` (Executive analytics dashboard: real-time KPI cards for Actual/Planned production, Variance, Weight Efficiency % WT EFF, Pieces EFF%, and Total Draw; Recharts comparative bar charts; machine draw distribution; timeline visualizer; and print-isolated view).
-  - `planning/`: Calendar grid register, `PlanningDrawer`, `EditMachineModal`, `EndJobModal`.
-  - `master-management/`: `MachinesModule`, `BottleMasterPanel`, `BottleExportPanel`, `PackagingMasterPanel` (CRUD interface for `hpr.packaging_master` codes and descriptions), `HolidayMasterPanel`.
-  - `reports/`: `ProductionReportModule` (Complete production reports workspace accessible via `#reports`, featuring 17-column Numbering Register shell and QA-F-10 SQC/QC Hold Non-Conforming Materials Report with live repacking data aggregation, Bird Swing and QC Hold sub-tables, ExcelJS export, and print formatting).
+  - `planning/`: Calendar grid register (`ProductionPlanningPage` with Excel Import button, flagged cell count + `Jump to next`, inline flag edit/dismiss, and range clear highlights), `ImportPlanModal` (dry-run preview, resolution chips/dropdown, conflict policy toggle, gap-fill & long-gap notices), `PlanningDrawer`, `EditMachineModal`, `EndJobModal`.
+  - `master-management/`: `MachinesModule`, `BottleMasterPanel`, `BottleExportPanel`, `ParentChildBottlePanel`, `PackagingMasterPanel` (CRUD interface for `hpr.packaging_master` codes and descriptions), `HolidayMasterPanel`.
+  - `Cold_HotEndInsepection/`: `ColdandHotEndInspectionReport` (Hot End Inspection, Cold End Inspection, and visual Machine View tabs), `MachineView` (interactive cavity/GOB grid displaying live defect metadata, counts, and category-styled highlights).
+  - `resorting/`: `ResortingModule` (Unified Resorting & Re-Packing workspace supporting Numbering, SQC/QC Hold, Resorting Logs, Repacking Entries, PDI, Packing Conversions, Returned Stock / RFC, sticky toolbars/filters, and integrated QA-F-10 / Numbering / Disposal of Non-Conformity / Monthly Draw exports). Also includes `src/preview-machine.tsx` & `preview-machine.html` for standalone MachineView previewing.
   - `quality/`:
-    - `ProductionQualityMonitor`: Hourly quality checks, three-tier defect logging, weight distribution, uncapped one-decimal efficiency display, SQC/QC Hold/NUM day totals, dual packaging configuration (TYPE 1 and TYPE 2: Pack Type, Pack Size, Cartons) with automatic carton aggregation, dual timeline splitting (Packing Timeline vs Production Timeline), pre-9 AM carry-in split row support, Lehr Out minute inputs and shift locks, and streamlined PDF export generation with single-machine landscape pagination. Features an interactive Production Timeline visibility toggle button (`showProductionTimeline`, default hidden) embedded directly inside the Lock/Checkbox column header (`<th>`) alongside the lock indicator, and multi-machine Excel export producing four dedicated worksheets (`Machine 1` through `Machine 4`). Row action controls ("+" extension and "−" permanent delete) dynamically evaluate the next chronological hourly slot availability alongside active-entry status. Supports atomic row locking via `lock_times` during daily saves and incorporates fallback handling for stored bottle and efficiency metrics with explicit 0% formatting.
-    - `numbering-SQC-QC-Hold`: Two-layout Numbering and SQC/QC Hold ERP dashboard (`numbering-SQC-QC-Hold.tsx`, formerly `Re-PackingReport.tsx`) with database persistence in schema `sqc`. Features 13-column grids, standardized Pack Size, dynamic job-anchored row insertion/removal (`+`/`-`), custom 12-hour floating time picker with shift-enforced hour constraints and 24-hour parsing fallback, GOB/mould/section tracking, employee master dropdowns for Checker Name and QA-Shift Executive, job-scoped pack type resolution, and fast date-keyed caching. Enforces strict schema conformity (`defective_bottles` is excluded from NUMBERING while retained in SQC/QC HOLD), strict backend rejection of bottle names in `job_id`, and full parent job/bottle ID inheritance on dynamically added extra rows.
-    - `QualityReport`: Machine Wise Production and Efficiency analysis, shift averages, authoritative stored efficiency, job-scoped remarks, responsive centered shift-wise efficiency card, clean white machine rows, spaced subtotals with runtime minutes from shared `layerOutTimeline`, bottle row-wise overall efficiency, and visibility toggle. Employs `daySummaryEfficiencyForEntry` to align Shift-Wise Overall EFF% directly with the Hourly Production Monitor's Day Summary rule without discrepancies.
-    - `AllMachineReport`: Multi-machine cross-shift daily summary.
-    - `DailyMcSpeedWeightReport`: Daily machine speed and weight summary.
+    - `ProductionQualityMonitor`: Hourly quality checks, open-category defect logging, weight distribution, uncapped one-decimal efficiency display, SQC/QC Hold/NUM day totals, triple packaging configuration (TYPE 1, TYPE 2, and TYPE 3) with automatic carton aggregation, dual timeline splitting (Packing Timeline vs Production Timeline), pre-9 AM carry-in split row support, Lehr Out minute inputs and shift locks, and multi-page PDF / 4-sheet Excel export generation.
+    - `numbering-SQC-QC-Hold`: Two-layout Numbering and SQC/QC Hold register with database persistence in schema `sqc`.
+    - `QualityReport`: Machine Wise Production and Efficiency analysis.
+    - `AllMachineReport`: Multi-machine cross-shift daily summary & Monthly Draw reporting.
+    - `DailyMcSpeedWeightReport`: Daily machine speed and weight summary & Monthly Draw month-selector export.
   - `profile/`: User profile display, password change modal.
-  - `layout/`: Top navigation bar, sidebar, and module tab switcher.
+  - `layout/`: Top navigation bar, sidebar (`Sidebar.tsx` exposes `Resorting` and `Hot & Cold Inspection` mapped to `Quality Control`), and module tab switcher.
 - `src/context/`
-  - `AuthContext.tsx`: Token management, profile storage in `localStorage`, login/logout flows.
-  - `ERPContext.tsx`: Module switching, active cache management, planning batch operations, and throttled cache polling (2000ms interval) to minimize timer churn.
+  - `AuthContext.tsx`: Token management, profile storage in `localStorage`, login/logout flows, and `SCREEN_MODULE_ALIASES` mapping `Resorting` and `Hot & Cold Inspection` screens to `Quality Control` permissions.
+  - `ERPContext.tsx`: Module switching, active cache management, `flags` and `reloadFlags` for Excel import cell highlights, planning batch operations, and throttled cache polling (2000ms interval).
 - `src/services/`
-  - `planningRepository.ts`: Central data repository caching machines, bottles, configs, jobs, holidays, and packaging masters (`getPackagingMasters`, `createPackagingMaster`, `updatePackagingMaster`, `deletePackagingMaster`); coordinates batch saving and deletes.
-  - `qualityRepository.ts`: Quality defect and daily inspection report fetching and saving, supporting TYPE 1 and TYPE 2 packaging attributes.
-  - `repackingRepository.ts`: Re-packing persistence layer for Numbering and SQC/QC HOLD records, providing combined date fetching with local caching (`loadDate`), employee master lookup (`getEmployees`), display bottle name resolution (`BottleNameItem`), and atomic bulk save/delete endpoints.
+  - `planningRepository.ts`: Central data repository caching machines, bottles, configs, jobs, holidays, import flags (`getFlags`, `fetchFlags`, `deletePlanImportFlag`, `deletePlanImportFlagsRange`, `importPlanExcel`), and packaging masters; coordinates batch saving and deletes.
+  - `qualityRepository.ts`: Quality defect (dynamic category sorting) and daily inspection report fetching and saving, supporting TYPE 1, TYPE 2, and TYPE 3 packaging attributes.
+  - `repackingRepository.ts`: Re-packing persistence layer for Numbering, SQC/QC HOLD, Resorting Logs, Repacking Entries, PDI, Packing Conversions, and Returned Stock endpoints.
 - `src/utils/`
-  - `api.ts`: Centralized `fetch` wrapper injecting bearer tokens, request timeouts (30s), and error formatting.
+  - `api.ts`: Centralized `fetch` wrapper injecting bearer tokens, configurable `timeoutMs` (default 30s, 120s for Excel import), `FormData` Content-Type handling, `AbortSignal` forwarding, and error formatting.
+  - `defectCategories.ts`: Shared dynamic defect category priority sorting (`Critical` → `Major` → `Minor` → `Other` → future categories) and badge color styling (`styleForDefectCategory`).
   - `layerOutTimeline.ts`: Shared Lehr Out timeline utilities: `buildLayerOutTimeline` (packing slots), `layerOutInputsFromSavedPeriods` (saved period decoder), and `buildProductionTimeline` (continuous production time slots accounting for per-shift Lehr Out offsets and midnight crossings).
   - `planningCalculations.ts` & `calculations.ts`: Furnace draw, output tonnage, speed, and time estimations.
   - `reportHeader.ts`: Centralized enterprise branding utility providing corporate headers across PDF/Excel exports.
@@ -717,7 +829,7 @@ Source code is located under `src/`.
 
 ### Navigation & Routing
 The frontend operates without a router library, using bidirectional URL hash synchronization:
-- Supported hashes: `#production`, `#quality`, `#master-management`, `#machines`, `#settings`, `#profile`, `#dashboard`, `#reports`.
+- Supported hashes: `#production`, `#quality-control` (legacy `#quality`), `#hot-cold-inspection`, `#resorting`, `#master-management` (legacy `#machines`), `#settings`, `#profile`, `#dashboard`.
 - Handled by `getModuleFromHash` and `setHashForModule` in `ERPContext.tsx`. Logout clears the URL hash.
 
 ### Production Hours Client-Side Field
@@ -748,8 +860,8 @@ Automated through GitHub Actions (`.github/workflows/ci.yml`) on pushes to `main
    - Builds frontend and backend Docker containers and pushes tagged images to GitHub Container Registry (GHCR).
 
 ### Testing Constraints & SQLite Divergence
-- **CI Test Database**: The CI workflow does not spin up a PostgreSQL service container. Tests execute against SQLite.
-- **Risk**: Postgres-specific dialect behaviors (such as strict `psycopg3` type casting, date operators, or custom schema namespaces) are not exercised in CI and can only be caught in staging/production environments.
+- **CI Test Database**: The CI workflow does not spin up a PostgreSQL service container. Tests execute against isolated local SQLite files (covering `test_plan_import.py`, `test_numbering_no_defective_bottles.py`, `test_quality_row_lock.py`, `test_delete_job.py`, `test_extend_job.py`, `test_jobs_bulk_delete.py`, `test_jobs_date_filter.py`, `test_zz_bulk_job_config_validation.py`, `test_employee_master_metadata.py`, and `test_main.py`).
+- **Risk**: Postgres-specific dialect behaviors (such as strict `psycopg3` type casting, `Computed(...)` generated columns, or custom schema namespaces) are not exercised in CI and can only be caught in staging/production environments.
 
 ---
 

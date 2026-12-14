@@ -14,6 +14,77 @@ All notable changes to the Vitrum Glass Production Planning project are document
 
 ---
 
+### 2026-12-14 — Hot & Cold End Inspection Module (`MachineView`) & Resorting Module Updates
+- **Problem:**
+  - Quality engineers needed a visual machine/section/GOB inspection layout (`Hot & Cold Inspection`) with live defect tracking, category styling, and inspection sheet tabs (`Machine View`, `Hot End Inspection`, `Cold End Inspection`).
+  - Resorting tracking required additional columns and calculations for opening balances and completed cartons.
+- **Root Cause:**
+  - `Hot & Cold Inspection` had not yet been wired into the application shell, and `GobCell` lacked defect category metadata and styling fields.
+- **Fix:**
+  - `src/components/Cold_HotEndInsepection/ColdandHotEndInspectionReport.tsx` & `MachineView.tsx`:
+    - Added interactive `MachineView` cavity grid (`GobPosition` F/M/R across 8-section triple-gob and 10-section double-gob layouts) and extended `GobCell` with `defectName`, `defectColor`, `defectBg`, `defectBorder`, and `defectCategory` populated via `styleForDefectCategory`.
+    - Built 3-tab `ColdandHotEndInspectionReport` screen (`Machine View`, `Hot End Inspection`, `Cold End Inspection`) with hour/mould rows and shift-themed styling.
+    - Registered `'Hot & Cold Inspection'` in `src/App.tsx`, `src/components/layout/Sidebar.tsx`, `src/types/index.ts`, `src/context/ERPContext.tsx` (`#hot-cold-inspection`), and `src/context/AuthContext.tsx` (`SCREEN_MODULE_ALIASES` mapping to `Quality Control`).
+    - Added standalone preview entry (`preview-machine.html`, `src/preview-machine.tsx`).
+  - `src/components/resorting/ResortingModule.tsx`: Added opening balance and completed carton columns/calculations, sticky toolbar/filter offsets, and defect breakdown updates.
+- **Files Changed:**
+  - `src/components/Cold_HotEndInsepection/ColdandHotEndInspectionReport.tsx`, `src/components/Cold_HotEndInsepection/MachineView.tsx`, `src/components/resorting/ResortingModule.tsx`, `src/App.tsx`, `src/components/layout/Sidebar.tsx`, `src/context/AuthContext.tsx`, `src/context/ERPContext.tsx`, `src/types/index.ts`, `preview-machine.html`, `src/preview-machine.tsx`
+- **API or DB Impact:**
+  - None (UI views and permission aliasing to existing `Quality Control` permissions).
+
+---
+
+### 2026-12-11 — Excel Production Plan Import Feature (Gap-Fill, Long-Gap Cap, Flagged Cells & Set-Based Overwrite)
+- **Problem:**
+  - Planners manually entered multi-day Excel production schedules cell by cell, leading to slow entry and mismatched bottle names.
+  - Importing over remote PostgreSQL RDS initially risked preview timeouts and slow per-row updates/deletes in overwrite mode, while unbounded gaps filled too many empty days.
+- **Root Cause:**
+  - The planning module lacked an Excel import pipeline, flag persistence for unmatched cells, long-gap heuristics, and batched SQL overwrite execution.
+- **Fix:**
+  - **Backend Import Service (`Backend/app/services/plan_import.py`)**:
+    - Dynamic header detection (`Machine N`, `Date`), normalized bottle matching (`normalize`), fuzzy top-3 preview suggestions (`close_matches`), Sunday/holiday notices, and highest-configured-section selection.
+    - Allocates `job_id` strictly via `generate_next_job_id(db, machine_no)` + `JobMaster` (1 ID per named cell) and computes `quantity`, `draw`, `required_bottles`, and `estimated_completion` identically to manual `create_job` / frontend `buildRow`.
+    - Implements automatic gap-filling bounded by next non-empty cell or month end, `TRAILING_SPAN_DAYS = 3` cap when no later name follows, and `LONG_GAP_EMPTY_ROWS = 10` cap emitting a `"fills only 3 days"` notice when 10+ empty rows separate names.
+    - Uses 5 fixed set-based `SELECT` queries for instant dry-run previews and batched overwrite DML (`tuple_(...).in_(chunk)` deletes, `db.bulk_update_mappings`, `db.add_all`, set-based orphan cleanup, and exact `(plan_date, machine_no)` `plan_import_flags` clearing) — reducing a 111-day / 18-run overwrite from 336–465 SQL statements down to 65–66 statements.
+  - **Router, Models, Schemas & Config**:
+    - Added `PlanImportFlag` model (`Backend/app/models/job.py`, registered in `Backend/app/main.py`) and import/flag schemas (`Backend/app/schemas/job.py`).
+    - Added `POST /api/production/jobs/import/`, `GET /api/production/jobs/flags/`, and `DELETE /api/production/jobs/flags/` in `Backend/app/api/production/jobs.py`; cleared matching flags on manual `create_job`, `create_jobs_bulk`, `extend_job`, and `_delete_job_slot`; resolved upstream merge conflict on router permission imports.
+    - Updated `Backend/app/core/config.py` (`env_file=(".env", "Backend/.env")`) and `Backend/requirements.txt` (`openpyxl>=3.1.0`, `python-multipart>=0.0.9`).
+  - **Frontend Integration**:
+    - Created `src/components/planning/ImportPlanModal.tsx` (dry-run preview, `AbortController` stale-request cancellation, `Skip`/`Overwrite` policy toggle, suggestion chips, searchable bottle dropdown, `"not_configured"` notices, file date range, and error recovery grid refresh).
+    - Updated `ProductionPlanningPage.tsx`, `planningRepository.ts`, `ERPContext.tsx`, `api.ts` (`timeoutMs` + `FormData` Content-Type handling), and `src/index.css` (`.cell-import-flag`).
+  - **Tests**: Added isolated SQLite suite `Backend/tests/test_plan_import.py`.
+- **Files Changed:**
+  - `Backend/app/services/plan_import.py`, `Backend/app/api/production/jobs.py`, `Backend/app/models/job.py`, `Backend/app/schemas/job.py`, `Backend/app/main.py`, `Backend/app/core/config.py`, `Backend/requirements.txt`, `Backend/tests/test_plan_import.py`, `src/components/planning/ImportPlanModal.tsx`, `src/components/planning/ProductionPlanningPage.tsx`, `src/services/planningRepository.ts`, `src/context/ERPContext.tsx`, `src/utils/api.ts`, `src/index.css`
+- **API or DB Impact:**
+  - Adds `production.plan_import_flags` table via `Base.metadata.create_all`; adds `/api/production/jobs/import/` and `/api/production/jobs/flags/` endpoints; leaves `ProductionJob` columns and existing manual endpoints unchanged.
+
+---
+
+### 2026-12-11 — Resorting Platform Expansion, PDI, Packing Conversions, Returned Stock & TYPE 3 Packaging
+- **Problem:**
+  - Resorting and QC reporting workflows expanded beyond static SQC/Numbering snapshots to require multi-day resorting chains, Pre-Dispatch Inspection (PDI), multi-leg Packing Conversions, Returned Stock (RFC) tracking, independent TYPE 3 hourly packaging entries, Monthly Draw reporting, and open defect master categories (`Other` and custom categories).
+- **Root Cause:**
+  - Legacy `ProductionReportModule` was read-only and lacked backing SQL tables and services for resorting logs, PDI, packing conversions, and returned stock; defect endpoints previously restricted `defect_type` to a 3-value list.
+- **Fix:**
+  - **New Backend Models, Schemas, Services & Routers (Schema `sqc`)**:
+    - Added `RepackingEntry` (`repacking_entries`) and `/entries*` endpoints in `Backend/app/api/production/repacking.py`.
+    - Added `Resorting Logs` router (`Backend/app/api/production/resorting.py`, `Backend/app/schemas/resorting.py`) managing `sqc_resorting_logs`, `qc_hold_resorting_logs`, and `numbering_resorting_logs` with contiguous depth and balance chain validation.
+    - Added `Packing Conversions` (`packing_conversions.py`, `models/packing_conversion.py`, `schemas/packing_conversion.py`, `packing_conversion_*.py` services) with generated columns (`source_bottles`, `repack_bottles`, `balance_bottles`) and waterfall legs.
+    - Added `PDI` (`pdi.py`, `models/pdi.py`, `schemas/pdi.py`, `pdi_service.py`) and `Returned Stock` (`returned_stock.py`, `models/returned_stock.py`, `schemas/returned_stock.py`, `returned_stock_*.py` services + `entry_batch_validation.py`).
+  - **TYPE 3 Packaging & Open Defect Categories**:
+    - Added `packing_category_3`, `packing_size_3`, `cartons_3` to `HourlyProduction` (`Backend/app/models/quality.py`, `schemas/quality.py`, `qualityRepository.ts`).
+    - Replaced hardcoded `Critical`/`Major`/`Minor` checks in `quality_defects.py` with open category ordering (`Critical` -> `Major` -> `Minor` -> `Other` -> arbitrary) and shared `src/utils/defectCategories.ts` helpers.
+  - **Reference Data RBAC & Frontend Consolidation**:
+    - Granted `MODULE_QUALITY_CONTROL` read access on `/machines/`, `/products/bottles/`, `/products/configurations/`, `/holidays/`, `/packaging/`, and `/jobs/` (`GET`).
+    - Replaced `ProductionReportModule.tsx` with `src/components/resorting/ResortingModule.tsx` (QA-F-10, Numbering, Disposal of Non-Conformity, Monthly Draw selector/exports) and wired `#resorting` + `repackingRepository.ts`; updated `AllMachineReport.tsx`, `DailyMcSpeedWeightReport.tsx`, `QualityReport.tsx`, `ProductionQualityMonitor.tsx`, `numbering-SQC-QC-Hold.tsx`, `ParentChildBottlePanel.tsx`, and `DashboardModule.tsx`.
+- **Files Changed:**
+  - `Backend/app/api/production/{repacking,resorting,packing_conversions,pdi,returned_stock,quality_daily,quality_defects,jobs,holidays,machines,packaging,products}.py`, `Backend/app/models/{repacking,packing_conversion,pdi,returned_stock,quality}.py`, `Backend/app/schemas/{repacking,resorting,packing_conversion,pdi,returned_stock,quality}.py`, `Backend/app/services/{entry_batch_validation,packing_conversion_*,pdi_service,returned_stock_*}.py`, `Backend/app/main.py`, `src/components/resorting/ResortingModule.tsx`, `src/services/{repackingRepository,qualityRepository}.ts`, `src/utils/defectCategories.ts`, `src/components/quality/{ProductionQualityMonitor,QualityReport,AllMachineReport,DailyMcSpeedWeightReport,numbering-SQC-QC-Hold}.tsx`, `src/components/master-management/ParentChildBottlePanel.tsx`, `src/components/dashboard/DashboardModule.tsx`, `src/App.tsx`, `src/components/layout/Sidebar.tsx`, `src/context/{AuthContext,ERPContext}.tsx`, `src/types/index.ts`
+- **API or DB Impact:**
+  - Registers `sqc.{repacking_entries, pdi, packing_conversion_headers, packing_conversion_legs, returned_stock_headers, returned_stock_defects}` and queries `sqc.*_resorting_logs`; replaces `/api/production` report shell with `/api/production/repacking/{resorting-logs,packing-conversions,returned-stock,pdi,entries}`.
+
+---
+
 ### 2026-11-19 — Production Report Module Implementation with SQC/QC Hold (QA-F-10) & Numbering Views
 - **Problem:**
   - The dedicated Reports Module (`ProductionReportModule.tsx`) was an empty placeholder component without functional reporting sheets, live data integration, or plant-wide export capabilities.

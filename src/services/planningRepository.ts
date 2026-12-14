@@ -42,6 +42,19 @@ export interface PlanImportResolutionPayload {
   bottle_id: number;
 }
 
+export interface PlanImportSheetInfo {
+  name: string;
+  looks_like_plan: boolean;
+  first_date: string | null;
+  last_date: string | null;
+  filled_cells: number;
+}
+
+export interface PlanImportSheetsResponse {
+  sheets: PlanImportSheetInfo[];
+  active: string;
+}
+
 export interface PlanImportReport {
   dry_run: boolean;
   imported: number;
@@ -54,6 +67,7 @@ export interface PlanImportReport {
   warnings: string[];
   imported_from?: string | null;
   imported_to?: string | null;
+  sheet_name?: string | null;
 }
 
 export type PlanningFlagsMap = Record<string, Record<string, { original_text: string }>>;
@@ -497,18 +511,36 @@ export const planningRepository = {
     return res;
   },
 
+  async listImportSheets(
+    file: File,
+    signal?: AbortSignal
+  ): Promise<PlanImportSheetsResponse> {
+    const formData = new FormData();
+    formData.append('file', file);
+    return (await apiFetch('/api/production/jobs/import/sheets/', {
+      method: 'POST',
+      body: formData,
+      signal,
+      timeoutMs: 120000,
+    })) as PlanImportSheetsResponse;
+  },
+
   async importPlanExcel(
     file: File,
     dryRun: boolean = true,
     mode: 'skip' | 'overwrite' = 'skip',
     resolutions?: PlanImportResolutionPayload[],
     signal?: AbortSignal,
-    timeoutMs: number = 120000
+    timeoutMs: number = 120000,
+    sheetName?: string | null
   ): Promise<PlanImportReport> {
     const formData = new FormData();
     formData.append('file', file);
     if (resolutions && resolutions.length > 0) {
       formData.append('resolutions', JSON.stringify(resolutions));
+    }
+    if (sheetName !== undefined && sheetName !== null) {
+      formData.append('sheet_name', sheetName);
     }
     const url = `/api/production/jobs/import/?dry_run=${dryRun}&mode=${mode}`;
     const report = (await apiFetch(url, {

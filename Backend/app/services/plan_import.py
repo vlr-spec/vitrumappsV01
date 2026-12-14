@@ -129,17 +129,11 @@ def close_matches(text: str, bottle_lookup: Dict[str, Any], n: int = 3) -> List[
     return [candidate_map[norm_map[m]] for m in norm_matches[:n]]
 
 
-def parse_plan_sheet(
-    ws,
-    bottle_lookup: Dict[str, Any],
-    holidays: Optional[Dict[date, str]] = None,
-) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[str], Set[Tuple[date, int]]]:
-    """Parse an openpyxl worksheet representing a production planning grid.
+def _find_grid_layout(ws) -> Optional[Tuple[int, int, Dict[int, int]]]:
+    """Locate header row, date column, and Machine N column mapping.
 
-    Returns:
-        Tuple of (valid_jobs, flags, warnings, seen_date_machine)
+    Returns (header_row, date_col, machine_cols) or None if no 'Machine N' header is found.
     """
-    # 1) find header row + machine column blocks (do NOT hardcode column letters)
     machine_cols: Dict[int, int] = {}
     header_row = None
     for row in ws.iter_rows(min_row=1, max_row=15):
@@ -151,7 +145,7 @@ def parse_plan_sheet(
             header_row = row[0].row
             break
     if not machine_cols or header_row is None:
-        raise ValueError("Could not find 'Machine N' header cells")
+        return None
 
     # Date column = column in the header row whose text is "date" (default col 1 / A)
     date_col = 1
@@ -160,6 +154,82 @@ def parse_plan_sheet(
             if str(cell.value or "").strip().lower() == "date":
                 date_col = cell.column
                 break
+
+    return header_row, date_col, machine_cols
+
+
+def list_import_sheets(content: bytes) -> Dict[str, Any]:
+    """Inspect all visible worksheets in an .xlsx workbook without accessing any database."""
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(content), data_only=True)
+    except Exception as exc:
+        raise ValueError(f"Failed to read Excel workbook: {str(exc)}")
+
+    sheets_info: List[Dict[str, Any]] = []
+    for ws in wb.worksheets:
+        if ws.sheet_state != "visible":
+            continue
+
+        layout = _find_grid_layout(ws)
+        looks_like_plan = layout is not None
+        first_date_obj: Optional[date] = None
+        last_date_obj: Optional[date] = None
+        filled_cells = 0
+
+        if layout is not None:
+            header_row, date_col, machine_cols = layout
+            col_indices = sorted(machine_cols.values())
+            for r in ws.iter_rows(min_row=header_row + 1):
+                date_val = r[date_col - 1].value if len(r) >= date_col else None
+                plan_date = to_date(date_val)
+                if not plan_date:
+                    continue
+                if first_date_obj is None or plan_date < first_date_obj:
+                    first_date_obj = plan_date
+                if last_date_obj is None or plan_date > last_date_obj:
+                    last_date_obj = plan_date
+
+                for col in col_indices:
+                    raw = r[col - 1].value if len(r) >= col else None
+                    if raw is not None and str(raw).strip() != "":
+                        filled_cells += 1
+
+        sheets_info.append({
+            "name": ws.title,
+            "looks_like_plan": looks_like_plan,
+            "first_date": first_date_obj.isoformat() if first_date_obj else None,
+            "last_date": last_date_obj.isoformat() if last_date_obj else None,
+            "filled_cells": filled_cells,
+        })
+
+    visible_names = [s["name"] for s in sheets_info]
+    active_name = ""
+    if wb.active is not None and wb.active.sheet_state == "visible":
+        active_name = wb.active.title
+    elif visible_names:
+        active_name = visible_names[0]
+
+    return {
+        "sheets": sheets_info,
+        "active": active_name,
+    }
+
+
+def parse_plan_sheet(
+    ws,
+    bottle_lookup: Dict[str, Any],
+    holidays: Optional[Dict[date, str]] = None,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[str], Set[Tuple[date, int]]]:
+    """Parse an openpyxl worksheet representing a production planning grid.
+
+    Returns:
+        Tuple of (valid_jobs, flags, warnings, seen_date_machine)
+    """
+    # 1) find header row + machine column blocks (do NOT hardcode column letters)
+    layout = _find_grid_layout(ws)
+    if layout is None:
+        raise ValueError("Could not find 'Machine N' header cells")
+    header_row, date_col, machine_cols = layout
 
     jobs: List[Dict[str, Any]] = []
     flags: List[Dict[str, Any]] = []
@@ -238,6 +308,7 @@ def execute_plan_import(
     dry_run: bool = True,
     mode: str = "skip",
     resolutions: Optional[List[Any]] = None,
+    sheet_name: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Parse, validate, and optionally persist planning jobs from an Excel (.xlsx) file.
 
@@ -296,9 +367,20 @@ def execute_plan_import(
     except Exception as exc:
         raise ValueError(f"Failed to read Excel workbook: {str(exc)}")
 
-    ws = wb.active
-    if ws is None:
-        raise ValueError("Workbook contains no active worksheet")
+    if sheet_name is not None:
+        visible_sheets = {s.title: s for s in wb.worksheets if s.sheet_state == "visible"}
+        if sheet_name not in visible_sheets:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Sheet '{sheet_name}' was not found in this file.",
+            )
+        ws = visible_sheets[sheet_name]
+    else:
+        ws = wb.active
+        if ws is None:
+            raise ValueError("Workbook contains no active worksheet")
+
+    selected_sheet_name = ws.title
 
     raw_jobs, flags, warnings, non_empty_cells = parse_plan_sheet(ws, bottle_lookup, holiday_lookup)
 
@@ -785,4 +867,5 @@ def execute_plan_import(
         "warnings": warnings,
         "imported_from": imported_from,
         "imported_to": imported_to,
+        "sheet_name": selected_sheet_name,
     }
