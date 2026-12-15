@@ -220,22 +220,22 @@ const getDefectDisplayText = (cell: GobCell): string => {
 const getGobCellClasses = (cell: GobCell, selected: boolean): string => {
   if (hasActiveDefect(cell)) {
     return selected
-      ? 'mv-gob-defect-blink ring-2 ring-blue-500 ring-offset-1'
-      : 'mv-gob-defect-blink hover:brightness-95';
+      ? 'mv-gob-defect-blink ring-2 ring-inset ring-blue-500'
+      : 'mv-gob-defect-blink hover:brightness-[0.98]';
   }
   if (selected) {
-    return 'border-blue-600 bg-blue-600 text-white ring-2 ring-blue-200 shadow-sm';
+    return 'bg-blue-600 text-white shadow-[inset_0_0_0_1px_rgba(37,99,235,1)]';
   }
   if (cell.status === 'defect') {
-    return 'border-rose-400 bg-rose-50 text-rose-700 hover:border-rose-500';
+    return 'bg-rose-50 text-rose-700 hover:bg-rose-100/70';
   }
   if (cell.status === 'warning') {
-    return 'border-amber-400 bg-amber-50 text-amber-800 hover:border-amber-500';
+    return 'bg-amber-50 text-amber-800 hover:bg-amber-100/70';
   }
   if (cell.status === 'ok') {
-    return 'border-emerald-400 bg-emerald-50/70 text-emerald-700 hover:border-emerald-500';
+    return 'bg-emerald-50/70 text-emerald-700 hover:bg-emerald-100/60';
   }
-  return 'border-blue-300/80 bg-white text-slate-700 hover:border-blue-500 hover:bg-blue-50/60';
+  return 'bg-white text-slate-600 hover:bg-blue-50/70 hover:text-blue-800';
 };
 
 const getMachineGridColumns = (gobCount: number): string =>
@@ -272,17 +272,17 @@ const GobPairBox: React.FC<{
     : undefined;
 
   return (
-    <div className="flex min-h-10 w-full min-w-0 items-stretch sm:min-h-11 lg:min-h-[clamp(40px,4.8vh,54px)]">
+    <div className="flex min-h-9.5full min-w-0 items-stretch overflow-hidden rounded-md border border-blue-200/90 bg-white sm:min-h-10.5 xl:min-h-11">
       {/* Small mould number box on the left side */}
       <div
         title={resolvedMouldNo ? `Mould No: ${resolvedMouldNo}` : 'Mould No from Hourly Hotend Inspection'}
-        className={`flex w-7 shrink-0 items-center justify-center rounded-l-sm border border-r-0 border-blue-300/90 px-0.5 text-[9px] font-bold tabular-nums sm:w-10 sm:px-1 sm:text-[10px] xl:w-11 xl:text-[11px] ${
+        className={`flex w-8 shrink-0 items-center justify-center border-r border-blue-200/90 px-0.5 text-center text-[9px] font-bold tabular-nums sm:w-9 sm:px-1 sm:text-[10px] xl:w-10 xl:text-[11px] ${
           resolvedMouldNo
             ? 'bg-blue-100/75 text-[#1e3a5f]'
             : 'bg-blue-50/65 text-slate-400'
         }`}
       >
-        <span className="truncate">{resolvedMouldNo || '-'}</span>
+        <span className="truncate leading-none">{resolvedMouldNo || '-'}</span>
       </div>
 
       {/* Inspection / full defect name box */}
@@ -293,7 +293,7 @@ const GobPairBox: React.FC<{
         aria-pressed={selected}
         title={tooltipLabel}
         style={defectStyle}
-        className={`relative flex min-w-0 flex-1 items-center justify-center rounded-r-sm border px-1 py-1 text-center text-[9px] font-bold leading-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 sm:px-1.5 sm:text-[10px] xl:text-[11px] ${getGobCellClasses(
+        className={`relative flex min-w-0 flex-1 items-center justify-center border-0 px-1 py-1 text-center text-[9px] font-bold leading-tight transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-400 sm:px-1.5 sm:text-[10px] xl:text-[11px] ${getGobCellClasses(
           cell,
           selected,
         )}`}
@@ -310,13 +310,13 @@ const GobPairBox: React.FC<{
 
 const BottleConveyorBracket: React.FC<{ gobCount: number }> = ({ gobCount }) => (
   <div
-    className="mt-3 grid gap-1.5 xl:gap-2"
+    className="mt-3 grid gap-1.5 sm:mt-3.5 sm:gap-2 xl:mt-4"
     style={{ gridTemplateColumns: getMachineGridColumns(gobCount) }}
   >
     <span aria-hidden="true" />
     <div style={{ gridColumn: `2 / span ${gobCount}` }} className="flex flex-col items-center">
-      <div className="h-3.5 w-full rounded-b-sm border-x-[1.5px] border-b-[1.5px] border-blue-400/75" />
-      <span className="mt-1 text-[9px] font-bold uppercase tracking-widest text-[#1e3a5f] xl:text-[10px]">
+      <div className="h-3.5 w-full rounded-b-md border-x-[1.5px] border-b-[1.5px] border-blue-400/70 bg-linear-to-b from-blue-50/20 to-blue-100/20" />
+      <span className="mt-1.5 text-[9px] font-bold uppercase tracking-[0.18em] text-[#1e3a5f]/90 xl:text-[10px]">
         BOTTLE CONVEYOR
       </span>
     </div>
@@ -346,12 +346,12 @@ const MachineCard: React.FC<{
   const gridTemplateColumns = getMachineGridColumns(machine.gobCount);
 
   return (
-    <div className="flex w-full min-w-0 flex-col [--sec-col:24px] sm:[--sec-col:30px] xl:[--sec-col:34px]">
+    <div className="flex h-full w-full min-w-0 flex-col [--sec-col:26px] sm:[--sec-col:30px] xl:[--sec-col:34px]">
       <div
-        className={`flex w-full min-w-0 flex-col overflow-hidden rounded-xl border transition-colors ${
+        className={`flex h-full w-full min-w-0 flex-col overflow-hidden rounded-xl border transition-all duration-150 ${
           isMachineActive
-            ? 'border-blue-400 bg-blue-50/20 shadow-sm'
-            : 'border-blue-200/90 bg-white shadow-sm'
+            ? 'border-blue-400 bg-white shadow-[0_0_0_1px_rgba(96,165,250,0.35),0_8px_20px_rgba(59,130,246,0.08)]'
+            : 'border-blue-200/90 bg-white shadow-sm hover:border-blue-300/90'
         }`}
       >
         {/* Blue-themed Machine Header */}
@@ -359,34 +359,34 @@ const MachineCard: React.FC<{
           type="button"
           onClick={() => onMachineClick(machine)}
           aria-pressed={isMachineActive}
-          className={`flex flex-col items-center border-b px-2 py-2 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 sm:px-3 ${
+          className={`flex min-h-14.5 flex-col items-center justify-center border-b px-3 py-2.5 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-400 sm:min-h-15.5 sm:px-4 ${
             isMachineActive
-              ? 'border-blue-300 bg-blue-100/80'
-              : 'border-blue-200/80 bg-[#dbeafe]/75 hover:bg-[#dbeafe]'
+              ? 'border-blue-300 bg-linear-to-b from-blue-100 to-blue-50/80'
+              : 'border-blue-200/80 bg-linear-to-b from-blue-100/90 to-blue-50/70 hover:from-blue-100 hover:to-blue-50'
           }`}
         >
           <span
-            className={`text-[13px] font-extrabold uppercase tracking-[0.06em] sm:text-sm sm:tracking-[0.08em] xl:text-base ${
+            className={`text-[13px] font-extrabold uppercase tracking-[0.08em] sm:text-sm xl:text-[15px] ${
               isMachineActive ? 'text-blue-800' : 'text-[#1e3a5f]'
             }`}
           >
             {machine.name}
           </span>
-          <span className="mt-0.5 text-[8.5px] font-bold uppercase tracking-[0.03em] text-blue-900/75 sm:text-[9px] sm:tracking-[0.04em] xl:text-[10px]">
-            ({machine.sectionCount} SECTIONS | {machine.gobCount} GOBS - {machine.gobTypeLabel})
+          <span className="mt-1 text-[8.5px] font-bold uppercase tracking-[0.06em] text-blue-900/70 sm:text-[9px] xl:text-[10px]">
+            {machine.sectionCount} Sections | {machine.gobCount} Gobs - {machine.gobTypeLabel}
           </span>
         </button>
 
         {/* Safety-net horizontal scroll for ultra-narrow viewports (<340px) */}
-        <div className="overflow-x-auto [@media(min-width:340px)]:overflow-x-visible">
-          <div className="min-w-75 p-2 sm:min-w-0 sm:p-3 xl:p-4">
+        <div className="flex-1 overflow-x-auto [@media(min-width:340px)]:overflow-x-visible">
+          <div className="flex min-w-76 flex-col p-2.5 sm:min-w-0 sm:p-3.5 xl:p-4">
             {/* GOB Column Headers */}
-            <div className="mb-2 grid gap-1 sm:gap-1.5 xl:gap-2" style={{ gridTemplateColumns }}>
+            <div className="mb-2 grid items-stretch gap-1.5 sm:gap-2" style={{ gridTemplateColumns }}>
               <span aria-hidden="true" />
               {machine.gobColumns.map((col) => (
                 <div
                   key={`${machine.id}-${col.gob}`}
-                  className="truncate rounded-sm border border-blue-200/80 bg-[#eff6ff] px-0.5 py-1 text-center text-[8.5px] font-bold uppercase tracking-tight text-[#1e3a5f] sm:px-1 sm:text-[9px] xl:text-[10px] xl:tracking-[0.04em]"
+                  className="flex min-h-7 items-center justify-center truncate rounded-md border border-blue-200/80 bg-linear-to-b from-[#eff6ff] to-[#e6f0ff] px-1 py-1 text-center text-[8.5px] font-bold uppercase tracking-tight text-[#1e3a5f] shadow-[inset_0_1px_0_rgba(255,255,255,0.8)] sm:text-[9px] xl:min-h-7.5 xl:text-[10px] xl:tracking-[0.04em]"
                   title={col.label}
                 >
                   {col.label}
@@ -395,14 +395,14 @@ const MachineCard: React.FC<{
             </div>
 
             {/* Section Rows (plain section numbers 1, 2, 3...) */}
-            <div className="space-y-1 sm:space-y-1.5 xl:space-y-2">
+            <div className="space-y-1.5 sm:space-y-2">
               {machine.rows.map((row) => {
                 const isSectionActive = activeSectionId === row.id;
                 return (
                   <div
                     key={row.id}
-                    className={`grid items-center gap-1 rounded-md px-0.5 py-0.5 sm:gap-1.5 xl:gap-2 ${
-                      isSectionActive ? 'bg-blue-50/80' : 'hover:bg-blue-50/35'
+                    className={`grid items-center gap-1.5 rounded-lg px-0.5 py-0.5 transition-colors sm:gap-2 ${
+                      isSectionActive ? 'bg-blue-50/90' : 'hover:bg-blue-50/40'
                     }`}
                     style={{ gridTemplateColumns }}
                   >
@@ -411,10 +411,10 @@ const MachineCard: React.FC<{
                       onClick={() => onSectionClick(row, machine)}
                       aria-pressed={isSectionActive}
                       title={`Section ${row.section} on ${machine.name}`}
-                      className={`flex min-h-10 w-full items-center justify-center rounded text-[11px] font-bold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 sm:min-h-11 sm:text-[12px] lg:min-h-[clamp(40px,4.8vh,54px)] xl:text-[13px] ${
+                      className={`flex min-h-9.5 w-full items-center justify-center rounded-md border text-[11px] font-bold tabular-nums transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 sm:min-h-10.5 sm:text-[12px] xl:min-h-11 xl:text-[13px] ${
                         isSectionActive
-                          ? 'bg-blue-600 text-white'
-                          : 'text-[#1e3a5f] hover:bg-blue-100/70 hover:text-blue-800'
+                          ? 'border-blue-600 bg-blue-600 text-white shadow-sm'
+                          : 'border-transparent bg-transparent text-[#1e3a5f] hover:border-blue-200/80 hover:bg-blue-100/60 hover:text-blue-800'
                       }`}
                     >
                       {row.section}
@@ -435,7 +435,9 @@ const MachineCard: React.FC<{
               })}
             </div>
 
-            <BottleConveyorBracket gobCount={machine.gobCount} />
+            <div className="mt-auto">
+              <BottleConveyorBracket gobCount={machine.gobCount} />
+            </div>
           </div>
         </div>
       </div>
@@ -446,7 +448,6 @@ const MachineCard: React.FC<{
 /* ═══════════════════════════════════════════════════════════════════════════
  * MachineView
  * ═══════════════════════════════════════════════════════════════════════════ */
-
 export const MachineView: React.FC<MachineViewProps> = ({
   machines,
   mouldNumbersByGobId,
@@ -562,41 +563,23 @@ export const MachineView: React.FC<MachineViewProps> = ({
         </div>
       )}
 
-      <div className="w-full rounded-lg border border-blue-200/80 bg-white p-2 shadow-sm sm:rounded-xl sm:p-4 lg:p-6 xl:p-7">
-        {/* Responsive machine grid:
-            - <md: single column, logical order M1, M2, M3, M4
-            - md to <lg: clean 2-column grid (equal widths)
-            - lg+: preserve desktop layout (M1 left, gap, M4 right on top row; M2+M3 paired below) */}
-        <div className="grid grid-cols-1 items-start gap-3 md:grid-cols-2 md:gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(80px,0.4fr)_minmax(0,1fr)] lg:gap-5 xl:gap-8">
-          <div className="order-1 w-full min-w-0 lg:order-1 lg:col-start-1 lg:row-start-1">{machine1 && renderCard(machine1)}</div>
-          <div aria-hidden="true" className="hidden lg:order-2 lg:col-start-2 lg:row-start-1 lg:block" />
-          <div className="order-4 w-full min-w-0 md:order-4 lg:order-3 lg:col-start-3 lg:row-start-1">{machine4 && renderCard(machine4)}</div>
-
-          <div className="order-2 w-full min-w-0 md:order-2 lg:order-4 lg:col-span-3 lg:row-start-2 lg:mt-0">
-            {(machine2 || machine3) && (
-              <div className="mt-0 flex w-full flex-col items-stretch justify-center gap-3 md:contents lg:mt-1 lg:flex lg:flex-row lg:items-start lg:gap-1 xl:gap-1.5">
-                {machine2 && (
-                  <div className="order-2 w-full min-w-0 md:order-2 lg:order-0 lg:w-[45%] xl:w-[44%]">
-                    {renderCard(machine2)}
-                  </div>
-                )}
-                {machine3 && (
-                  <div className="order-3 w-full min-w-0 md:order-3 lg:order-0 lg:w-[45%] xl:w-[44%]">
-                    {renderCard(machine3)}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+      <div className="w-full rounded-lg border border-blue-200/80 bg-white p-2.5 shadow-sm sm:rounded-xl sm:p-4 lg:p-5 xl:p-6">
+        {/* Balanced 2x2 machine layout: Machine 1 & 4 on top, Machine 2 & 3 below */}
+        <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 md:gap-4 xl:gap-5 items-stretch">
+          <div className="min-w-0 md:order-1">{machine1 && renderCard(machine1)}</div>
+          <div className="min-w-0 md:order-3">{machine2 && renderCard(machine2)}</div>
+          <div className="min-w-0 md:order-4">{machine3 && renderCard(machine3)}</div>
+          <div className="min-w-0 md:order-2">{machine4 && renderCard(machine4)}</div>
         </div>
 
         {extraMachines.length > 0 && (
-          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-4">
-            {extraMachines.map(renderCard)}
+          <div className="mt-4 grid grid-cols-1 gap-3.5 sm:grid-cols-2 md:gap-4 lg:grid-cols-4 lg:gap-4 xl:gap-5">
+            {extraMachines.map((m) => (
+              <div key={m.id} className="min-w-0">{renderCard(m)}</div>
+            ))}
           </div>
         )}
       </div>
-
       {/* Hourly Hotend Inspection Report: compact/secondary below the main Machine View */}
       {hourlyReportSection && (
         <section

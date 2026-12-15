@@ -121,7 +121,7 @@ const DefectDropdown: React.FC<{
     const spaceBelow = window.innerHeight - rect.bottom;
     const spaceAbove = rect.top;
     const flip = spaceBelow < 330 && spaceAbove > spaceBelow;
-    const popoverWidth = 280;
+    const popoverWidth = Math.min(280, window.innerWidth - 16);
     const left = Math.max(8, Math.min(rect.left, window.innerWidth - popoverWidth - 8));
     const maxHeight = Math.min(320, Math.max(160, flip ? spaceAbove - 16 : spaceBelow - 16));
 
@@ -1274,14 +1274,6 @@ const setBatchProgress = (
 };
 
 const PRM_STYLES = `
-@media screen {
-  /* .app-body (overflow-hidden) and .app-main (overflow-y-auto without a fixed
-     height) break position: sticky inside .prm-root when viewport scrolls. */
-  .app-body:has(.prm-root),
-  .app-main:has(.prm-root) {
-    overflow: visible !important;
-  }
-}
 .prm-root {
   --prm-toolbar-top: 64px;
   --prm-filter-top: 124px;
@@ -1588,6 +1580,7 @@ const PRM_STYLES = `
 
 /* ── Full-width report workspace: one sheet, no sidebar ──────────────────── */
 .prm-report-left { width: 100%; min-width: 0; }
+.prm-table-scroll { width: 100%; min-width: 0; }
 
 /* ── Pagination (screen only; print always includes every filtered row) ──── */
 .prm-pager {
@@ -1762,6 +1755,264 @@ const PRM_STYLES = `
 .prm-num-report-grid th, .prm-num-report-grid td { font-weight: 700; }
 .prm-num-report-title { font-size: 15px !important; }
 
+/* ── Screen viewport containment & sticky unlock ─────────────────────────── */
+@media screen {
+  /* .app-body (overflow-hidden) and .app-main (overflow-y-auto without a fixed
+     height) break position: sticky inside .prm-root when viewport scrolls. */
+  .app-body:has(.prm-root),
+  .app-main:has(.prm-root) {
+    overflow: visible !important;
+  }
+  .prm-root {
+    width: 100%;
+    max-width: 100vw;
+    overflow-x: clip;
+  }
+  .prm-sheet,
+  .prm-report-left,
+  .prm-qaf10-sheet {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow-x: clip;
+  }
+  .prm-toolbar,
+  .prm-filter-bar,
+  .prm-qaf10-bar {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
+  }
+}
+
+/* ── Responsive (screen): compact sticky stack + horizontal scroll ───────── */
+@media screen and (max-width: 1024px) {
+  .prm-root { padding: 12px 14px 28px; }
+  .prm-toolbar {
+    padding: 8px 10px;
+    gap: 8px;
+    margin-bottom: 10px;
+    border-radius: 8px;
+  }
+  .prm-category-tabs,
+  .prm-actions {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+    padding-bottom: 3px;
+  }
+  .prm-actions { margin-left: 0; }
+  .prm-action-btn {
+    height: 30px;
+    padding: 0 10px;
+    font-size: 11px;
+    flex: 0 0 auto;
+  }
+  .prm-category-tab { flex: 0 0 auto; }
+  .prm-filter-bar,
+  .prm-qaf10-bar {
+    padding: 6px 8px;
+    gap: 6px;
+  }
+  .prm-qaf10-bar,
+  .prm-qaf10-bar-left {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+  .prm-qaf10-subtabs {
+    display: flex;
+    flex-wrap: nowrap;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+    margin-right: 0;
+  }
+  .prm-qaf10-subtab { flex: 0 0 auto; }
+  .prm-qaf10-summary {
+    width: 100%;
+    white-space: normal;
+    word-break: break-word;
+  }
+
+  .prm-sheet { padding: 14px 16px 18px; }
+  .prm-table-scroll {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow-x: auto !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch;
+    max-height: calc(100dvh - var(--prm-toolbar-top, 56px) - 96px);
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+  }
+  .prm-table-scroll .prm-grid thead th,
+  .prm-table-scroll .prm-num-grid thead th,
+  .prm-table-scroll .prm-qaf10-grid thead th {
+    position: sticky;
+    top: var(--prm-th-top, 0px);
+    z-index: 20;
+  }
+  .prm-table-scroll > .prm-grid--sqc:not(.prm-input-sheet) {
+    width: 1220px !important;
+    min-width: 1220px !important;
+    max-width: none !important;
+  }
+  .prm-table-scroll > .prm-qaf10-grid {
+    width: 1080px !important;
+    min-width: 1080px !important;
+    max-width: none !important;
+  }
+  .prm-table-scroll > .prm-num-grid,
+  .prm-table-scroll > .prm-disposal-grid {
+    width: 1320px !important;
+    min-width: 1320px !important;
+    max-width: none !important;
+  }
+  .prm-table-scroll > .prm-input-sheet {
+    width: max-content !important;
+    max-width: none !important;
+  }
+  .prm-grid th,
+  .prm-grid td,
+  .prm-num-grid th,
+  .prm-num-grid td,
+  .prm-qaf10-grid th,
+  .prm-qaf10-grid td {
+    white-space: nowrap;
+  }
+  .prm-grid td.prm-name-cell,
+  .prm-grid td.prm-reason-cell,
+  .prm-grid td.prm-remarks-cell,
+  .prm-grid td.prm-input-cell,
+  .prm-num-grid td.prm-num-name,
+  .prm-num-grid td.prm-num-defect,
+  .prm-qaf10-grid td.prm-qaf10-name,
+  .prm-qaf10-grid td.prm-qaf10-reason,
+  .prm-qaf10-grid td.prm-qaf10-remarks,
+  .prm-disposal-grid td.prm-disposal-defects {
+    white-space: normal;
+    word-break: normal;
+    overflow-wrap: break-word;
+  }
+  .prm-grid .prm-grid-progress-input,
+  .prm-grid input[type="text"],
+  .prm-grid input[type="number"],
+  .prm-grid input[type="date"],
+  .prm-grid select {
+    min-height: 28px;
+    min-width: 44px;
+    font-size: 12px;
+  }
+  .prm-resorting-date-cell { overflow: visible; }
+  .prm-pagination { gap: 8px; }
+}
+
+/* Tablet only: pin leading identity columns while swiping horizontally. */
+@media screen and (min-width: 768px) and (max-width: 1024px) {
+  .prm-grid--sqc th:nth-child(1),
+  .prm-grid--sqc td:nth-child(1) {
+    position: sticky;
+    left: 0;
+    z-index: 6;
+    min-width: 46px;
+    background: #ffffff;
+  }
+  .prm-grid--sqc th:nth-child(2),
+  .prm-grid--sqc td:nth-child(2) {
+    position: sticky;
+    left: 46px;
+    z-index: 6;
+    min-width: 170px;
+    background: #ffffff;
+  }
+  .prm-grid--sqc thead th:nth-child(1),
+  .prm-grid--sqc thead th:nth-child(2) {
+    z-index: 30;
+    background: #D6E4FF;
+  }
+
+  .prm-qaf10-grid th:nth-child(1),
+  .prm-qaf10-grid td:nth-child(1) {
+    position: sticky;
+    left: 0;
+    z-index: 6;
+    min-width: 52px;
+    background: #ffffff;
+  }
+  .prm-qaf10-grid th:nth-child(2),
+  .prm-qaf10-grid td:nth-child(2) {
+    position: sticky;
+    left: 52px;
+    z-index: 6;
+    min-width: 170px;
+    background: #ffffff;
+  }
+  .prm-qaf10-grid thead th:nth-child(1),
+  .prm-qaf10-grid thead th:nth-child(2) {
+    z-index: 30;
+    background: #dce6f1;
+  }
+  .prm-qaf10-grid td.prm-qaf10-mc { background: #ffffff !important; }
+
+  .prm-num-grid th:nth-child(1),
+  .prm-num-grid td:nth-child(1) {
+    position: sticky;
+    left: 0;
+    z-index: 6;
+    min-width: 52px;
+    background: #ffffff;
+  }
+  .prm-num-grid th:nth-child(2),
+  .prm-num-grid td:nth-child(2) {
+    position: sticky;
+    left: 52px;
+    z-index: 6;
+    min-width: 180px;
+    background: #ffffff;
+  }
+  .prm-num-grid thead th:nth-child(1),
+  .prm-num-grid thead th:nth-child(2) {
+    z-index: 30;
+    background: #dce6f1;
+  }
+  .prm-num-grid td.prm-num-mc { background: #ffffff !important; }
+}
+
+@media screen and (max-width: 767px) {
+  .prm-root { padding: 8px 6px 24px; }
+  .prm-filter-bar { position: static; box-shadow: none; }
+  .prm-qaf10-bar { position: static; box-shadow: none; }
+  .prm-sheet { padding: 10px 8px 14px; }
+  .prm-table-scroll { max-height: calc(100dvh - var(--prm-toolbar-top, 56px) - 96px); }
+  .prm-pagination { padding: 0.5rem 0.25rem !important; }
+  .prm-pagination > div { width: 100%; justify-content: space-between; flex-wrap: wrap; }
+  /* Date picker is rendered inline (absolute); inside scroll containers it would clip.
+     On small screens show it as a fixed centered popover. */
+  .prm-resorting-date-cell { position: static !important; }
+  .prm-date-popover {
+    position: fixed !important;
+    left: 50% !important;
+    top: 50% !important;
+    transform: translate(-50%, -50%) !important;
+    width: min(320px, calc(100vw - 24px)) !important;
+    max-width: calc(100vw - 24px) !important;
+    z-index: 10050 !important;
+  }
+}
+
 /* ── Print: portrait, zero browser header/footer margin, readable ───────── */
 @page { size: A4 portrait; margin: 0; }
 @media print {
@@ -1814,7 +2065,9 @@ const PRM_STYLES = `
   .prm-report-title { font-size: 13pt !important; line-height: 1.2 !important; margin-top: 2px !important; }
   .prm-report-meta { font-size: 10pt !important; line-height: 1.3 !important; margin-top: 6px !important; padding-top: 6px !important; }
   .prm-report-left { display: block !important; width: 100% !important; max-width: 100% !important; overflow: visible !important; }
-  .prm-report-left > .prm-grid { width: 100% !important; max-width: 100% !important; table-layout: fixed !important; }
+  .prm-table-scroll { overflow: visible !important; max-height: none !important; width: 100% !important; display: block !important; }
+  .prm-report-left > .prm-grid,
+  .prm-table-scroll > .prm-grid { width: 100% !important; max-width: 100% !important; table-layout: fixed !important; }
   .prm-grid thead { display: table-header-group; }
   .prm-grid tfoot { display: table-footer-group; }
   .prm-grid, .prm-input-sheet { font-size: 9.5pt !important; line-height: 1.25 !important; color: #000000 !important; }
@@ -2742,6 +2995,7 @@ const QaF10ReportSheet: React.FC<{
         <p className="prm-status prm-status--error">{loadError}</p>
       ) : null}
 
+      <div className="prm-table-scroll">
       <table className="prm-qaf10-grid">
         <colgroup>
           {QAF10_COLUMNS.map((col, idx) => (
@@ -2887,6 +3141,7 @@ const QaF10ReportSheet: React.FC<{
           </tr>
         </tbody>
       </table>
+      </div>
 
       <div className="prm-qaf10-signatures">
         <div className="prm-qaf10-signature">Q.A. Executive</div>
@@ -3042,6 +3297,7 @@ const NumberingReportSheet: React.FC<{
         <span>Date : {displayDate}</span>
       </div>
 
+      <div className="prm-table-scroll">
       <table className="prm-num-grid prm-num-report-grid">
         <colgroup>
           {columns.map((col, idx) => (
@@ -3196,6 +3452,7 @@ const NumberingReportSheet: React.FC<{
           </tr>
         </tbody>
       </table>
+      </div>
 
       <div className="prm-qaf10-signatures">
         <div className="prm-qaf10-signature">Q.A. Executive</div>
@@ -3295,6 +3552,7 @@ const DisposalOfNonConformityReportSheet: React.FC<{
         <span>Production Month : {monthLabel}</span>
       </div>
 
+      <div className="prm-table-scroll">
       <table className="prm-num-grid prm-disposal-grid" style={{ fontSize: `${fontSize}pt`, lineHeight: 1.15 }}>
         <colgroup>
           {QAF24_COLUMNS.map((col, idx) => (
@@ -3362,6 +3620,7 @@ const DisposalOfNonConformityReportSheet: React.FC<{
           </tr>
         </tbody>
       </table>
+    </div>
     </div>
   );
 };
@@ -3576,6 +3835,7 @@ const DetailTable: React.FC<{
   };
 
   return (
+  <div className="prm-table-scroll">
   <table className="prm-grid prm-grid--sqc table-fixed w-full text-xs">
     <colgroup>
       {columns.map((column, i) => (
@@ -3622,6 +3882,7 @@ const DetailTable: React.FC<{
       )}
     </tbody>
   </table>
+  </div>
   );
 };
 
@@ -3694,24 +3955,48 @@ const MultiSelectFilter: React.FC<{
 }> = ({ label, options, value, onChange, widthClass = 'min-w-20' }) => {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [coords, setCoords] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
+
+  const updateMenuPosition = useCallback(() => {
+    const btn = triggerRef.current;
+    if (!btn) return;
+    const rect = btn.getBoundingClientRect();
+    const menuWidth = 208;
+    setCoords({
+      top: rect.bottom + 4,
+      left: Math.max(8, Math.min(rect.left, window.innerWidth - menuWidth - 8)),
+    });
+  }, []);
 
   useEffect(() => {
     if (!open) return;
+    updateMenuPosition();
+    const handleScroll = (event: Event) => {
+      if (menuRef.current && menuRef.current.contains(event.target as Node)) return;
+      updateMenuPosition();
+    };
     const handleMouseDown = (event: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
-        setOpen(false);
-      }
+      const target = event.target as Node;
+      if (rootRef.current && rootRef.current.contains(target)) return;
+      if (menuRef.current && menuRef.current.contains(target)) return;
+      setOpen(false);
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setOpen(false);
     };
+    window.addEventListener('resize', updateMenuPosition);
+    window.addEventListener('scroll', handleScroll, true);
     document.addEventListener('mousedown', handleMouseDown);
     document.addEventListener('keydown', handleKeyDown);
     return () => {
+      window.removeEventListener('resize', updateMenuPosition);
+      window.removeEventListener('scroll', handleScroll, true);
       document.removeEventListener('mousedown', handleMouseDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [open]);
+  }, [open, updateMenuPosition]);
 
   const toggleOption = (option: string) => {
     onChange(value.includes(option) ? value.filter((item) => item !== option) : [...value, option]);
@@ -3719,6 +4004,7 @@ const MultiSelectFilter: React.FC<{
   return (
     <div ref={rootRef} className="relative">
       <button
+        ref={triggerRef}
         type="button"
         onClick={() => setOpen((prev) => !prev)}
         aria-expanded={open}
@@ -3735,49 +4021,53 @@ const MultiSelectFilter: React.FC<{
         </span>
         <span className="text-slate-400" aria-hidden="true">▾</span>
       </button>
-      {open && (
-        <div
-          role="listbox"
-          aria-multiselectable="true"
-          className="absolute left-0 z-50 mt-1 max-h-56 w-52 overflow-auto rounded-md border border-slate-200 bg-white p-1 shadow-lg"
-        >
-          {options.length === 0 ? (
-            <p className="px-2 py-1 text-[11px] text-slate-400">No values</p>
-          ) : options.map((option) => {
-            const selected = value.includes(option);
-            return (
-              <label
-                key={option}
-                className="flex cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+      {open &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="listbox"
+            aria-multiselectable="true"
+            style={{ position: 'fixed', top: `${coords.top}px`, left: `${coords.left}px`, zIndex: 9999 }}
+            className="max-h-56 w-52 overflow-auto rounded-md border border-slate-200 bg-white p-1 shadow-lg"
+          >
+            {options.length === 0 ? (
+              <p className="px-2 py-1 text-[11px] text-slate-400">No values</p>
+            ) : options.map((option) => {
+              const selected = value.includes(option);
+              return (
+                <label
+                  key={option}
+                  className="flex cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <input
+                    type="checkbox"
+                    checked={selected}
+                    onChange={() => toggleOption(option)}
+                    className="h-3 w-3"
+                  />
+                  <span className="truncate" title={option}>{option}</span>
+                </label>
+              );
+            })}
+            <div className="mt-1 flex items-center justify-between border-t border-slate-100 px-1.5 pt-1">
+              <button
+                type="button"
+                onClick={() => onChange([])}
+                className="rounded px-1 py-0.5 text-[10px] font-semibold text-slate-500 hover:bg-slate-100"
               >
-                <input
-                  type="checkbox"
-                  checked={selected}
-                  onChange={() => toggleOption(option)}
-                  className="h-3 w-3"
-                />
-                <span className="truncate" title={option}>{option}</span>
-              </label>
-            );
-          })}
-          <div className="mt-1 flex items-center justify-between border-t border-slate-100 px-1.5 pt-1">
-            <button
-              type="button"
-              onClick={() => onChange([])}
-              className="rounded px-1 py-0.5 text-[10px] font-semibold text-slate-500 hover:bg-slate-100"
-            >
-              Clear
-            </button>
-            <button
-              type="button"
-              onClick={() => setOpen(false)}
-              className="rounded px-1 py-0.5 text-[10px] font-semibold text-blue-700 hover:bg-blue-50"
-            >
-              Done
-            </button>
-          </div>
-        </div>
-      )}
+                Clear
+              </button>
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                className="rounded px-1 py-0.5 text-[10px] font-semibold text-blue-700 hover:bg-blue-50"
+              >
+                Done
+              </button>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };
@@ -3901,6 +4191,7 @@ const AllDataReadOnlySheet: React.FC<{
       <div className="mb-2 flex items-center justify-between">
         <div className="text-sm font-bold text-slate-800">{title}</div>
       </div>
+      <div className="prm-table-scroll">
       <table
         className="prm-grid prm-grid--sqc prm-input-sheet table-fixed w-full text-xs"
         style={{ minWidth: inputSheetMinWidth(displayColumns) }}
@@ -3936,6 +4227,7 @@ const AllDataReadOnlySheet: React.FC<{
           })}
         </tbody>
       </table>
+      </div>
     </div>
   );
 };
@@ -3991,11 +4283,12 @@ const BottleNameCombobox: React.FC<{
     const spaceBelow = window.innerHeight - rect.bottom;
     const spaceAbove = rect.top;
     const flip = spaceBelow < 260 && spaceAbove > spaceBelow;
+    const width = Math.min(rect.width, window.innerWidth - 16);
     setCoords({
       top: flip ? undefined : rect.bottom + 4,
       bottom: flip ? window.innerHeight - rect.top + 4 : undefined,
-      left: Math.max(8, Math.min(rect.left, window.innerWidth - rect.width - 8)),
-      width: rect.width,
+      left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
+      width,
       maxHeight: Math.min(260, Math.max(140, (flip ? spaceAbove : spaceBelow) - 12)),
     });
   }, []);
@@ -4237,7 +4530,10 @@ export const ResortingModule: React.FC = () => {
       const secondary = root.querySelector<HTMLElement>('.prm-filter-bar, .prm-qaf10-bar');
       const secondaryHeight = secondary ? Math.floor(secondary.getBoundingClientRect().height) : 0;
       const filterTop = toolbarTop + toolbarHeight;
-      const stickyThTop = filterTop + secondaryHeight;
+      // On <=1024px report/input tables scroll inside .prm-table-scroll (max-height + overflow-y auto),
+      // so sticky th offsets must be relative to that container, not the page.
+      const useContainerSticky = typeof window !== 'undefined' && window.innerWidth <= 1024;
+      const stickyThTop = useContainerSticky ? 0 : filterTop + secondaryHeight;
 
       root.style.setProperty('--prm-toolbar-top', `${toolbarTop}px`);
       root.style.setProperty('--prm-filter-top', `${filterTop}px`);
@@ -4267,9 +4563,11 @@ export const ResortingModule: React.FC = () => {
       if (secondary) observer.observe(secondary);
     }
     window.addEventListener('resize', measure);
+    window.addEventListener('orientationchange', measure);
     return () => {
       observer?.disconnect();
       window.removeEventListener('resize', measure);
+      window.removeEventListener('orientationchange', measure);
     };
   }, [selectedLog.kind, reportSubTab, statusFilter, loading, completedPage, allDataLoaded]);
   // Any filter, search or tab change returns the Completed/All Data table to page 1.
@@ -9067,8 +9365,8 @@ export const ResortingModule: React.FC = () => {
 
             {hasUnsavedChanges && (
               <span className={`prm-unsaved-badge${statusFilter === 'all' ? ' ml-auto' : ''}`} role="status" aria-live="polite">
-                <span className="prm-unsaved-dot" aria-hidden="true">●</span>
-                Unsaved changes — click Save to apply
+                <span className="prm-unsaved-dot" aria-hidden="true"></span>
+                Unsaved changes click Save to apply
               </span>
             )}
 
@@ -9086,9 +9384,9 @@ export const ResortingModule: React.FC = () => {
                         className="h-7 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-800 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
                       />
                     </label>
-                    <span className="text-slate-400" aria-hidden="true">–</span>
+                    <span className="text-slate-400" aria-hidden="true"></span>
                     <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-                      <span>To</span>
+                      <span>To </span>
                       <input
                         type="date"
                         aria-label="To Date"
@@ -9114,7 +9412,7 @@ export const ResortingModule: React.FC = () => {
                   </>
                 )}
 
-                <div className="relative w-64 max-w-full">
+                <div className="relative w-full sm:w-64 sm:max-w-full">
                   <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
                   <input
                     type="text"
@@ -9460,6 +9758,7 @@ export const ResortingModule: React.FC = () => {
                       <Plus size={14} /> Add Row
                     </button>
                   </div>
+                  <div className="prm-table-scroll">
                   <table
                     className="prm-grid prm-grid--sqc prm-input-sheet table-fixed w-full text-xs"
                     style={{ minWidth: inputSheetMinWidth(PDI_TABLE_COLUMNS, true) }}
@@ -9543,6 +9842,7 @@ export const ResortingModule: React.FC = () => {
                       })}
                     </tbody>
                   </table>
+                  </div>
                 </div>
               )}
 
@@ -9587,6 +9887,7 @@ export const ResortingModule: React.FC = () => {
                       <Plus size={14} /> Add Row
                     </button>
                   </div>
+                  <div className="prm-table-scroll">
                   <table
                     className="prm-grid prm-grid--sqc prm-input-sheet table-fixed w-full text-xs"
                     style={{ minWidth: inputSheetMinWidth(PACKING_CONVERSION_TABLE_COLUMNS, true) }}
@@ -9724,6 +10025,7 @@ export const ResortingModule: React.FC = () => {
                       })}
                     </tbody>
                   </table>
+                  </div>
                 </div>
               )}
 
@@ -9750,6 +10052,7 @@ export const ResortingModule: React.FC = () => {
                       <Plus size={14} /> Add Row
                     </button>
                   </div>
+                  <div className="prm-table-scroll">
                   <table
                     className="prm-grid prm-grid--sqc prm-input-sheet table-fixed w-full text-xs"
                     style={{ minWidth: inputSheetMinWidth(REPACKING_TABLE_COLUMNS, true) }}
@@ -9821,6 +10124,7 @@ export const ResortingModule: React.FC = () => {
                       })}
                     </tbody>
                   </table>
+                  </div>
                 </div>
               )}
 
@@ -9847,6 +10151,7 @@ export const ResortingModule: React.FC = () => {
                       <Plus size={14} /> Add Row
                     </button>
                   </div>
+                  <div className="prm-table-scroll">
                   <table
                     className="prm-grid prm-grid--sqc prm-input-sheet table-fixed w-full text-xs"
                     style={{ minWidth: inputSheetMinWidth(RFC_TABLE_COLUMNS, true) }}
@@ -9930,6 +10235,7 @@ export const ResortingModule: React.FC = () => {
                       })}
                     </tbody>
                   </table>
+                  </div>
                 </div>
               )}
 
