@@ -3362,8 +3362,8 @@ const NumberingReportSheet: React.FC<{
           {MACHINE_NUMBERS.map((machineNo, machineIdx) => {
             const machineData = machines.get(machineNo) ?? { bottleRows: [] };
             const bottleRows = machineData.bottleRows;
-            // Each bottle row is followed by a spacer row; the M/c. cell spans both.
-            const rowSpan = bottleRows.length * 2;
+            // Shift-wise report keeps spacer rows for readability; Daily Numbering removes them.
+            const rowSpan = bottleRows.length * (showShifts ? 2 : 1);
 
             return (
               <React.Fragment key={`num-rep-mc-${machineNo}`}>
@@ -3409,13 +3409,15 @@ const NumberingReportSheet: React.FC<{
                       <td>{row.rejPct !== null ? `${row.rejPct.toFixed(1)}%` : '\u00a0'}</td>
                       <td>{row.isFallback ? '\u00a0' : row.cummBalanceQty > 0 ? row.cummBalanceQty : '0'}</td>
                     </tr>
-                    <tr className="prm-num-bottle-gap">
-                      <td colSpan={colCount - 1}>&nbsp;</td>
-                    </tr>
+                    {showShifts && (
+                      <tr className="prm-num-bottle-gap">
+                        <td colSpan={colCount - 1}>&nbsp;</td>
+                      </tr>
+                    )}
                   </React.Fragment>
                 ))}
 
-                {machineIdx < MACHINE_NUMBERS.length - 1 && (
+                {showShifts && machineIdx < MACHINE_NUMBERS.length - 1 && (
                   <tr className="prm-num-mc-gap">
                     <td colSpan={colCount}>&nbsp;</td>
                   </tr>

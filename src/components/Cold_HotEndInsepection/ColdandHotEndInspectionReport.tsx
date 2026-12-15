@@ -1109,11 +1109,11 @@ const HourlyHotEndTable: React.FC<HourlyHotEndTableProps> = ({
       {/* Single vertical/horizontal scroll container (bounded to remaining viewport space) */}
       <div
         ref={scrollRef}
-        className="flex-1 min-h-0 w-full overflow-auto"
+        className="flex-1 min-h-0 min-w-0 w-full overflow-auto"
         style={{ WebkitOverflowScrolling: 'touch', minHeight: 0 } as React.CSSProperties}
         onScroll={() => setHoveredCellId(null)}
       >
-        <table className="border-separate border-spacing-0" style={{ width: '100%', minWidth: 760, borderCollapse: 'separate', borderSpacing: 0, fontSize: '12px', tableLayout: 'fixed' }}>
+        <table className="border-separate border-spacing-0 w-full min-w-[740px]" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '12px', tableLayout: 'fixed' }}>
           <thead>
             <tr>
               <th className="sticky top-0 z-20" style={{ ...th, width: 52, minWidth: 48, maxWidth: 56, textAlign: 'center', padding: '6px 4px' }}>Sec No</th>
@@ -2696,8 +2696,8 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
           )}
           {activeTab === 'cold-end' && (<EmptyState title="Cold End Inspection" description="This view is reserved for cold end inspection records. Configure inspection checkpoints, defect logging, and review workflows here when the cold end module is defined." />)}
           {activeTab === 'hourly-hot-end' && (
-            <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_320px] xl:grid-cols-[minmax(0,1fr)_350px] gap-3 items-start min-h-0 flex-1">
-              <div className="min-w-0 min-h-0 flex flex-col">
+            <div className="grid grid-cols-1 2xl:grid-cols-[minmax(0,1fr)_360px] gap-3 items-start min-h-0 min-w-0 flex-1 overflow-visible">
+              <div className="min-w-0 min-h-0 flex flex-col self-stretch">
                 <HourlyHotEndTable
                   rows={currentHourlyRows}
                   machine={activeHourlyMachine}
@@ -2713,7 +2713,7 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
               </div>
 
               {/* Right panel: locked 24h summary across all 4 machines (independent of active machine selection) */}
-              <aside className="min-w-0 lg:sticky lg:top-0 self-start">
+              <aside className="min-w-0 2xl:sticky 2xl:top-0 self-start">
                 <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
                   <div className="px-3.5 py-3 border-b border-slate-200 bg-gradient-to-b from-slate-50 to-white">
                     <div className="flex items-start justify-between gap-2">

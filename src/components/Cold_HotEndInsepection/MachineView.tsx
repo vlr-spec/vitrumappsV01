@@ -10,7 +10,7 @@ export type InspectionStatus = 'idle' | 'ok' | 'warning' | 'defect';
 export interface GobColumn {
   /** Front / Middle / Rear cavity position. */
   gob: GobPosition;
-  /** Column heading shown above the cells, e.g. "GOB 1 - F". */
+  /** Column heading shown above the cells (Front / Middle / Rear). */
   label: string;
 }
 
@@ -22,7 +22,7 @@ export interface GobCell {
   /** Zero-based index inside the machine's gob column list. */
   gobIndex: number;
   gob: GobPosition;
-  /** Short cavity label, e.g. "GOB 2". */
+  /** Short cavity label, e.g. "Gob 1". */
   label: string;
   /** Mould number from the Hourly Hotend Inspection Report, e.g. "M-01". */
   mouldNo?: string;
@@ -97,15 +97,21 @@ export interface MachineViewProps {
  * Default machine configuration
  * ═══════════════════════════════════════════════════════════════════════════ */
 
+const GOB_FULL_LABEL: Record<GobPosition, string> = {
+  F: 'Front',
+  M: 'Middle',
+  R: 'Rear',
+};
+
 const GOB_COLUMNS: Record<2 | 3, GobColumn[]> = {
   2: [
-    { gob: 'F', label: 'GOB 1 - F' },
-    { gob: 'R', label: 'GOB 2 - R' },
+    { gob: 'F', label: GOB_FULL_LABEL.F },
+    { gob: 'R', label: GOB_FULL_LABEL.R },
   ],
   3: [
-    { gob: 'F', label: 'GOB 1 - F' },
-    { gob: 'M', label: 'GOB 2 - M' },
-    { gob: 'R', label: 'GOB 3 - R' },
+    { gob: 'F', label: GOB_FULL_LABEL.F },
+    { gob: 'M', label: GOB_FULL_LABEL.M },
+    { gob: 'R', label: GOB_FULL_LABEL.R },
   ],
 };
 
@@ -136,7 +142,7 @@ const buildMachineConfig = (definition: MachineDefinition): MachineConfig => {
       section,
       gobIndex,
       gob: column.gob,
-      label: `GOB ${gobIndex + 1}`,
+      label: `Gob ${gobIndex + 1}`,
       mouldNo: '',
       status: 'idle',
       defectCount: 0,
@@ -252,7 +258,7 @@ const GobPairBox: React.FC<{
   const isDefect = hasActiveDefect(cell);
   const defectText = isDefect ? getDefectDisplayText(cell) : '';
 
-  const baseLabel = `${machineName} · SECTION ${cell.section} · ${cell.label} (${cell.gob})${
+  const baseLabel = `${machineName} · SECTION ${cell.section} · ${cell.label} (${GOB_FULL_LABEL[cell.gob]})${
     resolvedMouldNo ? ` · Mould ${resolvedMouldNo}` : ''
   }${cell.cavityId ? ` · Cavity ${cell.cavityId}` : ''}`;
 
@@ -371,10 +377,7 @@ const MachineCard: React.FC<{
             }`}
           >
             {machine.name}
-          </span>
-          <span className="mt-1 text-[8.5px] font-bold uppercase tracking-[0.06em] text-blue-900/70 sm:text-[9px] xl:text-[10px]">
-            {machine.sectionCount} Sections | {machine.gobCount} Gobs - {machine.gobTypeLabel}
-          </span>
+          </span>
         </button>
 
         {/* Safety-net horizontal scroll for ultra-narrow viewports (<340px) */}
@@ -486,7 +489,7 @@ export const MachineView: React.FC<MachineViewProps> = ({
         if (cell) {
           const mould = (mouldNumbersByGobId?.[cell.id] ?? cell.mouldNo ?? '').trim();
           const defectInfo = hasActiveDefect(cell) ? ` · ${getDefectDisplayText(cell)}` : '';
-          return `${machine.name} · Section ${row.section} · ${cell.label} (${cell.gob})${
+          return `${machine.name} · Section ${row.section} · ${cell.label} (${GOB_FULL_LABEL[cell.gob]})${
             mould ? ` · Mould ${mould}` : ''
           }${defectInfo}`;
         }
