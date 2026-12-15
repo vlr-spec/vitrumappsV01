@@ -1105,7 +1105,7 @@ const HourlyHotEndTable: React.FC<HourlyHotEndTableProps> = ({
 
   return (
     <div style={{ backgroundColor: C.white, border: `1px solid ${BLUE.border}`, borderRadius: 10, boxShadow: '0 1px 2px rgba(37,99,235,0.06)', overflow: 'hidden' }}>
-      <div ref={scrollRef} style={{ overflowX: 'auto' }} onScroll={() => setHoveredCellId(null)}>
+      <div ref={scrollRef} className="w-full overflow-auto max-h-[calc(100dvh-140px)] lg:max-h-none" style={{ WebkitOverflowScrolling: 'touch' } as React.CSSProperties} onScroll={() => setHoveredCellId(null)}>
         <table style={{ width: '100%', minWidth: 920, borderCollapse: 'separate', borderSpacing: 0, fontSize: '12px', tableLayout: 'fixed' }}>
           <thead>
             <tr>
@@ -1321,7 +1321,8 @@ const InspectionTable: React.FC<InspectionTableProps> = ({
     borderRight: `1px solid ${C.border}`,
     padding: 0,
     verticalAlign: 'middle',
-    height: '28px',
+    height: '34px',
+    minHeight: '34px',
   };
 
   const headRow1Ref = useRef<HTMLTableRowElement>(null);
@@ -1348,37 +1349,56 @@ const InspectionTable: React.FC<InspectionTableProps> = ({
   const MOULD_CHANGE_BORDER = '#eab308';
   const MOULD_CHANGE_TEXT = '#713f12';
 
+  // Responsive sticky column widths (CSS vars so header/body stay aligned)
+  const stickyColsStyle = {
+    ['--shift-col' as any]: '54px',
+    ['--sec-label-col' as any]: '62px',
+    WebkitOverflowScrolling: 'touch',
+  } as React.CSSProperties & Record<string, string>;
+
   return (
     <div style={{ backgroundColor: C.white, border: `1px solid ${C.border}`, borderRadius: 8, boxShadow: '0 1px 2px rgba(0,0,0,0.04)', overflow: 'visible' }}>
-      <div ref={scrollRef} style={{ overflowX: 'auto', overflowY: 'visible', maxHeight: 'none', borderRadius: 8 }} onScroll={() => setHoveredCellId(null)}>
+      <style>{`
+        .insp-sticky-shift { width: var(--shift-col); min-width: var(--shift-col); max-width: var(--shift-col); }
+        .insp-sticky-sec { width: var(--sec-label-col); min-width: var(--sec-label-col); max-width: var(--sec-label-col); left: var(--shift-col) !important; }
+        @media (min-width: 640px) {
+          .insp-sticky-vars { --shift-col: 76px !important; --sec-label-col: 86px !important; }
+        }
+      `}</style>
+      <div
+        ref={scrollRef}
+        className="insp-sticky-vars w-full overflow-auto max-h-[calc(100dvh-140px)] lg:max-h-none"
+        style={{ ...stickyColsStyle, borderRadius: 8 }}
+        onScroll={() => setHoveredCellId(null)}
+      >
         <table style={{ width: '100%', minWidth: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '11px', tableLayout: 'auto' }}>
         <thead>
           <tr ref={headRow1Ref}>
-            <th rowSpan={2} style={{ ...thBase, position: 'sticky', top: 0, left: 0, zIndex: 30, minWidth: 68, width: 68, textAlign: 'left', paddingLeft: 8, boxShadow: `inset 0 -1px 0 ${C.border}` }}>Shift</th>
-            <th rowSpan={2} style={{ ...thBase, position: 'sticky', top: 0, left: 68, zIndex: 30, minWidth: 78, width: 78, textAlign: 'left', paddingLeft: 8, boxShadow: `inset 0 -1px 0 ${C.border}`, borderRight: sectionEndBorder }}>Sections</th>
+            <th rowSpan={2} className="insp-sticky-shift" style={{ ...thBase, position: 'sticky', top: 0, left: 0, zIndex: 30, textAlign: 'left', paddingLeft: 6, boxShadow: `inset 0 -1px 0 ${C.border}` }}>Shift</th>
+            <th rowSpan={2} className="insp-sticky-sec" style={{ ...thBase, position: 'sticky', top: 0, zIndex: 30, textAlign: 'left', paddingLeft: 6, boxShadow: `inset 0 -1px 0 ${C.border}`, borderRight: sectionEndBorder }}>Sections</th>
             {sections.map((section) => (
               <th
                 key={`sec-${section}`}
                 colSpan={subCols.length}
-                style={{ ...thBase, position: 'sticky', top: 0, zIndex: 20, minWidth: subCols.length * 52, fontSize: '12px', fontWeight: 800, boxShadow: `inset 0 -1px 0 ${C.border}`, borderRight: sectionEndBorder }}
+                style={{ ...thBase, position: 'sticky', top: 0, zIndex: 20, minWidth: subCols.length * 50, fontSize: '12px', fontWeight: 800, boxShadow: `inset 0 -1px 0 ${C.border}`, borderRight: sectionEndBorder }}
               >
                 {section}
               </th>
             ))}
-            <th rowSpan={2} style={{ ...thBase, position: 'sticky', top: 0, zIndex: 20, minWidth: 64, width: 64, boxShadow: `inset 0 -1px 0 ${C.border}` }}>Eff%</th>
-            <th colSpan={2} style={{ ...thBase, position: 'sticky', top: 0, zIndex: 20, minWidth: 124, boxShadow: `inset 0 -1px 0 ${C.border}` }}>Weight</th>
-            <th rowSpan={2} style={{ ...thBase, position: 'sticky', top: 0, zIndex: 20, minWidth: 160, borderRight: 'none', boxShadow: `inset 0 -1px 0 ${C.border}` }}>Remark</th>
+            <th rowSpan={2} style={{ ...thBase, position: 'sticky', top: 0, zIndex: 20, minWidth: 56, width: 56, boxShadow: `inset 0 -1px 0 ${C.border}` }}>Eff%</th>
+            <th colSpan={2} style={{ ...thBase, position: 'sticky', top: 0, zIndex: 20, minWidth: 108, boxShadow: `inset 0 -1px 0 ${C.border}` }}>Weight</th>
+            <th rowSpan={2} style={{ ...thBase, position: 'sticky', top: 0, zIndex: 20, minWidth: 140, borderRight: 'none', boxShadow: `inset 0 -1px 0 ${C.border}` }}>Remark</th>
           </tr>
           <tr ref={headRow2Ref}>
             {sections.flatMap((section) =>
               subCols.map((sub, subIdx) => (
-                <th key={`sub-${section}-${sub}`} style={{ ...thBase, position: 'sticky', top: top2, zIndex: 20, minWidth: 52, padding: '3px 3px', fontSize: '11px', color: '#334155', fontWeight: 800, boxShadow: `inset 0 -1px 0 ${C.border}`, borderRight: isSectionEnd(subIdx) ? sectionEndBorder : `1px solid ${C.border}` }}>
+                <th key={`sub-${section}-${sub}`} style={{ ...thBase, position: 'sticky', top: top2, zIndex: 20, minWidth: 50, padding: '3px 2px', fontSize: '11px', color: '#334155', fontWeight: 800, boxShadow: `inset 0 -1px 0 ${C.border}`, borderRight: isSectionEnd(subIdx) ? sectionEndBorder : `1px solid ${C.border}` }}>
                   {sub}
                 </th>
               )),
             )}
-            <th style={{ ...thBase, position: 'sticky', top: top2, zIndex: 20, minWidth: 62, width: 62, fontSize: '11px', fontWeight: 800, boxShadow: `inset 0 -1px 0 ${C.border}` }}>F</th>
-            <th style={{ ...thBase, position: 'sticky', top: top2, zIndex: 20, minWidth: 62, width: 62, fontSize: '11px', fontWeight: 800, boxShadow: `inset 0 -1px 0 ${C.border}` }}>R</th>
+            <th style={{ ...thBase, position: 'sticky', top: top2, zIndex: 20, minWidth: 54, width: 54, fontSize: '11px', fontWeight: 800, boxShadow: `inset 0 -1px 0 ${C.border}` }}>F</th>
+            <th style={{ ...thBase, position: 'sticky', top: top2, zIndex: 20, minWidth: 54, width: 54, fontSize: '11px', fontWeight: 800, boxShadow: `inset 0 -1px 0 ${C.border}` }}>R</th>
           </tr>
         </thead>
         <tbody>
@@ -1415,6 +1435,7 @@ const InspectionTable: React.FC<InspectionTableProps> = ({
                       {rowIndex === 0 && (
                         <td
                           rowSpan={rowsInShift}
+                          className="insp-sticky-shift"
                           style={{
                             ...tdBase,
                             position: 'sticky',
@@ -1423,8 +1444,8 @@ const InspectionTable: React.FC<InspectionTableProps> = ({
                             backgroundColor: shiftBg,
                             color: shiftColor,
                             fontWeight: 800,
-                            fontSize: '12px',
-                            padding: '6px 8px',
+                            fontSize: '11px',
+                            padding: '6px 6px',
                             borderRight: `1px solid ${shiftBorder}`,
                             borderBottom: shiftEndBorder,
                             verticalAlign: 'top',
@@ -1434,15 +1455,15 @@ const InspectionTable: React.FC<InspectionTableProps> = ({
                         </td>
                       )}
                       <td
+                        className="insp-sticky-sec"
                         style={{
                           ...tdBase,
                           position: 'sticky',
-                          left: 68,
                           zIndex: 10,
                           backgroundColor: stickyBg,
                           fontWeight: isMould ? 800 : 700,
-                          fontSize: isMould ? '13px' : '12px',
-                          padding: '4px 10px',
+                          fontSize: isMould ? '12px' : '11px',
+                          padding: '4px 6px',
                           color: isMould ? C.textMain : '#334155',
                           whiteSpace: 'nowrap',
                           fontVariantNumeric: isMould ? undefined : 'tabular-nums',
@@ -1573,6 +1594,7 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
   const [activeMachine, setActiveMachine] = useState<MachineId>(1);
   const [formData, setFormData] = useState<Record<MachineId, MachineFormData>>(() => makeInitialData());
   const [saveStatus, setSaveStatus] = useState<SaveStatus>({ kind: 'idle', message: '' });
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   // Hourly Hotend Inspection Report (SOURCE OF TRUTH, independent local state per machine/date/hour)
   const [activeHourlyMachine, setActiveHourlyMachine] = useState<MachineId>(1);
@@ -2297,17 +2319,17 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
 
   return (
     <div
-      className="p-4 md:p-6 w-full max-w-[1800px] mx-auto animate-in fade-in duration-200"
-      style={{ height: `calc(100vh - ${appHeaderH}px)` }}
+      className="p-1.5 sm:p-3 lg:p-6 w-full max-w-[1800px] mx-auto animate-in fade-in duration-200 min-h-[calc(100dvh-var(--app-header-h))] lg:h-[calc(100dvh-var(--app-header-h))]"
+      style={{ ['--app-header-h' as any]: `${appHeaderH}px` }}
     >
-      <div className="h-full min-h-0 flex flex-col bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
+      <div className="min-h-0 flex flex-col bg-white border border-slate-200 rounded-lg sm:rounded-xl shadow-sm overflow-visible lg:overflow-hidden lg:h-full">
         <div className="shrink-0 bg-white z-20">
-          <div className="px-4 md:px-5 pt-3 border-b border-slate-200 bg-white">
-            <div className="flex items-center gap-1 overflow-x-auto">
+          <div className="px-2 sm:px-4 md:px-5 pt-2 sm:pt-3 border-b border-slate-200 bg-white">
+            <div className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [-webkit-overflow-scrolling:touch]">
               {TOP_TABS.map((tab) => {
                 const active = activeTab === tab.id;
                 return (
-                  <button key={tab.id} type="button" onClick={() => setActiveTab(tab.id)} className={`relative px-4 py-2.5 text-sm font-semibold whitespace-nowrap border-b-2 transition-colors ${active ? 'border-blue-700 text-blue-700' : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300'}`}>
+                  <button key={tab.id} type="button" onClick={() => setActiveTab(tab.id)} className={`relative shrink-0 px-3 py-2 text-xs sm:px-4 sm:py-2.5 sm:text-sm font-semibold whitespace-nowrap border-b-2 transition-colors ${active ? 'border-blue-700 text-blue-700' : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300'}`}>
                     {tab.label}
                   </button>
                 );
@@ -2315,33 +2337,33 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
             </div>
           </div>
 
-          <div className="px-4 md:px-5 py-4 border-b border-slate-200 bg-white">
+          <div className="px-2 sm:px-4 md:px-5 py-2 sm:py-4 border-b border-slate-200 bg-white">
             {activeTab === 'machine-view' && (
-              <div className="bg-slate-50/60 border border-slate-200 rounded-lg p-3 md:p-4">
-                <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-                  <div className="flex flex-wrap items-end gap-3">
+              <div className="bg-slate-50/60 border border-slate-200 rounded-lg p-2.5 sm:p-3 md:p-4">
+                <div className="flex flex-col gap-2 sm:gap-3 lg:flex-row lg:items-end lg:justify-between">
+                  <div className="flex flex-wrap items-end gap-2 sm:gap-3">
                     <label className="block">
-                      <span className="block text-xs font-bold text-slate-700 mb-1">Date</span>
+                      <span className="block text-[11px] sm:text-xs font-bold text-slate-700 mb-1">Date</span>
                       <input
                         type="date"
                         value={effectiveMachineViewDate}
                         onChange={(e) => { setMachineViewDateTouched(true); setMachineViewDate(e.target.value); }}
-                        className="w-[170px] max-w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                        className="w-[150px] sm:w-[170px] max-w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
                       />
                     </label>
                     <label className="block">
-                      <span className="block text-xs font-bold text-slate-700 mb-1">Hour</span>
+                      <span className="block text-[11px] sm:text-xs font-bold text-slate-700 mb-1">Hour</span>
                       <select
                         value={effectiveMachineViewHour}
                         onChange={(e) => { setHourTouched(true); const slot = e.target.value as HourSlot; setMachineViewHour(slot); setActiveHourlyHour(slot); }}
-                        className="w-[130px] max-w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                        className="w-[110px] sm:w-[130px] max-w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
                       >
                         {HOURLY_TIME_SLOTS.map((slot) => (
                           <option key={slot} value={slot}>{slot}</option>
                         ))}
                       </select>
                     </label>
-                    <div className="text-xs text-slate-500 pb-2">
+                    <div className="text-[11px] sm:text-xs text-slate-500 pb-1 sm:pb-2 max-w-full">
                       Showing defects from <span className="font-semibold text-slate-700">Hourly Hotend Inspection</span> for the selected date &amp; hour.
                     </div>
                   </div>
@@ -2351,103 +2373,145 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
             )}
 
             {activeTab === 'hot-end' && (
-              <div className="space-y-4">
-                <div className="flex items-center gap-2 flex-wrap">
+              <div className="space-y-2 sm:space-y-4">
+                <div className="grid grid-cols-4 gap-1.5 sm:flex sm:flex-wrap sm:gap-2">
                   {MACHINES.map((m) => {
                     const active = activeMachine === m;
                     return (
-                      <button key={m} type="button" onClick={() => setActiveMachine(m)} className={`px-4 py-2 rounded-lg text-sm font-semibold border transition-colors ${active ? 'bg-blue-700 text-white border-blue-700 shadow-sm' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'}`} aria-pressed={active}>
-                        Machine {m}
+                      <button key={m} type="button" onClick={() => setActiveMachine(m)} className={`px-2 py-1.5 text-xs sm:px-4 sm:py-2 sm:text-sm rounded-lg font-semibold border transition-colors text-center ${active ? 'bg-blue-700 text-white border-blue-700 shadow-sm' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'}`} aria-pressed={active}>
+                        <span className="sm:hidden">M{m}</span>
+                        <span className="hidden sm:inline">Machine {m}</span>
                       </button>
                     );
                   })}
                 </div>
 
-                <div className="bg-slate-50/60 border border-slate-200 rounded-lg p-3 md:p-4">
-                  <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-2xl flex-1">
-                      <label className="block">
-                        <span className="block text-xs font-bold text-slate-700 mb-1">Date</span>
-                        <input type="date" value={currentMachineData.date} onChange={(e) => setDateField(e.target.value)} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
-                      </label>
-                      <div className="block">
-                        <span className="block text-xs font-bold text-slate-700 mb-1">Job Name(s) <span className="font-normal text-slate-400">(from Hourly Production Report)</span></span>
-                        <div className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-800">
-                          {activeJobNames.length > 0 ? activeJobNames.join(', ') : <span className="text-slate-400 font-normal">{jobsLoading ? 'Loading...' : '—'}</span>}
+                <div className="bg-slate-50/60 border border-slate-200 rounded-lg p-2.5 sm:p-3 md:p-4">
+                  {/* Mobile/tablet compact toggle row */}
+                  <div className="flex items-center justify-between gap-2 lg:hidden">
+                    <button
+                      type="button"
+                      onClick={() => setFiltersOpen((v) => !v)}
+                      className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700"
+                      aria-expanded={filtersOpen}
+                      aria-controls="hot-end-filters"
+                    >
+                      <span>{filtersOpen ? 'Hide filters' : 'Filters'}</span>
+                      <span className="text-[10px] text-slate-500 truncate max-w-[140px]">{currentMachineData.date || 'No date'} · M{activeMachine}</span>
+                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button type="button" onClick={handleSave} className="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors">Save</button>
+                      <button type="button" onClick={handleExport} className="inline-flex items-center justify-center rounded-lg border border-blue-700 bg-blue-700 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800 transition-colors shadow-sm">Export</button>
+                    </div>
+                  </div>
+
+                  <div id="hot-end-filters" className={`${filtersOpen ? 'mt-3 block' : 'hidden'} lg:mt-0 lg:block`}>
+                    <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+                      <div className="grid grid-cols-2 sm:grid-cols-2 gap-2 sm:gap-3 max-w-2xl flex-1">
+                        <label className="block col-span-1">
+                          <span className="block text-[11px] sm:text-xs font-bold text-slate-700 mb-1">Date</span>
+                          <input type="date" value={currentMachineData.date} onChange={(e) => setDateField(e.target.value)} className="w-full rounded-lg border border-slate-300 bg-white px-2.5 sm:px-3 py-2 text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
+                        </label>
+                        <div className="block col-span-1">
+                          <span className="block text-[11px] sm:text-xs font-bold text-slate-700 mb-1">Job Name(s) <span className="font-normal text-slate-400 hidden sm:inline">(from Hourly Production Report)</span></span>
+                          <div className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 sm:px-3 py-2 text-sm font-semibold text-slate-800 truncate" title={activeJobNames.join(', ')}>
+                            {activeJobNames.length > 0 ? activeJobNames.join(', ') : <span className="text-slate-400 font-normal">{jobsLoading ? 'Loading...' : '-'}</span>}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="hidden lg:flex flex-col items-start lg:items-end gap-1.5">
+                        <div className="flex items-center gap-2">
+                          <button type="button" onClick={handleSave} className="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-colors">Save</button>
+                          <button type="button" onClick={handleExport} className="inline-flex items-center justify-center rounded-lg border border-blue-700 bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 transition-colors shadow-sm">Export</button>
                         </div>
                       </div>
                     </div>
-
-                    <div className="flex flex-col items-start lg:items-end gap-1.5">
-                      <div className="flex items-center gap-2">
-                        <button type="button" onClick={handleSave} className="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-colors">Save</button>
-                        <button type="button" onClick={handleExport} className="inline-flex items-center justify-center rounded-lg border border-blue-700 bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 transition-colors shadow-sm">Export</button>
-                      </div>
-                      {saveStatus.kind !== 'idle' && (
-                        <p className={`text-xs font-semibold ${saveStatus.kind === 'exported' ? 'text-emerald-700' : saveStatus.kind === 'error' ? 'text-red-600' : 'text-slate-600'}`} role="status" aria-live="polite">{saveStatus.message}</p>
-                      )}
-                    </div>
                   </div>
+                  {saveStatus.kind !== 'idle' && (
+                    <p className={`mt-2 text-xs font-semibold ${saveStatus.kind === 'exported' ? 'text-emerald-700' : saveStatus.kind === 'error' ? 'text-red-600' : 'text-slate-600'}`} role="status" aria-live="polite">{saveStatus.message}</p>
+                  )}
                 </div>
               </div>
             )}
 
             {activeTab === 'hourly-hot-end' && (
-              <div className="space-y-3">
-                <div className="bg-slate-50/60 border border-slate-200 rounded-lg p-3 md:p-4">
-                  <div className="flex flex-col gap-3 xl:flex-row xl:items-end xl:justify-between">
-                    <div className="flex flex-wrap items-end gap-3">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        {MACHINES.map((m) => {
-                          const active = activeHourlyMachine === m;
-                          return (
-                            <button key={m} type="button" onClick={() => setActiveHourlyMachine(m)} className={`px-4 py-2 rounded-lg text-sm font-semibold border transition-colors ${active ? 'bg-blue-700 text-white border-blue-700 shadow-sm' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'}`} aria-pressed={active}>
-                              Machine {m}
-                            </button>
-                          );
-                        })}
-                      </div>
+              <div className="space-y-2 sm:space-y-3">
+                <div className="bg-slate-50/60 border border-slate-200 rounded-lg p-2.5 sm:p-3 md:p-4">
+                  {/* Mobile/tablet compact toggle row */}
+                  <div className="flex items-center justify-between gap-2 lg:hidden">
+                    <button
+                      type="button"
+                      onClick={() => setFiltersOpen((v) => !v)}
+                      className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 min-w-0"
+                      aria-expanded={filtersOpen}
+                      aria-controls="hourly-filters"
+                    >
+                      <span className="shrink-0">{filtersOpen ? 'Hide filters' : 'Filters'}</span>
+                      <span className="text-[10px] text-slate-500 truncate">{currentHourlyData.date || 'No date'} · M{activeHourlyMachine} · {activeHourlyHour}</span>
+                    </button>
+                    <button type="button" onClick={handleHourlySave} className="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors shrink-0">Save</button>
+                  </div>
 
-                      <label className="block">
-                        <span className="block text-xs font-bold text-slate-700 mb-1">Date</span>
-                        <input type="date" value={currentHourlyData.date} onChange={(e) => setHourlyDate(e.target.value)} placeholder="dd-mm-yyyy" className="w-[170px] max-w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
-                      </label>
+                  <div id="hourly-filters" className={`${filtersOpen ? 'mt-3 block' : 'hidden'} lg:mt-0 lg:block`}>
+                    <div className="flex flex-col gap-3 xl:flex-row xl:items-end xl:justify-between">
+                      <div className="flex flex-col gap-2 sm:gap-3">
+                        <div className="grid grid-cols-4 gap-1.5 sm:flex sm:flex-wrap sm:gap-2">
+                          {MACHINES.map((m) => {
+                            const active = activeHourlyMachine === m;
+                            return (
+                              <button key={m} type="button" onClick={() => setActiveHourlyMachine(m)} className={`px-2 py-1.5 text-xs sm:px-4 sm:py-2 sm:text-sm rounded-lg font-semibold border transition-colors text-center ${active ? 'bg-blue-700 text-white border-blue-700 shadow-sm' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'}`} aria-pressed={active}>
+                                <span className="sm:hidden">M{m}</span>
+                                <span className="hidden sm:inline">Machine {m}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
 
-                      <label className="block">
-                        <span className="block text-xs font-bold text-slate-700 mb-1">Shift</span>
-                        <select
-                          value={(() => { const idx = HOURLY_TIME_SLOTS.indexOf(activeHourlyHour); return idx <= 7 ? 1 : idx <= 15 ? 2 : 3; })()}
-                          onChange={(e) => { const v = Number(e.target.value); const slot = (v === 1 ? '7 AM' : v === 2 ? '3 PM' : '11 PM') as HourSlot; setHourTouched(true); setActiveHourlyHour(slot); setMachineViewHour(slot); }}
-                          className="w-[130px] max-w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                        >
-                          <option value={1}>Shift 1</option>
-                          <option value={2}>Shift 2</option>
-                          <option value={3}>Shift 3</option>
-                        </select>
-                      </label>
+                        <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-end sm:gap-3">
+                          <label className="block min-w-0">
+                            <span className="block text-[11px] sm:text-xs font-bold text-slate-700 mb-1">Date</span>
+                            <input type="date" value={currentHourlyData.date} onChange={(e) => setHourlyDate(e.target.value)} placeholder="dd-mm-yyyy" className="w-full sm:w-[170px] max-w-full rounded-lg border border-slate-300 bg-white px-2.5 sm:px-3 py-2 text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
+                          </label>
 
-                      <div className="block min-w-[220px] max-w-[360px] flex-1">
-                        <span className="block text-xs font-bold text-slate-700 mb-1">Product</span>
-                        <div className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-800 truncate" title={hourlyProductName || ''}>
-                          {currentHourlyData.date ? (hourlyProductLoading ? <span className="text-slate-400 font-normal">Loading...</span> : (hourlyProductName || <span className="text-slate-400 font-normal">—</span>)) : <span className="text-slate-400 font-normal">—</span>}
+                          <label className="block min-w-0">
+                            <span className="block text-[11px] sm:text-xs font-bold text-slate-700 mb-1">Shift</span>
+                            <select
+                              value={(() => { const idx = HOURLY_TIME_SLOTS.indexOf(activeHourlyHour); return idx <= 7 ? 1 : idx <= 15 ? 2 : 3; })()}
+                              onChange={(e) => { const v = Number(e.target.value); const slot = (v === 1 ? '7 AM' : v === 2 ? '3 PM' : '11 PM') as HourSlot; setHourTouched(true); setActiveHourlyHour(slot); setMachineViewHour(slot); }}
+                              className="w-full sm:w-[130px] max-w-full rounded-lg border border-slate-300 bg-white px-2.5 sm:px-3 py-2 text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                            >
+                              <option value={1}>Shift 1</option>
+                              <option value={2}>Shift 2</option>
+                              <option value={3}>Shift 3</option>
+                            </select>
+                          </label>
+
+                          <div className="block col-span-2 sm:col-span-1 min-w-0 sm:min-w-[220px] sm:max-w-[360px] sm:flex-1">
+                            <span className="block text-[11px] sm:text-xs font-bold text-slate-700 mb-1">Product</span>
+                            <div className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 sm:px-3 py-2 text-sm font-semibold text-slate-800 truncate" title={hourlyProductName || ''}>
+                              {currentHourlyData.date ? (hourlyProductLoading ? <span className="text-slate-400 font-normal">Loading...</span> : (hourlyProductName || <span className="text-slate-400 font-normal">-</span>)) : <span className="text-slate-400 font-normal">-</span>}
+                            </div>
+                          </div>
                         </div>
                       </div>
-                    </div>
 
-                    <div className="flex flex-col items-start xl:items-end gap-1.5 shrink-0">
-                      <button type="button" onClick={handleHourlySave} className="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-colors">Save</button>
-                      {hourlySaveStatus.kind !== 'idle' && (
-                        <p className={`text-xs font-semibold ${hourlySaveStatus.kind === 'exported' ? 'text-emerald-700' : hourlySaveStatus.kind === 'error' ? 'text-red-600' : 'text-slate-600'}`} role="status" aria-live="polite">{hourlySaveStatus.message}</p>
-                      )}
+                      <div className="hidden lg:flex flex-col items-start xl:items-end gap-1.5 shrink-0">
+                        <button type="button" onClick={handleHourlySave} className="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-colors">Save</button>
+                      </div>
                     </div>
                   </div>
 
+                  {hourlySaveStatus.kind !== 'idle' && (
+                    <p className={`mt-2 text-xs font-semibold ${hourlySaveStatus.kind === 'exported' ? 'text-emerald-700' : hourlySaveStatus.kind === 'error' ? 'text-red-600' : 'text-slate-600'}`} role="status" aria-live="polite">{hourlySaveStatus.message}</p>
+                  )}
+
                   <div className="mt-3 pt-3 border-t border-slate-200">
                     <div className="flex items-center justify-between gap-2 mb-2">
-                      <span className="text-xs font-bold text-slate-700">Time (7 AM – 6 AM)</span>
+                      <span className="text-[11px] sm:text-xs font-bold text-slate-700">Time (7 AM - 6 AM)</span>
                       <span className="text-[11px] font-semibold text-blue-700">Selected: {activeHourlyHour}</span>
                     </div>
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex overflow-x-auto gap-1.5 pb-1 [scrollbar-width:thin] [-webkit-overflow-scrolling:touch] sm:grid sm:grid-cols-6 lg:flex lg:flex-wrap lg:overflow-visible">
                       {HOURLY_TIME_SLOTS.map((slot) => {
                         const active = activeHourlyHour === slot;
                         return (
@@ -2455,7 +2519,7 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
                             key={slot}
                             type="button"
                             onClick={() => { setHourTouched(true); setActiveHourlyHour(slot); setMachineViewHour(slot); }}
-                            className={`px-2.5 py-1.5 rounded-md text-[11px] font-bold border transition-colors min-w-[54px] ${active ? 'bg-blue-700 text-white border-blue-700 shadow-sm' : 'bg-white text-slate-600 border-slate-200 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-200'}`}
+                            className={`px-2.5 py-1.5 rounded-md text-[11px] font-bold border transition-colors min-w-[56px] shrink-0 ${active ? 'bg-blue-700 text-white border-blue-700 shadow-sm' : 'bg-white text-slate-600 border-slate-200 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-200'}`}
                             aria-pressed={active}
                           >
                             {slot}
@@ -2472,7 +2536,7 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex-1 min-h-0 overflow-auto p-4 md:p-5 bg-slate-50/30">
+        <div className="flex-1 min-h-0 overflow-visible lg:overflow-auto p-1.5 sm:p-3 md:p-5 bg-slate-50/30">
           {activeTab === 'machine-view' && (
             <MachineView
               machines={machineConfigs}

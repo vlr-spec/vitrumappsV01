@@ -272,11 +272,11 @@ const GobPairBox: React.FC<{
     : undefined;
 
   return (
-    <div className="flex min-h-11 w-full min-w-0 items-stretch lg:min-h-[clamp(40px,4.8vh,54px)]">
+    <div className="flex min-h-10 w-full min-w-0 items-stretch sm:min-h-11 lg:min-h-[clamp(40px,4.8vh,54px)]">
       {/* Small mould number box on the left side */}
       <div
         title={resolvedMouldNo ? `Mould No: ${resolvedMouldNo}` : 'Mould No from Hourly Hotend Inspection'}
-        className={`flex w-10 shrink-0 items-center justify-center rounded-l-sm border border-r-0 border-blue-300/90 px-1 text-[10px] font-bold tabular-nums xl:w-11 xl:text-[11px] ${
+        className={`flex w-7 shrink-0 items-center justify-center rounded-l-sm border border-r-0 border-blue-300/90 px-0.5 text-[9px] font-bold tabular-nums sm:w-10 sm:px-1 sm:text-[10px] xl:w-11 xl:text-[11px] ${
           resolvedMouldNo
             ? 'bg-blue-100/75 text-[#1e3a5f]'
             : 'bg-blue-50/65 text-slate-400'
@@ -293,7 +293,7 @@ const GobPairBox: React.FC<{
         aria-pressed={selected}
         title={tooltipLabel}
         style={defectStyle}
-        className={`relative flex min-w-0 flex-1 items-center justify-center rounded-r-sm border px-1.5 py-1 text-center text-[10px] font-bold leading-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 xl:text-[11px] ${getGobCellClasses(
+        className={`relative flex min-w-0 flex-1 items-center justify-center rounded-r-sm border px-1 py-1 text-center text-[9px] font-bold leading-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 sm:px-1.5 sm:text-[10px] xl:text-[11px] ${getGobCellClasses(
           cell,
           selected,
         )}`}
@@ -346,7 +346,7 @@ const MachineCard: React.FC<{
   const gridTemplateColumns = getMachineGridColumns(machine.gobCount);
 
   return (
-    <div className="flex w-full min-w-0 flex-col [--sec-col:30px] xl:[--sec-col:34px]">
+    <div className="flex w-full min-w-0 flex-col [--sec-col:24px] sm:[--sec-col:30px] xl:[--sec-col:34px]">
       <div
         className={`flex w-full min-w-0 flex-col overflow-hidden rounded-xl border transition-colors ${
           isMachineActive
@@ -359,81 +359,84 @@ const MachineCard: React.FC<{
           type="button"
           onClick={() => onMachineClick(machine)}
           aria-pressed={isMachineActive}
-          className={`flex flex-col items-center border-b px-3 py-2 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+          className={`flex flex-col items-center border-b px-2 py-2 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 sm:px-3 ${
             isMachineActive
               ? 'border-blue-300 bg-blue-100/80'
               : 'border-blue-200/80 bg-[#dbeafe]/75 hover:bg-[#dbeafe]'
           }`}
         >
           <span
-            className={`text-sm font-extrabold uppercase tracking-[0.08em] xl:text-base ${
+            className={`text-[13px] font-extrabold uppercase tracking-[0.06em] sm:text-sm sm:tracking-[0.08em] xl:text-base ${
               isMachineActive ? 'text-blue-800' : 'text-[#1e3a5f]'
             }`}
           >
             {machine.name}
           </span>
-          <span className="mt-0.5 text-[9px] font-bold uppercase tracking-[0.04em] text-blue-900/75 xl:text-[10px]">
+          <span className="mt-0.5 text-[8.5px] font-bold uppercase tracking-[0.03em] text-blue-900/75 sm:text-[9px] sm:tracking-[0.04em] xl:text-[10px]">
             ({machine.sectionCount} SECTIONS | {machine.gobCount} GOBS - {machine.gobTypeLabel})
           </span>
         </button>
 
-        <div className="p-3 xl:p-4">
-          {/* GOB Column Headers */}
-          <div className="mb-2 grid gap-1.5 xl:gap-2" style={{ gridTemplateColumns }}>
-            <span aria-hidden="true" />
-            {machine.gobColumns.map((col) => (
-              <div
-                key={`${machine.id}-${col.gob}`}
-                className="truncate rounded-sm border border-blue-200/80 bg-[#eff6ff] px-1 py-1 text-center text-[9px] font-bold uppercase tracking-tight text-[#1e3a5f] xl:text-[10px] xl:tracking-[0.04em]"
-                title={col.label}
-              >
-                {col.label}
-              </div>
-            ))}
-          </div>
-
-          {/* Section Rows (plain section numbers 1, 2, 3...) */}
-          <div className="space-y-1.5 xl:space-y-2">
-            {machine.rows.map((row) => {
-              const isSectionActive = activeSectionId === row.id;
-              return (
+        {/* Safety-net horizontal scroll for ultra-narrow viewports (<340px) */}
+        <div className="overflow-x-auto [@media(min-width:340px)]:overflow-x-visible">
+          <div className="min-w-75 p-2 sm:min-w-0 sm:p-3 xl:p-4">
+            {/* GOB Column Headers */}
+            <div className="mb-2 grid gap-1 sm:gap-1.5 xl:gap-2" style={{ gridTemplateColumns }}>
+              <span aria-hidden="true" />
+              {machine.gobColumns.map((col) => (
                 <div
-                  key={row.id}
-                  className={`grid items-center gap-1.5 rounded-md px-0.5 py-0.5 xl:gap-2 ${
-                    isSectionActive ? 'bg-blue-50/80' : 'hover:bg-blue-50/35'
-                  }`}
-                  style={{ gridTemplateColumns }}
+                  key={`${machine.id}-${col.gob}`}
+                  className="truncate rounded-sm border border-blue-200/80 bg-[#eff6ff] px-0.5 py-1 text-center text-[8.5px] font-bold uppercase tracking-tight text-[#1e3a5f] sm:px-1 sm:text-[9px] xl:text-[10px] xl:tracking-[0.04em]"
+                  title={col.label}
                 >
-                  <button
-                    type="button"
-                    onClick={() => onSectionClick(row, machine)}
-                    aria-pressed={isSectionActive}
-                    title={`Section ${row.section} on ${machine.name}`}
-                    className={`flex min-h-11 w-full items-center justify-center rounded text-[12px] font-bold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 lg:min-h-[clamp(40px,4.8vh,54px)] xl:text-[13px] ${
-                      isSectionActive
-                        ? 'bg-blue-600 text-white'
-                        : 'text-[#1e3a5f] hover:bg-blue-100/70 hover:text-blue-800'
-                    }`}
-                  >
-                    {row.section}
-                  </button>
-
-                  {row.cells.map((cell) => (
-                    <GobPairBox
-                      key={cell.id}
-                      machineName={machine.name}
-                      cell={cell}
-                      mouldNo={mouldNumbersByGobId?.[cell.id]}
-                      selected={selectedGobId === cell.id}
-                      onSelect={() => onGobClick({ machine, section: row, gob: cell })}
-                    />
-                  ))}
+                  {col.label}
                 </div>
-              );
-            })}
-          </div>
+              ))}
+            </div>
 
-          <BottleConveyorBracket gobCount={machine.gobCount} />
+            {/* Section Rows (plain section numbers 1, 2, 3...) */}
+            <div className="space-y-1 sm:space-y-1.5 xl:space-y-2">
+              {machine.rows.map((row) => {
+                const isSectionActive = activeSectionId === row.id;
+                return (
+                  <div
+                    key={row.id}
+                    className={`grid items-center gap-1 rounded-md px-0.5 py-0.5 sm:gap-1.5 xl:gap-2 ${
+                      isSectionActive ? 'bg-blue-50/80' : 'hover:bg-blue-50/35'
+                    }`}
+                    style={{ gridTemplateColumns }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onSectionClick(row, machine)}
+                      aria-pressed={isSectionActive}
+                      title={`Section ${row.section} on ${machine.name}`}
+                      className={`flex min-h-10 w-full items-center justify-center rounded text-[11px] font-bold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 sm:min-h-11 sm:text-[12px] lg:min-h-[clamp(40px,4.8vh,54px)] xl:text-[13px] ${
+                        isSectionActive
+                          ? 'bg-blue-600 text-white'
+                          : 'text-[#1e3a5f] hover:bg-blue-100/70 hover:text-blue-800'
+                      }`}
+                    >
+                      {row.section}
+                    </button>
+
+                    {row.cells.map((cell) => (
+                      <GobPairBox
+                        key={cell.id}
+                        machineName={machine.name}
+                        cell={cell}
+                        mouldNo={mouldNumbersByGobId?.[cell.id]}
+                        selected={selectedGobId === cell.id}
+                        onSelect={() => onGobClick({ machine, section: row, gob: cell })}
+                      />
+                    ))}
+                  </div>
+                );
+              })}
+            </div>
+
+            <BottleConveyorBracket gobCount={machine.gobCount} />
+          </div>
         </div>
       </div>
     </div>
@@ -541,10 +544,10 @@ export const MachineView: React.FC<MachineViewProps> = ({
   );
 
   return (
-    <div className={`flex w-full flex-col gap-4 ${className}`}>
+    <div className={`flex w-full flex-col gap-3 sm:gap-4 ${className}`}>
       <style>{DEFECT_BLINK_CSS}</style>
       {selectedSummary && (
-        <div className="flex items-center justify-between rounded-lg border border-blue-200 bg-blue-50/80 px-4 py-2.5 text-[13px] font-semibold text-[#1e3a5f]">
+        <div className="flex items-center justify-between rounded-lg border border-blue-200 bg-blue-50/80 px-3 py-2 text-[12px] font-semibold text-[#1e3a5f] sm:px-4 sm:py-2.5 sm:text-[13px]">
           <span className="truncate pr-3">Selected: {selectedSummary}</span>
           <button
             type="button"
@@ -559,32 +562,36 @@ export const MachineView: React.FC<MachineViewProps> = ({
         </div>
       )}
 
-      <div className="w-full rounded-xl border border-blue-200/80 bg-white p-4 shadow-sm sm:p-5 lg:p-6 xl:p-7">
-        {/* Top Row: Machine 1 (left) and Machine 4 (right) with gap in between */}
-        <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(80px,0.4fr)_minmax(0,1fr)] xl:gap-8">
-          <div className="w-full min-w-0">{machine1 && renderCard(machine1)}</div>
-          <div aria-hidden="true" className="hidden lg:block" />
-          <div className="w-full min-w-0">{machine4 && renderCard(machine4)}</div>
-        </div>
+      <div className="w-full rounded-lg border border-blue-200/80 bg-white p-2 shadow-sm sm:rounded-xl sm:p-4 lg:p-6 xl:p-7">
+        {/* Responsive machine grid:
+            - <md: single column, logical order M1, M2, M3, M4
+            - md to <lg: clean 2-column grid (equal widths)
+            - lg+: preserve desktop layout (M1 left, gap, M4 right on top row; M2+M3 paired below) */}
+        <div className="grid grid-cols-1 items-start gap-3 md:grid-cols-2 md:gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(80px,0.4fr)_minmax(0,1fr)] lg:gap-5 xl:gap-8">
+          <div className="order-1 w-full min-w-0 lg:order-1 lg:col-start-1 lg:row-start-1">{machine1 && renderCard(machine1)}</div>
+          <div aria-hidden="true" className="hidden lg:order-2 lg:col-start-2 lg:row-start-1 lg:block" />
+          <div className="order-4 w-full min-w-0 md:order-4 lg:order-3 lg:col-start-3 lg:row-start-1">{machine4 && renderCard(machine4)}</div>
 
-        {/* Bottom Row: Machine 2 and Machine 3 extended length, closely paired/joined */}
-        {(machine2 || machine3) && (
-          <div className="mt-6 flex w-full flex-col items-stretch justify-center gap-4 sm:flex-row sm:items-start sm:gap-2 lg:mt-5 lg:gap-1 xl:gap-1.5">
-            {machine2 && (
-              <div className="w-full min-w-0 sm:w-[48%] lg:w-[45%] xl:w-[44%]">
-                {renderCard(machine2)}
-              </div>
-            )}
-            {machine3 && (
-              <div className="w-full min-w-0 sm:w-[48%] lg:w-[45%] xl:w-[44%]">
-                {renderCard(machine3)}
+          <div className="order-2 w-full min-w-0 md:order-2 lg:order-4 lg:col-span-3 lg:row-start-2 lg:mt-0">
+            {(machine2 || machine3) && (
+              <div className="mt-0 flex w-full flex-col items-stretch justify-center gap-3 md:contents lg:mt-1 lg:flex lg:flex-row lg:items-start lg:gap-1 xl:gap-1.5">
+                {machine2 && (
+                  <div className="order-2 w-full min-w-0 md:order-2 lg:order-0 lg:w-[45%] xl:w-[44%]">
+                    {renderCard(machine2)}
+                  </div>
+                )}
+                {machine3 && (
+                  <div className="order-3 w-full min-w-0 md:order-3 lg:order-0 lg:w-[45%] xl:w-[44%]">
+                    {renderCard(machine3)}
+                  </div>
+                )}
               </div>
             )}
           </div>
-        )}
+        </div>
 
         {extraMachines.length > 0 && (
-          <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-4">
             {extraMachines.map(renderCard)}
           </div>
         )}
@@ -594,16 +601,16 @@ export const MachineView: React.FC<MachineViewProps> = ({
       {hourlyReportSection && (
         <section
           aria-label="Hourly Hotend Inspection Report"
-          className="w-full rounded-xl border border-slate-200 bg-white shadow-sm"
+          className="w-full rounded-lg border border-slate-200 bg-white shadow-sm sm:rounded-xl"
         >
-          <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-slate-50/70 px-4 py-2.5">
+          <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-slate-50/70 px-3 py-2 sm:px-4 sm:py-2.5">
             <div className="min-w-0">
               <h4 className="text-[11px] font-extrabold uppercase tracking-widest text-[#1e3a5f]">Hourly Hotend Inspection Report</h4>
               <p className="mt-0.5 text-[10px] text-slate-500">Compact inspection log (scroll to view more rows)</p>
             </div>
             <span className="shrink-0 rounded border border-slate-200 bg-white px-2 py-0.5 text-[9px] font-bold uppercase tracking-[0.06em] text-slate-500">Secondary</span>
           </div>
-          <div className="p-2.5 sm:p-3">
+          <div className="overflow-x-auto p-1.5 sm:p-3">
             {hourlyReportSection}
           </div>
         </section>
