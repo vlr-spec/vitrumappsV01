@@ -2755,7 +2755,7 @@ const QAF10_COLUMNS: ReadonlyArray<{ label: string; width: string }> = [
   { label: 'Remarks', width: '16%' },
 ];
 
-type ReportSubTab = 'sqc_qc' | 'numbering' | 'daily_numbering' | 'disposal';
+type ReportSubTab = 'sqc_qc' | 'daily_numbering' | 'disposal' | 'disposal_numbering';
 
 const QAF24_COLUMNS: ReadonlyArray<{ label: string; width: string }> = [
   { label: 'Sr.', width: '3.5%' },
@@ -2774,6 +2774,9 @@ const QAF24_COLUMNS: ReadonlyArray<{ label: string; width: string }> = [
   { label: '% Rej.', width: '5%' },
   { label: 'Defects', width: '16%' },
 ];
+
+const DISPOSAL_NUMBERING_COLUMNS: ReadonlyArray<{ label: string; width: string }> =
+  QAF24_COLUMNS.map((col, idx) => (idx === 3 ? { ...col, label: 'Numbering' } : col));
 
 interface DisposalReportRow {
   key: string;
@@ -2817,6 +2820,162 @@ const formatMonthLabel = (month: string): string => {
 /** Rounds a quantity to 2 decimal places for display and totals. */
 const roundTo2 = (value: number): number => Math.round(value * 100) / 100;
 
+interface DisposalSessionInput {
+  key: string;
+  date: string;
+  opening: number;
+  okBox: number;
+  rejBox: number;
+}
+
+const createDisposalReportBuilder = (
+  reportMonth: string,
+  savedResortingLogs: ResortingLogRecord[],
+  kinds: ReadonlySet<ResortingKind>
+) => {
+  const month = isValidMonth(reportMonth) ? reportMonth : todayIsoDate().slice(0, 7);
+  const start = monthStartIso(month);
+  const end = monthEndIso(month);
+  const rows: DisposalReportRow[] = [];
+
+  const savedBySource = new Map<string, Map<number, ResortingLogRecord>>();
+  for (const rec of savedResortingLogs) {
+    if (!kinds.has(rec.kind)) continue;
+    const mapKey = `${rec.kind}|${rec.source_key}`;
+    let byDepth = savedBySource.get(mapKey);
+    if (!byDepth) {
+      byDepth = new Map<number, ResortingLogRecord>();
+      savedBySource.set(mapKey, byDepth);
+    }
+    byDepth.set(rec.depth, rec);
+  }
+
+  const emitSessions = (
+    item: string,
+    stock: string,
+    packType: string,
+    pcsPerPack: number,
+    sessions: DisposalSessionInput[],
+    defects: string
+  ) => {
+    const merged: DisposalSessionInput[] = [];
+    for (const session of sessions) {
+      const sameDate = merged.find((entry) => entry.date === session.date);
+      if (sameDate) {
+        sameDate.okBox += session.okBox;
+        sameDate.rejBox += session.rejBox;
+      } else {
+        merged.push({ ...session });
+      }
+    }
+    for (const session of merged) {
+      if (!matchesDateRange(session.date, start, end)) continue;
+      const totalBox = Math.max(0, session.opening);
+      if (totalBox <= 0) continue;
+      const okBox = Math.min(Math.max(0, session.okBox), totalBox);
+      const rejBox = Math.min(Math.max(0, session.rejBox), Math.max(0, totalBox - okBox));
+      const totalQty = totalBox * pcsPerPack;
+      const okQty = okBox * pcsPerPack;
+      const rejQty = rejBox * pcsPerPack;
+      const denom = okQty + rejQty;
+      rows.push({
+        key: session.key,
+        sr: 0,
+        date: session.date,
+        item,
+        sqcStock: stock,
+        packType,
+        pcsPerPack,
+        totalBox,
+        totalQty,
+        okBox,
+        okQty,
+        rejBox,
+        rejQty,
+        completedCartons: okBox + rejBox,
+        rejPct: denom > 0 ? (rejQty / denom) * 100 : 0,
+        defects,
+      });
+    }
+  };
+
+  const pushResortingSessions = (
+    row: ResortingDetailRow,
+    stockLabel?: string,
+    requireCompleted = true
+  ) => {
+    if (row.packs <= 0 && row.qty <= 0) return;
+    const byDepth = savedBySource.get(`${row.kind}|${row.sourceKey}`);
+    const ordered: ResortingLogRecord[] = [];
+    for (let depth = 0; ; depth += 1) {
+      const rec = byDepth?.get(depth);
+      if (!rec) break;
+      ordered.push(rec);
+      const bal = Math.max(0, asNum(rec.opening_packs) - asNum(rec.ok_qty) - asNum(rec.rejected));
+      if (bal === 0) break;
+    }
+    if (requireCompleted) {
+      if (ordered.length === 0) return;
+      const leaf = ordered[ordered.length - 1];
+      const finalBalance = Math.max(0, asNum(leaf.opening_packs) - asNum(leaf.ok_qty) - asNum(leaf.rejected));
+      if (finalBalance > 0) return;
+    }
+    const sessions: DisposalSessionInput[] = [];
+    if (ordered.length > 0) {
+      let previousDate = row.productionDate;
+      for (const rec of ordered) {
+        const sessionDate = rec.resorting_date || previousDate;
+        sessions.push({
+          key: `${row.sourceKey}#d${rec.depth}`,
+          date: sessionDate,
+          opening: Math.max(0, asNum(rec.opening_packs)),
+          okBox: Math.max(0, asNum(rec.ok_qty)),
+          rejBox: Math.max(0, asNum(rec.rejected)),
+        });
+        previousDate = sessionDate;
+      }
+    } else if (!requireCompleted) {
+      sessions.push({
+        key: `${row.sourceKey}#d0`,
+        date: row.productionDate,
+        opening: Math.max(0, asNum(row.packs)),
+        okBox: 0,
+        rejBox: 0,
+      });
+    }
+    emitSessions(
+      bottleNameWithJobId(row),
+      stockLabel ?? asText(row.lotNo),
+      asText(row.packType),
+      Math.max(0, asNum(row.pcsPerPack)),
+      sessions,
+      asText(row.reason)
+    );
+  };
+
+  const finalize = (): DisposalReportRow[] => {
+    const keyParts = (key: string): { base: string; depth: number } => {
+      const marker = key.lastIndexOf('#d');
+      if (marker < 0) return { base: key, depth: 0 };
+      return { base: key.slice(0, marker), depth: Number(key.slice(marker + 2)) || 0 };
+    };
+    rows.sort((a, b) => {
+      const d = a.date.localeCompare(b.date);
+      if (d !== 0) return d;
+      const i = a.item.localeCompare(b.item);
+      if (i !== 0) return i;
+      const aKey = keyParts(a.key);
+      const bKey = keyParts(b.key);
+      const k = aKey.base.localeCompare(bKey.base);
+      if (k !== 0) return k;
+      return aKey.depth - bKey.depth;
+    });
+    return rows.map((row, idx) => ({ ...row, sr: idx + 1 }));
+  };
+
+  return { emitSessions, pushResortingSessions, finalize };
+};
+
 const qaf10BottleLabel = (row: MergedGroupRow): string =>
   bottleNameWithJobId({ jobId: row.jobId, bottleName: row.jobName });
 
@@ -2842,14 +3001,6 @@ const ReportControlBar: React.FC<{
         </button>
         <button
           type="button"
-          aria-pressed={subTab === 'numbering'}
-          onClick={() => onSubTabChange('numbering')}
-          className={`prm-qaf10-subtab${subTab === 'numbering' ? ' prm-qaf10-subtab--active' : ''}`}
-        >
-          Numbering
-        </button>
-        <button
-          type="button"
           aria-pressed={subTab === 'daily_numbering'}
           onClick={() => onSubTabChange('daily_numbering')}
           className={`prm-qaf10-subtab${subTab === 'daily_numbering' ? ' prm-qaf10-subtab--active' : ''}`}
@@ -2864,8 +3015,16 @@ const ReportControlBar: React.FC<{
         >
           Disposal of Non Conformity
         </button>
+        <button
+          type="button"
+          aria-pressed={subTab === 'disposal_numbering'}
+          onClick={() => onSubTabChange('disposal_numbering')}
+          className={`prm-qaf10-subtab${subTab === 'disposal_numbering' ? ' prm-qaf10-subtab--active' : ''}`}
+        >
+          Disposal of Numbering
+        </button>
       </div>
-      {subTab === 'disposal' ? (
+      {subTab === 'disposal' || subTab === 'disposal_numbering' ? (
         <>
           <label htmlFor="prm-qaf24-month-picker" className="prm-qaf10-bar-label">
             Production Month
@@ -3478,6 +3637,11 @@ const DisposalOfNonConformityReportSheet: React.FC<{
   defectCategoryByName: Map<string, string>;
   loading: boolean;
   loadError: string;
+  columns?: ReadonlyArray<{ label: string; width: string }>;
+  titlePrefix?: string;
+  captionText?: string;
+  loadingText?: string;
+  emptyText?: string;
 }> = ({
   subTab,
   onSubTabChange,
@@ -3489,8 +3653,14 @@ const DisposalOfNonConformityReportSheet: React.FC<{
   defectCategoryByName,
   loading,
   loadError,
+  columns = QAF24_COLUMNS,
+  titlePrefix = 'DISPOSAL OF NON CONFORMITY',
+  captionText = 'Disposal of Non Conformity (QA-F-24) — SQC / QC Hold / PDI entries.',
+  loadingText = 'Loading saved SQC / QC HOLD entries…',
+  emptyText,
 }) => {
   const monthLabel = formatMonthLabel(reportMonth);
+  const resolvedEmptyText = emptyText ?? `No SQC / QC Hold / PDI entries for ${monthLabel}.`;
   const totalBoxes = rows.reduce((s, r) => s + r.totalBox, 0);
   const totalQty = rows.reduce((s, r) => s + r.totalQty, 0);
   const okBoxes = rows.reduce((s, r) => s + r.okBox, 0);
@@ -3544,31 +3714,31 @@ const DisposalOfNonConformityReportSheet: React.FC<{
       />
 
       {loading ? (
-        <p className="prm-status">Loading saved SQC / QC HOLD entries…</p>
+        <p className="prm-status">{loadingText}</p>
       ) : loadError ? (
         <p className="prm-status prm-status--error">{loadError}</p>
       ) : null}
 
       <div className="prm-num-caption prm-disposal-caption">
-        <span>Disposal of Non Conformity (QA-F-24) — SQC / QC Hold / PDI entries.</span>
+        <span>{captionText}</span>
         <span>Production Month : {monthLabel}</span>
       </div>
 
       <div className="prm-table-scroll">
       <table className="prm-num-grid prm-disposal-grid" style={{ fontSize: `${fontSize}pt`, lineHeight: 1.15 }}>
         <colgroup>
-          {QAF24_COLUMNS.map((col, idx) => (
+          {columns.map((col, idx) => (
             <col key={`qaf24-col-${idx}`} style={{ width: col.width }} />
           ))}
         </colgroup>
         <thead>
           <tr>
-            <th className="prm-num-title" colSpan={QAF24_COLUMNS.length} style={{ padding: `${cellPadY + 2}px ${cellPadX}px` }}>
-              DISPOSAL OF NON CONFORMITY — {monthLabel}
+            <th className="prm-num-title" colSpan={columns.length} style={{ padding: `${cellPadY + 2}px ${cellPadX}px` }}>
+              {titlePrefix} — {monthLabel}
             </th>
           </tr>
           <tr>
-            {QAF24_COLUMNS.map((col) => (
+            {columns.map((col) => (
               <th key={col.label} style={{ padding: `${cellPadY}px ${cellPadX}px`, height: headH }}>{col.label}</th>
             ))}
           </tr>
@@ -3576,8 +3746,8 @@ const DisposalOfNonConformityReportSheet: React.FC<{
         <tbody>
           {rows.length === 0 ? (
             <tr>
-              <td colSpan={QAF24_COLUMNS.length} style={{ textAlign: 'center', padding: '16px 8px', fontWeight: 700 }}>
-                No SQC / QC Hold / PDI entries for {monthLabel}.
+              <td colSpan={columns.length} style={{ textAlign: 'center', padding: '16px 8px', fontWeight: 700 }}>
+                {resolvedEmptyText}
               </td>
             </tr>
           ) : rows.map((row) => (
@@ -6742,137 +6912,11 @@ export const ResortingModule: React.FC = () => {
 
   /** Month-filtered QA-F-24 data: one row per resorting session, pure carton quantities. */
   const disposalReportData = useMemo(() => {
-    const month = isValidMonth(reportMonth) ? reportMonth : todayIsoDate().slice(0, 7);
-    const start = monthStartIso(month);
-    const end = monthEndIso(month);
-    const rows: DisposalReportRow[] = [];
-    /** Saved rows grouped by kind + source key, so completion matches the Completed tab. */
-    const savedBySource = new Map<string, Map<number, ResortingLogRecord>>();
-    for (const rec of savedResortingLogs) {
-      if (rec.kind !== 'sqc' && rec.kind !== 'qc') continue;
-      const mapKey = `${rec.kind}|${rec.source_key}`;
-      let byDepth = savedBySource.get(mapKey);
-      if (!byDepth) {
-        byDepth = new Map<number, ResortingLogRecord>();
-        savedBySource.set(mapKey, byDepth);
-      }
-      byDepth.set(rec.depth, rec);
-    }
-
-    /** One resorting session before it is turned into a QA-F-24 row. */
-    interface Qaf24Session {
-      key: string;
-      date: string;
-      opening: number;
-      okBox: number;
-      rejBox: number;
-    }
-
-    /** Merge same-date sessions (keep earliest opening) and emit month rows. */
-    const emitSessions = (
-      item: string,
-      stock: string,
-      packType: string,
-      pcsPerPack: number,
-      sessions: Qaf24Session[],
-      defects: string
-    ) => {
-      const merged: Qaf24Session[] = [];
-      for (const session of sessions) {
-        const sameDate = merged.find((entry) => entry.date === session.date);
-        if (sameDate) {
-          sameDate.okBox += session.okBox;
-          sameDate.rejBox += session.rejBox;
-        } else {
-          merged.push({ ...session });
-        }
-      }
-      for (const session of merged) {
-        if (!matchesDateRange(session.date, start, end)) continue;
-        const totalBox = Math.max(0, session.opening);
-        if (totalBox <= 0) continue;
-        const okBox = Math.min(Math.max(0, session.okBox), totalBox);
-        const rejBox = Math.min(Math.max(0, session.rejBox), Math.max(0, totalBox - okBox));
-        const totalQty = totalBox * pcsPerPack;
-        const okQty = okBox * pcsPerPack;
-        const rejQty = rejBox * pcsPerPack;
-        const denom = okQty + rejQty;
-        rows.push({
-          key: session.key,
-          sr: 0,
-          date: session.date,
-          item,
-          sqcStock: stock,
-          packType,
-          pcsPerPack,
-          totalBox,
-          totalQty,
-          okBox,
-          okQty,
-          rejBox,
-          rejQty,
-          completedCartons: okBox + rejBox,
-          rejPct: denom > 0 ? (rejQty / denom) * 100 : 0,
-          defects,
-        });
-      }
-    };
-
-    /** SQC / QC Hold: one QA-F-24 row per saved resorting depth. */
-    const pushResortingSessions = (
-      row: ResortingDetailRow,
-      stockLabel?: string,
-      requireCompleted = true
-    ) => {
-      if (row.packs <= 0 && row.qty <= 0) return;
-      const byDepth = savedBySource.get(`${row.kind}|${row.sourceKey}`);
-      // Walk contiguous saved depths (0, 1, 2, …) in ascending order.
-      const ordered: ResortingLogRecord[] = [];
-      for (let depth = 0; ; depth += 1) {
-        const rec = byDepth?.get(depth);
-        if (!rec) break;
-        ordered.push(rec);
-      }
-      // SQC waits for the final leaf balance of the chain to reach 0.
-      if (requireCompleted) {
-        if (ordered.length === 0) return;
-        const leaf = ordered[ordered.length - 1];
-        const finalBalance = Math.max(0, asNum(leaf.opening_packs) - asNum(leaf.ok_qty) - asNum(leaf.rejected));
-        if (finalBalance > 0) return;
-      }
-      const sessions: Qaf24Session[] = [];
-      if (ordered.length > 0) {
-        let previousDate = row.productionDate;
-        for (const rec of ordered) {
-          const sessionDate = rec.resorting_date || previousDate;
-          sessions.push({
-            key: `${row.sourceKey}#d${rec.depth}`,
-            date: sessionDate,
-            opening: Math.max(0, asNum(rec.opening_packs)),
-            okBox: Math.max(0, asNum(rec.ok_qty)),
-            rejBox: Math.max(0, asNum(rec.rejected)),
-          });
-          previousDate = sessionDate;
-        }
-      } else if (!requireCompleted) {
-        // QC Hold with no saved session yet: show the held stock as depth 0.
-        sessions.push({
-          key: `${row.sourceKey}#d0`,
-          date: row.productionDate,
-          opening: Math.max(0, asNum(row.packs)),
-          okBox: 0,
-          rejBox: 0,
-        });
-      }
-      emitSessions(
-        bottleNameWithJobId(row),
-        stockLabel ?? asText(row.lotNo),
-        asText(row.packType),
-        Math.max(0, asNum(row.pcsPerPack)),
-        sessions,
-        asText(row.reason)
-      );
-    };
+    const builder = createDisposalReportBuilder(
+      reportMonth,
+      savedResortingLogs,
+      new Set<ResortingKind>(['sqc', 'qc'])
+    );
 
     /** Completed PDI rows land in the monthly report as "Stock", split by day. */
     const pushPdiSessions = (row: PdiRow) => {
@@ -6881,7 +6925,7 @@ export const ResortingModule: React.FC = () => {
       const pcsPerPack = Math.max(0, asNum(row.packSize));
       if (cartons <= 0 && pcsPerPack <= 0) return;
       const parentDate = row.resortingDate || row.date || todayIsoDate();
-      const sessions: Qaf24Session[] = [{
+      const sessions: DisposalSessionInput[] = [{
         key: `pdi:${row.id}#d0`,
         date: parentDate,
         opening: cartons,
@@ -6900,7 +6944,7 @@ export const ResortingModule: React.FC = () => {
         });
         previousDate = sessionDate;
       }
-      emitSessions(
+      builder.emitSessions(
         bottleNameWithJobId({ jobId: row.batchId, bottleName: row.bottleName }),
         'Stock',
         asText(row.packType),
@@ -6911,30 +6955,30 @@ export const ResortingModule: React.FC = () => {
     };
 
     for (const machineRows of sqcGroupsByMachine.values()) {
-      for (const row of machineRows) pushResortingSessions(detailRowFromSqcGroup(row));
+      for (const row of machineRows) builder.pushResortingSessions(detailRowFromSqcGroup(row));
     }
-    for (const row of qcGroups) pushResortingSessions(detailRowFromQcGroup(row), 'QC Hold', false);
+    for (const row of qcGroups) builder.pushResortingSessions(detailRowFromQcGroup(row), 'QC Hold', false);
     for (const row of pdiRows) pushPdiSessions(row);
 
-    /** Sort by date, item, then source key with numeric depth (d2 before d10). */
-    const keyParts = (key: string): { base: string; depth: number } => {
-      const marker = key.lastIndexOf('#d');
-      if (marker < 0) return { base: key, depth: 0 };
-      return { base: key.slice(0, marker), depth: Number(key.slice(marker + 2)) || 0 };
-    };
-    rows.sort((a, b) => {
-      const d = a.date.localeCompare(b.date);
-      if (d !== 0) return d;
-      const i = a.item.localeCompare(b.item);
-      if (i !== 0) return i;
-      const aKey = keyParts(a.key);
-      const bKey = keyParts(b.key);
-      const k = aKey.base.localeCompare(bKey.base);
-      if (k !== 0) return k;
-      return aKey.depth - bKey.depth;
-    });
-    return rows.map((row, idx) => ({ ...row, sr: idx + 1 }));
+    return builder.finalize();
   }, [reportMonth, savedResortingLogs, sqcGroupsByMachine, qcGroups, pdiRows, inputContinuationById]);
+
+  /** Month-filtered Disposal of Numbering data: completed Numbering sessions only. */
+  const disposalNumberingReportData = useMemo(() => {
+    const builder = createDisposalReportBuilder(
+      reportMonth,
+      savedResortingLogs,
+      new Set<ResortingKind>(['numbering'])
+    );
+    for (const machineRows of numberingGroupsByMachine.values()) {
+      for (const group of machineRows) {
+        const detail = detailRowFromNumberingGroup(group);
+        const refLabel = asText(detail.lotNo) || (detail.machineNo ? `MC-${detail.machineNo}` : 'Numbering');
+        builder.pushResortingSessions(detail, refLabel, true);
+      }
+    }
+    return builder.finalize();
+  }, [reportMonth, savedResortingLogs, numberingGroupsByMachine]);
 
   /** Date-filtered QA-F-10 report data (combined SQC + QC Hold for `reportDate`). */
   const qaf10ReportData = useMemo(() => {
@@ -6992,9 +7036,8 @@ export const ResortingModule: React.FC = () => {
     return { machineGroups, qcHolds, totalPacks, totalQty, sqcCount };
   }, [sqcGroupsByMachine, qcGroups, reportDate, productionBottlesByMachine]);
 
-  /** Date-filtered Numbering Report data (fresh entries + prior entries acted on `reportDate`). */
+  /** Date-filtered Numbering Report data (entries produced or sorted on `reportDate`). */
   const numberingReportSheetData = useMemo(() => {
-    /** Daily Numbering rolls unresolved prior-date entries forward; the shift report does not. */
     const dailyMode = reportSubTab === 'daily_numbering';
     const machines = new Map<MachineNo, NumberingReportMachineData>();
     const totals: NumberingReportTotals = {
@@ -7054,8 +7097,6 @@ export const ResortingModule: React.FC = () => {
           const uiId = `${base.sourceKey}#${depth}`;
           const child = childProgressFor(uiId, balance);
           sessions.push({
-            // Continuations without a saved date stay on the previous session day
-            // in Daily Numbering (matching Disposal); the shift report uses today.
             sessionDate:
               resortingDateByUiId[uiId] ||
               (dailyMode ? sessions[sessions.length - 1].sessionDate : todayIsoDate()),
@@ -7068,36 +7109,20 @@ export const ResortingModule: React.FC = () => {
           rej = child.rejected;
         }
 
-        // Sessions on the selected day, and sessions completed before it.
-        const sessionsToday = sessions.filter((s) =>
-          matchesDateRange(s.sessionDate, reportDate, reportDate)
-        );
-        const sessionsBefore = sessions.filter((s) => {
-          if (matchesDateRange(s.sessionDate, reportDate, reportDate)) return false;
-          const sessionMs = normalizedDateMs(s.sessionDate);
-          return reportMs !== null && sessionMs !== null && sessionMs < reportMs;
-        });
+        const sessionsToday = base.isZero
+          ? []
+          : sessions.filter((s) => matchesDateRange(s.sessionDate, reportDate, reportDate));
 
-        // Carried balance entering the selected day (remaining after prior sessions).
-        let carriedPacks = base.packs;
-        for (const s of sessionsBefore) {
-          carriedPacks = Math.max(0, s.openingPacks - s.okQty - s.rejected);
-        }
+        if (!isFresh && sessionsToday.length === 0) continue;
 
-        // Keep prior-date jobs visible in Daily Numbering until their remaining
-        // balance is resolved. The shift-wise report stays session-date scoped.
-        const carryForward = dailyMode && !isFresh && carriedPacks > 0 && productionMs !== null;
-        if (!isFresh && sessionsToday.length === 0 && !carryForward) continue;
-
-        // Opening balance mirrors Disposal of Non Conformity: cartons entering the
-        // day's session, or the carried-forward balance when there is no session today.
         const openingPacksForDay = sessionsToday.length > 0
           ? sessionsToday[0].openingPacks
-          : (isFresh ? base.packs : carriedPacks);
-        // Disposal leaves Opening balance blank for a single-date job; a job that
-        // spans multiple dates (or is carried into today) shows its opening cartons.
+          : base.packs;
+        const distinctActivityDates = new Set(
+          [base.productionDate, ...sessions.map((session) => session.sessionDate)].filter(Boolean)
+        );
         const showOpeningBalance =
-          carryForward || new Set(sessions.map((session) => session.sessionDate)).size > 1;
+          !isFresh || distinctActivityDates.size > 1 || sessions.length > 1;
 
         const bottleName = base.jobName || '';
         const pcsPerPack = base.pcsPerPack || 0;
@@ -8275,33 +8300,39 @@ export const ResortingModule: React.FC = () => {
   const handleExport = async () => {
     if (exporting) return;
     if (selectedLog.kind === 'report') {
-      if (reportSubTab === 'disposal') {
+      if (reportSubTab === 'disposal' || reportSubTab === 'disposal_numbering') {
+        const isNumberingDisposal = reportSubTab === 'disposal_numbering';
+        const exportRows = isNumberingDisposal ? disposalNumberingReportData : disposalReportData;
+        const columns = isNumberingDisposal ? DISPOSAL_NUMBERING_COLUMNS : QAF24_COLUMNS;
+        const reportLabel = isNumberingDisposal ? 'Disposal of Numbering' : 'Disposal of Non Conformity';
+        const headingLabel = isNumberingDisposal ? 'DISPOSAL OF NUMBERING' : 'DISPOSAL OF NON CONFORMITY';
+        const filePrefix = isNumberingDisposal ? 'Disposal_of_Numbering' : 'Disposal_of_Non_Conformity';
         setExporting(true);
         try {
           const exceljsModule: any = await import('exceljs');
           const ExcelJS = exceljsModule.Workbook ? exceljsModule : exceljsModule.default;
           const workbook = new ExcelJS.Workbook();
-          const sheet = workbook.addWorksheet('Disposal of Non Conformity');
+          const sheet = workbook.addWorksheet(reportLabel);
           const border = {
             top: { style: 'thin' }, left: { style: 'thin' },
             bottom: { style: 'thin' }, right: { style: 'thin' },
           };
           const headerFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCE6F1' } };
-          const colCount = QAF24_COLUMNS.length;
+          const colCount = columns.length;
           const monthLabel = formatMonthLabel(reportMonth);
           const numOrBlank = (n: number) => (n > 0 ? n : '');
           const fmtPct = (pct: number, hasData: boolean) => (!hasData ? '-' : pct.toFixed(2));
 
           sheet.mergeCells(1, 1, 1, colCount);
           const caption = sheet.getCell(1, 1);
-          caption.value = `DISPOSAL OF NON CONFORMITY — Production Month: ${monthLabel}`;
+          caption.value = `${headingLabel} — Production Month: ${monthLabel}`;
           caption.font = { bold: true, size: 12, name: 'Calibri' };
           caption.alignment = { horizontal: 'center', vertical: 'middle' };
           caption.fill = headerFill;
           for (let c = 1; c <= colCount; c += 1) sheet.getCell(1, c).border = border;
           sheet.getRow(1).height = 24;
 
-          const head = sheet.addRow(QAF24_COLUMNS.map((c) => c.label));
+          const head = sheet.addRow(columns.map((c) => c.label));
           head.height = 26;
           head.eachCell({ includeEmpty: true }, (cell: any) => {
             cell.font = { bold: true, size: 9.5, name: 'Calibri' };
@@ -8310,7 +8341,7 @@ export const ResortingModule: React.FC = () => {
             cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
           });
 
-          disposalReportData.forEach((row) => {
+          exportRows.forEach((row) => {
             const r = sheet.addRow([
               row.sr,
               toDisplayDate(row.date),
@@ -8340,13 +8371,13 @@ export const ResortingModule: React.FC = () => {
             });
           });
 
-          const totalBoxes = disposalReportData.reduce((s, r) => s + r.totalBox, 0);
-          const totalQty = disposalReportData.reduce((s, r) => s + r.totalQty, 0);
-          const okBoxes = disposalReportData.reduce((s, r) => s + r.okBox, 0);
-          const okQty = disposalReportData.reduce((s, r) => s + r.okQty, 0);
-          const rejBoxes = disposalReportData.reduce((s, r) => s + r.rejBox, 0);
-          const rejQty = disposalReportData.reduce((s, r) => s + r.rejQty, 0);
-          const completedCartons = roundTo2(disposalReportData.reduce((s, r) => s + r.completedCartons, 0));
+          const totalBoxes = exportRows.reduce((s, r) => s + r.totalBox, 0);
+          const totalQty = exportRows.reduce((s, r) => s + r.totalQty, 0);
+          const okBoxes = exportRows.reduce((s, r) => s + r.okBox, 0);
+          const okQty = exportRows.reduce((s, r) => s + r.okQty, 0);
+          const rejBoxes = exportRows.reduce((s, r) => s + r.rejBox, 0);
+          const rejQty = exportRows.reduce((s, r) => s + r.rejQty, 0);
+          const completedCartons = roundTo2(exportRows.reduce((s, r) => s + r.completedCartons, 0));
           const totalDenom = okQty + rejQty;
           const totalRow = sheet.addRow([
             '', 'Total', '', '', '', '',
@@ -8383,22 +8414,22 @@ export const ResortingModule: React.FC = () => {
           const url = URL.createObjectURL(blob);
           const link = document.createElement('a');
           link.href = url;
-          link.download = `Disposal_of_Non_Conformity_${monthLabel.replace(' - ', '_')}.xlsx`;
+          link.download = `${filePrefix}_${monthLabel.replace(' - ', '_')}.xlsx`;
           document.body.appendChild(link);
           link.click();
           document.body.removeChild(link);
           URL.revokeObjectURL(url);
-          toast.success('Disposal of Non Conformity exported successfully', { duration: 2000 });
+          toast.success(`${reportLabel} exported successfully`, { duration: 2000 });
         } catch (err) {
-          console.error('Failed to export Disposal of Non Conformity:', err);
-          toast.error('Could not export Disposal of Non Conformity.');
+          console.error(`Failed to export ${reportLabel}:`, err);
+          toast.error(`Could not export ${reportLabel}.`);
         } finally {
           setExporting(false);
         }
         return;
       }
-      if (reportSubTab === 'numbering' || reportSubTab === 'daily_numbering') {
-        const showShifts = reportSubTab === 'numbering';
+      if (reportSubTab === 'daily_numbering') {
+        const showShifts = false;
         setExporting(true);
         try {
           const exceljsModule: any = await import('exceljs');
@@ -9587,20 +9618,6 @@ export const ResortingModule: React.FC = () => {
                   loadError={loadError}
                 />
               )}
-              {selectedLog?.kind === 'report' && reportSubTab === 'numbering' && (
-                <NumberingReportSheet
-                  subTab={reportSubTab}
-                  onSubTabChange={setReportSubTab}
-                  reportDate={reportDate}
-                  onReportDateChange={setReportDate}
-                  machines={numberingReportSheetData.machines}
-                  totals={numberingReportSheetData.totals}
-                  bottleCount={numberingReportSheetData.bottleCount}
-                  defectCategoryByName={defectCategoryByName}
-                  loading={loading}
-                  loadError={loadError}
-                />
-              )}
               {selectedLog?.kind === 'report' && reportSubTab === 'daily_numbering' && (
                 <NumberingReportSheet
                   subTab={reportSubTab}
@@ -9628,6 +9645,25 @@ export const ResortingModule: React.FC = () => {
                   defectCategoryByName={defectCategoryByName}
                   loading={loading}
                   loadError={loadError}
+                />
+              )}
+              {selectedLog?.kind === 'report' && reportSubTab === 'disposal_numbering' && (
+                <DisposalOfNonConformityReportSheet
+                  subTab={reportSubTab}
+                  onSubTabChange={setReportSubTab}
+                  reportDate={reportDate}
+                  onReportDateChange={setReportDate}
+                  reportMonth={reportMonth}
+                  onReportMonthChange={setReportMonth}
+                  rows={disposalNumberingReportData}
+                  defectCategoryByName={defectCategoryByName}
+                  loading={loading}
+                  loadError={loadError}
+                  columns={DISPOSAL_NUMBERING_COLUMNS}
+                  titlePrefix="DISPOSAL OF NUMBERING"
+                  captionText="Disposal of Numbering — Completed Numbering entries."
+                  loadingText="Loading saved NUMBERING entries…"
+                  emptyText={`No completed Numbering entries for ${formatMonthLabel(reportMonth)}.`}
                 />
               )}
               {selectedLog?.kind === 'sqc' && (

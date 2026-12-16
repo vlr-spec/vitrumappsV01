@@ -1,4 +1,4 @@
-﻿import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { qualityRepository } from '../../services/qualityRepository';
 import {
@@ -71,15 +71,26 @@ interface HourlyHotEndRow {
   cavity: string; // F / M / R
   mould: string;
   mouldTouched?: boolean; // true when user manually edited/cleared this cell; prevents auto carry-forward overwrite
+  mouldCleared?: boolean; // true when job-end split cleared this cell; blocks carry-forward until re-entered
   weight: string;
   defects: string[];
   remark: string;
+}
+
+interface HourlyJobChangeover {
+  endJobTime: string;       // "HH:mm" 24h
+  newJobBottle: string;     // bottle/product name
+  mouldSetNo: string;       // local mould set number
+  newJobStartTime: string;  // "HH:mm" 24h
+  activeJobId: string;      // V<machineNo>-<DDMMYYYY>
 }
 
 interface HourlyHotEndMachineData {
   date: string;
   // keyed by date -> hourSlot -> rows (source of truth)
   byDateHour: Record<string, Record<string, HourlyHotEndRow[]>>;
+  // keyed by dateKey (yyyy-mm-dd or __no_date__) for job changeover tracking (local/session only)
+  changeoverByDate: Record<string, HourlyJobChangeover>;
 }
 
 const HOURLY_TIME_SLOTS = [
@@ -116,6 +127,141 @@ const cmpDateKey = (a: string, b: string) => a.localeCompare(b);
 
 type HourlyMouldSource = 'manual' | 'carry' | 'none';
 
+const slotCycleMinutes = (slot: string): number => {
+  const base = HOUR_SLOT_TO_24H[slot];
+  if (base) {
+    const [hh, mm] = base.split(':').map((v) => parseInt(v, 10));
+    return (((hh * 60 + mm) - 420) + 1440) % 1440; // 7:00 AM = 0
+  }
+  const m = String(slot || '').trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (m) {
+    let hh = parseInt(m[1], 10) % 12;
+    if (m[3].toUpperCase() === 'PM') hh += 12;
+    const mmn = parseInt(m[2], 10);
+    return (((hh * 60 + mmn) - 420) + 1440) % 1440;
+  }
+  return Number.MAX_SAFE_INTEGER;
+};
+
+const sortSlotsByCycle = (slots: string[]): string[] =>
+  [...slots].sort((a, b) => {
+    const da = slotCycleMinutes(a); const db = slotCycleMinutes(b);
+    if (da !== db) return da - db;
+    return a.localeCompare(b);
+  });
+
+const parseHhmm24 = (hhmm: string): { hh: number; mm: number } | null => {
+  const m = String(hhmm || '').match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  const hh = parseInt(m[1], 10);
+  const mm = parseInt(m[2], 10);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+  return { hh, mm };
+};
+
+const format12Hour = (hh24: number): number => {
+  const h = hh24 % 12;
+  return h === 0 ? 12 : h;
+};
+const meridiemFor = (hh24: number): 'AM' | 'PM' => (hh24 >= 12 ? 'PM' : 'AM');
+
+const hhmmToCycleMinute = (hhmm: string): number | null => {
+  const p = parseHhmm24(hhmm);
+  if (!p) return null;
+  return (((p.hh * 60 + p.mm) - 420) + 1440) % 1440;
+};
+
+const cycleMinuteToBaseSlot = (mins: number): HourSlot | null => {
+  const absolute = (mins + 420) % 1440;
+  const hh = Math.floor(absolute / 60);
+  return HOUR_24H_TO_SLOT[`${pad2(hh)}:00`] ?? null;
+};
+
+const hhmmToDisplayLabel = (hhmm: string): string | null => {
+  const p = parseHhmm24(hhmm);
+  if (!p) return null;
+  return `${format12Hour(p.hh)}:${pad2(p.mm)} ${meridiemFor(p.hh)}`;
+};
+
+const hhmmWithoutMeridiem = (hhmm: string): string | null => {
+  const p = parseHhmm24(hhmm);
+  if (!p) return null;
+  return `${format12Hour(p.hh)}:${pad2(p.mm)}`;
+};
+
+const hourRangeLabel = (slot: string): string => {
+  const start24 = HOUR_SLOT_TO_24H[slot];
+  if (!start24) return slot;
+  const idx = SLOT_INDEX[slot] ?? 0;
+  const nextSlot = HOURLY_TIME_SLOTS[(idx + 1) % HOURLY_TIME_SLOTS.length];
+  const end24 = HOUR_SLOT_TO_24H[nextSlot];
+  const endHh = parseInt(end24.slice(0, 2), 10);
+  return `${format12Hour(parseInt(start24.slice(0, 2), 10))}-${format12Hour(endHh)} ${meridiemFor(endHh)}`;
+};
+
+interface HourlySplitSlotInfo {
+  key: string;
+  label: string;
+  baseSlot: string;
+  cycleMin: number;
+  kind: 'end' | 'start';
+}
+
+const getSplitSlotInfos = (co: HourlyJobChangeover | undefined): HourlySplitSlotInfo[] => {
+  if (!co) return [];
+  const out: HourlySplitSlotInfo[] = [];
+
+  const endMin = hhmmToCycleMinute(co.endJobTime);
+  const endKey = hhmmToDisplayLabel(co.endJobTime);
+  const startKeyForDedupe = hhmmToDisplayLabel(co.newJobStartTime);
+  const endBase = endMin === null ? null : cycleMinuteToBaseSlot(endMin);
+  if (endMin !== null && endKey && endBase && endKey !== startKeyForDedupe) {
+    const baseHh = parseInt(HOUR_SLOT_TO_24H[endBase].slice(0, 2), 10);
+    out.push({ key: endKey, label: `${format12Hour(baseHh)}-${endKey}`, baseSlot: endBase, cycleMin: endMin, kind: 'end' });
+  }
+
+  const startMin = hhmmToCycleMinute(co.newJobStartTime);
+  const startKey = hhmmToDisplayLabel(co.newJobStartTime);
+  const startNoMeridiem = hhmmWithoutMeridiem(co.newJobStartTime);
+  const startBase = startMin === null ? null : cycleMinuteToBaseSlot(startMin);
+  if (startMin !== null && startKey && startNoMeridiem && startBase) {
+    const nextSlot = HOURLY_TIME_SLOTS[(SLOT_INDEX[startBase] + 1) % HOURLY_TIME_SLOTS.length];
+    const nextHh = parseInt(HOUR_SLOT_TO_24H[nextSlot].slice(0, 2), 10);
+    const parsed = parseHhmm24(co.newJobStartTime);
+    const label = parsed && meridiemFor(parsed.hh) === meridiemFor(nextHh)
+      ? `${startNoMeridiem}-${nextSlot}`
+      : `${startKey}-${nextSlot}`;
+    out.push({ key: startKey, label, baseSlot: startBase, cycleMin: startMin, kind: 'start' });
+  }
+
+  return out;
+};
+
+interface HourlyTimelineItem {
+  key: string;
+  label: string;
+  isSplit: boolean;
+}
+
+const buildHourlyTimelineItems = (co: HourlyJobChangeover | undefined): HourlyTimelineItem[] => {
+  const splits = getSplitSlotInfos(co);
+  const items: HourlyTimelineItem[] = [];
+  for (const base of HOURLY_TIME_SLOTS as unknown as string[]) {
+    const inSlot = splits
+      .filter((s) => s.baseSlot === base)
+      .sort((a, b) => a.cycleMin - b.cycleMin || a.kind.localeCompare(b.kind));
+    if (inSlot.length > 0) {
+      // Replace the overlapped full hour slot with its split sub-slots
+      for (const split of inSlot) {
+        items.push({ key: split.key, label: split.label, isSplit: true });
+      }
+    } else {
+      items.push({ key: base, label: hourRangeLabel(base), isSplit: false });
+    }
+  }
+  return items;
+};
+
 const getEffectiveMouldForCell = (
   byDateHour: Record<string, Record<string, HourlyHotEndRow[]>> | undefined,
   dateKey: string,
@@ -124,7 +270,6 @@ const getEffectiveMouldForCell = (
   cavity: string,
 ): { value: string; source: HourlyMouldSource; fromDate?: string; fromHour?: string } => {
   if (!byDateHour) return { value: '', source: 'none' };
-  const slotIdx = SLOT_INDEX[hourSlot] ?? 0;
 
   const readCell = (dKey: string, slot: string) => {
     const rows = byDateHour[dKey]?.[slot];
@@ -132,10 +277,22 @@ const getEffectiveMouldForCell = (
     return rows.find((r) => r.section === section && r.cavity === cavity);
   };
 
-  // same day, earlier-or-equal hours (nearest first)
-  for (let i = slotIdx; i >= 0; i--) {
-    const slot = HOURLY_TIME_SLOTS[i];
+  const daySlots = (dKey: string): string[] => {
+    const keys = Object.keys(byDateHour[dKey] ?? {});
+    const set = new Set<string>([...HOURLY_TIME_SLOTS as unknown as string[], ...keys]);
+    return sortSlotsByCycle(Array.from(set));
+  };
+
+  // same day, earlier-or-equal hours (nearest first), including split-time slots
+  const sameDaySlots = daySlots(dateKey);
+  const currentMin = slotCycleMinutes(hourSlot);
+  for (let i = sameDaySlots.length - 1; i >= 0; i--) {
+    const slot = sameDaySlots[i];
+    if (slotCycleMinutes(slot) > currentMin) continue;
     const cell = readCell(dateKey, slot);
+    if (cell?.mouldCleared) {
+      return { value: '', source: 'none', fromDate: dateKey, fromHour: slot };
+    }
     if (cell && cell.mouldTouched) {
       return { value: cell.mould ?? '', source: 'manual', fromDate: dateKey, fromHour: slot };
     }
@@ -146,11 +303,13 @@ const getEffectiveMouldForCell = (
       .filter((k) => /^\d{4}-\d{2}-\d{2}$/.test(k) && cmpDateKey(k, dateKey) < 0)
       .sort((a, b) => cmpDateKey(b, a));
     for (const dKey of prevDateKeys) {
-      const dayMap = byDateHour[dKey];
-      if (!dayMap) continue;
-      for (let i = HOURLY_TIME_SLOTS.length - 1; i >= 0; i--) {
-        const slot = HOURLY_TIME_SLOTS[i];
-        const cell = dayMap[slot]?.find((r) => r.section === section && r.cavity === cavity);
+      const slots = daySlots(dKey);
+      for (let i = slots.length - 1; i >= 0; i--) {
+        const slot = slots[i];
+        const cell = readCell(dKey, slot);
+        if (cell?.mouldCleared) {
+          return { value: '', source: 'none', fromDate: dKey, fromHour: slot };
+        }
         if (cell && cell.mouldTouched) {
           return { value: cell.mould ?? '', source: 'carry', fromDate: dKey, fromHour: slot };
         }
@@ -241,6 +400,7 @@ const makeHourRowsMap = (machine: MachineId): Record<string, HourlyHotEndRow[]> 
 const makeEmptyHourlyMachineData = (machine: MachineId): HourlyHotEndMachineData => ({
   date: '',
   byDateHour: {},
+  changeoverByDate: {},
 });
 
 const getHourlyRowsFor = (machineData: HourlyHotEndMachineData, machine: MachineId, date: string, hour: string): HourlyHotEndRow[] => {
@@ -1109,19 +1269,19 @@ const HourlyHotEndTable: React.FC<HourlyHotEndTableProps> = ({
       {/* Single vertical/horizontal scroll container (bounded to remaining viewport space) */}
       <div
         ref={scrollRef}
-        className="flex-1 min-h-0 min-w-0 w-full overflow-auto"
+        className="flex-1 min-h-0 min-w-0 w-full overflow-y-auto overflow-x-auto"
         style={{ WebkitOverflowScrolling: 'touch', minHeight: 0 } as React.CSSProperties}
         onScroll={() => setHoveredCellId(null)}
       >
-        <table className="border-separate border-spacing-0 w-full min-w-[740px]" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '12px', tableLayout: 'fixed' }}>
+        <table className="border-separate border-spacing-0 w-full min-w-[760px]" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '12px', tableLayout: 'fixed' }}>
           <thead>
             <tr>
-              <th className="sticky top-0 z-20" style={{ ...th, width: 52, minWidth: 48, maxWidth: 56, textAlign: 'center', padding: '6px 4px' }}>Sec No</th>
-              <th className="sticky top-0 z-20" style={{ ...th, width: 52, minWidth: 48, maxWidth: 56, textAlign: 'center', padding: '6px 4px' }}>Cavity</th>
+              <th className="sticky top-0 z-20" style={{ ...th, width: 28, minWidth: 26, maxWidth: 28, textAlign: 'center', padding: '6px 2px' }}>Sec No</th>
+              <th className="sticky top-0 z-20" style={{ ...th, width: 28, minWidth: 26, maxWidth: 28, textAlign: 'center', padding: '6px 2px' }}>Cavity</th>
               <th className="sticky top-0 z-20" style={{ ...th, width: 80, minWidth: 72, maxWidth: 88, padding: '6px 4px' }}>Mould</th>
               <th className="sticky top-0 z-20" style={{ ...th, width: 80, minWidth: 72, maxWidth: 88, padding: '6px 4px' }}>Weight</th>
-                              <th className="sticky top-0 z-20" style={{ ...th, width: 360, minWidth: 300, maxWidth: 440, textAlign: 'left', paddingLeft: 8, paddingRight: 6 }}>Defects</th>
-                <th className="sticky top-0 z-20" style={{ ...th, width: 110, minWidth: 90, maxWidth: 140, textAlign: 'left', paddingLeft: 8, borderRight: 'none' }}>Remark</th>
+              <th className="sticky top-0 z-20" style={{ ...th, width: 420, minWidth: 340, maxWidth: 480, textAlign: 'left', paddingLeft: 8, paddingRight: 6 }}>Defects</th>
+              <th className="sticky top-0 z-20" style={{ ...th, width: 120, minWidth: 100, maxWidth: 160, textAlign: 'left', paddingLeft: 8, borderRight: 'none' }}>Remark</th>
             </tr>
           </thead>
           <tbody>
@@ -1144,7 +1304,10 @@ const HourlyHotEndTable: React.FC<HourlyHotEndTableProps> = ({
                           backgroundColor: BLUE.headerBg,
                           borderBottom: sectionEndBorder,
                           borderRight: `1px solid ${BLUE.border}`,
-                          padding: '4px 6px',
+                          width: 28,
+                          minWidth: 26,
+                          maxWidth: 28,
+                          padding: '4px 2px',
                         }}
                       >
                         {section}
@@ -1159,7 +1322,10 @@ const HourlyHotEndTable: React.FC<HourlyHotEndTableProps> = ({
                         backgroundColor: BLUE.headerBg,
                         borderBottom: bottomBorder,
                         borderRight: `1px solid ${BLUE.border}`,
-                        padding: '4px 6px',
+                        width: 28,
+                        minWidth: 26,
+                        maxWidth: 28,
+                        padding: '4px 2px',
                       }}
                     >
                       {r.cavity}
@@ -1198,7 +1364,7 @@ const HourlyHotEndTable: React.FC<HourlyHotEndTableProps> = ({
                         aria-label={`Section ${section} ${r.cavity} weight`}
                       />
                     </td>
-                    <td style={{ ...td, borderBottom: bottomBorder, borderRight: `1px solid ${BLUE.borderSoft}`, width: 220, minWidth: 180, maxWidth: 260, backgroundColor: 'inherit' }}>
+                    <td style={{ ...td, borderBottom: bottomBorder, borderRight: `1px solid ${BLUE.borderSoft}`, width: 420, minWidth: 340, maxWidth: 480, backgroundColor: 'inherit' }}>
                       <div className="min-w-0 max-w-full overflow-x-auto [scrollbar-width:thin]">
                         <MultiDefectDropdown
                           values={r.defects}
@@ -1212,7 +1378,7 @@ const HourlyHotEndTable: React.FC<HourlyHotEndTableProps> = ({
                         />
                       </div>
                     </td>
-                    <td style={{ ...td, borderBottom: bottomBorder, borderRight: 'none', minWidth: 160, backgroundColor: 'inherit' }}>
+                    <td style={{ ...td, borderBottom: bottomBorder, borderRight: 'none', width: 120, minWidth: 100, maxWidth: 160, backgroundColor: 'inherit' }}>
                       <input
                         type="text"
                         value={r.remark}
@@ -1607,14 +1773,14 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
 
   // Hourly Hotend Inspection Report (SOURCE OF TRUTH, independent local state per machine/date/hour)
   const [activeHourlyMachine, setActiveHourlyMachine] = useState<MachineId>(1);
-  const [activeHourlyHour, setActiveHourlyHour] = useState<HourSlot>(() => getLiveHourSlot());
+  const [activeHourlyHour, setActiveHourlyHour] = useState<string>(() => getLiveHourSlot());
   const [hourlyData, setHourlyData] = useState<Record<MachineId, HourlyHotEndMachineData>>(() => makeInitialHourlyData());
   const [hourlySaveStatus, setHourlySaveStatus] = useState<SaveStatus>({ kind: 'idle', message: '' });
   const [hourlyProductName, setHourlyProductName] = useState<string>('');
   const [hourlyProductLoading, setHourlyProductLoading] = useState(false);
 
   // Machine View uses same source of truth; defaults to currently selected hourly hour/date
-  const [machineViewHour, setMachineViewHour] = useState<HourSlot>(() => getLiveHourSlot());
+  const [machineViewHour, setMachineViewHour] = useState<string>(() => getLiveHourSlot());
   const [machineViewDate, setMachineViewDate] = useState<string>(() => getTodayLocalDate());
 
   // Manual-override flags: once user changes date/hour, do not auto-overwrite with live clock.
@@ -2041,7 +2207,186 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
   // --- Hourly Hotend Inspection Report handlers (source of truth) ---
   const currentHourlyDate = currentHourlyData.date;
   const dateKey = currentHourlyDate || '__no_date__';
-  const currentHourlyRows = getHourlyRowsFor(currentHourlyData, activeHourlyMachine, dateKey, activeHourlyHour);
+  const EMPTY_CHANGEOVER: HourlyJobChangeover = { endJobTime: '', newJobBottle: '', mouldSetNo: '', newJobStartTime: '', activeJobId: '' };
+  const currentChangeover = currentHourlyData.changeoverByDate?.[dateKey] ?? EMPTY_CHANGEOVER;
+  const machineMacId = `MAC-${String(activeHourlyMachine).padStart(2, '0')}`;
+  const hourlyBottleOptions = (() => {
+    const list = ((erp as any).getBottlesForMachine?.(machineMacId) ?? (erp as any).bottlesByMachine?.[machineMacId] ?? []) as Array<{ id: string; name: string }>;
+    const seen = new Set<string>();
+    return list.filter((b) => {
+      const id = String((b as any).id ?? '').trim();
+      if (!id || seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+  })();
+
+  const makeJobIdFor = (machineId: MachineId, d: string): string => {
+    const m = String(d || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return '';
+    return `V${machineId}-${m[3]}${m[2]}${m[1]}`;
+  };
+
+  const hhmmToDisplaySlot = (hhmm: string): string | null => {
+    const m = String(hhmm || '').match(/^(\d{1,2}):(\d{2})$/);
+    if (!m) return null;
+    const hh = Math.max(0, Math.min(23, parseInt(m[1], 10)));
+    const mm = Math.max(0, Math.min(59, parseInt(m[2], 10)));
+    const suffix = hh >= 12 ? 'PM' : 'AM';
+    const h12 = hh % 12 === 0 ? 12 : hh % 12;
+    return `${h12}:${String(mm).padStart(2, '0')} ${suffix}`;
+  };
+
+  const slotCycleMinutes = (slot: string): number => {
+    const base = HOUR_SLOT_TO_24H[slot];
+    if (base) {
+      const [hh, mm] = base.split(':').map((v) => parseInt(v, 10));
+      return (((hh * 60 + mm) - 420) + 1440) % 1440; // 7:00 AM = 0
+    }
+    const mmatch = String(slot || '').trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+    if (mmatch) {
+      let hh = parseInt(mmatch[1], 10) % 12;
+      if (mmatch[3].toUpperCase() === 'PM') hh += 12;
+      const mmn = parseInt(mmatch[2], 10);
+      return (((hh * 60 + mmn) - 420) + 1440) % 1440;
+    }
+    return Number.MAX_SAFE_INTEGER;
+  };
+
+  const getChangeoverSplitSlots = (co: HourlyJobChangeover | undefined): string[] =>
+    getSplitSlotInfos(co).map((s) => s.key);
+
+  const buildTimelineSlots = (co: HourlyJobChangeover | undefined): HourlyTimelineItem[] =>
+    buildHourlyTimelineItems(co);
+
+  const isSlotBeforeEnd = (slot: string, endTime: string): boolean => {
+    const endDisp = hhmmToDisplaySlot(endTime);
+    if (!endDisp) return false;
+    return slotCycleMinutes(slot) < slotCycleMinutes(endDisp);
+  };
+
+  const getEffectiveProductForHour = (baseName: string, machineId: MachineId, dKey: string, slot: string): string => {
+    const md = hourlyData[machineId];
+    const co = md?.changeoverByDate?.[dKey];
+    if (!co?.newJobBottle || !co?.newJobStartTime || !co?.activeJobId) {
+      if (co?.endJobTime) {
+        return isSlotBeforeEnd(slot, co.endJobTime) ? baseName : 'Mould Change';
+      }
+      return baseName;
+    }
+    const endDisp = hhmmToDisplaySlot(co.endJobTime);
+    const startDisp = hhmmToDisplaySlot(co.newJobStartTime);
+    const slotMin = slotCycleMinutes(slot);
+    if (startDisp && slotMin >= slotCycleMinutes(startDisp)) {
+      return `${co.newJobBottle} (${co.activeJobId})`;
+    }
+    if (endDisp && slotMin >= slotCycleMinutes(endDisp)) {
+      return 'Mould Change';
+    }
+    return baseName;
+  };
+
+  const clearMouldsFromSplitPoint = (
+    prev: Record<MachineId, HourlyHotEndMachineData>,
+    machineId: MachineId,
+    dk: string,
+    endJobTime: string,
+  ): Record<MachineId, HourlyHotEndMachineData> => {
+    const endSlot = hhmmToDisplaySlot(endJobTime);
+    if (!endSlot) return prev;
+    const endMin = slotCycleMinutes(endSlot);
+    const machine = prev[machineId];
+    const byDate = { ...(machine.byDateHour[dk] ?? {}) };
+    const allKeys = new Set<string>([...HOURLY_TIME_SLOTS as unknown as string[], ...Object.keys(byDate), endSlot]);
+    for (const slotKey of Array.from(allKeys)) {
+      if (slotCycleMinutes(slotKey) < endMin) continue;
+      const baseRows = byDate[slotKey] ?? makeHourlyRows(machineId);
+      byDate[slotKey] = baseRows.map((r) => ({ ...r, mould: '', mouldTouched: false, mouldCleared: true }));
+    }
+    return { ...prev, [machineId]: { ...machine, byDateHour: { ...machine.byDateHour, [dk]: byDate } } };
+  };
+
+  const ensureSplitSlotRow = (
+    prev: Record<MachineId, HourlyHotEndMachineData>,
+    machineId: MachineId,
+    dk: string,
+    hhmm: string,
+  ): Record<MachineId, HourlyHotEndMachineData> => {
+    const slot = hhmmToDisplaySlot(hhmm);
+    if (!slot) return prev;
+    const machine = prev[machineId];
+    const byDate = { ...(machine.byDateHour[dk] ?? {}) };
+    if (!byDate[slot]) byDate[slot] = makeHourlyRows(machineId);
+    return { ...prev, [machineId]: { ...machine, byDateHour: { ...machine.byDateHour, [dk]: byDate } } };
+  };
+
+  const allTimelineItems = buildTimelineSlots(currentChangeover);
+  const splitSlotSet = new Set(getChangeoverSplitSlots(currentChangeover));
+
+  const effectiveHourlyHour = allTimelineItems.some((i) => i.key === activeHourlyHour)
+    ? activeHourlyHour
+    : (allTimelineItems.find((i) => {
+        const b = cycleMinuteToBaseSlot(slotCycleMinutes(i.key));
+        const targetB = cycleMinuteToBaseSlot(slotCycleMinutes(activeHourlyHour));
+        return b && targetB && b === targetB;
+      })?.key ?? allTimelineItems[0]?.key ?? activeHourlyHour);
+
+  const shiftForCycleMin = (min: number): 1 | 2 | 3 => (min < 480 ? 1 : min < 960 ? 2 : 3);
+  const activeHourlyShift: 1 | 2 | 3 = shiftForCycleMin(slotCycleMinutes(effectiveHourlyHour));
+  const SHIFT_SPAN_LABEL: Record<1 | 2 | 3, string> = {
+    1: 'Shift 1 · 7 AM - 3 PM',
+    2: 'Shift 2 · 3 PM - 11 PM',
+    3: 'Shift 3 · 11 PM - 7 AM',
+  };
+  const currentTimelineItems = allTimelineItems.filter(
+    (item) => shiftForCycleMin(slotCycleMinutes(item.key)) === activeHourlyShift,
+  );
+
+  const displayHourlyProductName = getEffectiveProductForHour(hourlyProductName, activeHourlyMachine, dateKey, effectiveHourlyHour);
+  const currentHourlyRows = getHourlyRowsFor(currentHourlyData, activeHourlyMachine, dateKey, effectiveHourlyHour);
+
+  const updateHourlyChangeover = (patch: Partial<HourlyJobChangeover>) => {
+    const dk = currentHourlyData.date || '__no_date__';
+    let nextActiveHour: string | null = null;
+    setHourlyData((prev) => {
+      const machine = prev[activeHourlyMachine];
+      const prevCo = machine.changeoverByDate?.[dk] ?? EMPTY_CHANGEOVER;
+      let nextCo: HourlyJobChangeover = { ...prevCo, ...patch };
+      const dateForId = machine.date || (dk !== '__no_date__' ? dk : '');
+      nextCo.activeJobId = (nextCo.newJobBottle && nextCo.newJobStartTime) ? makeJobIdFor(activeHourlyMachine, dateForId) : '';
+
+      let next: Record<MachineId, HourlyHotEndMachineData> = {
+        ...prev,
+        [activeHourlyMachine]: {
+          ...machine,
+          changeoverByDate: { ...(machine.changeoverByDate ?? {}), [dk]: nextCo },
+        },
+      };
+
+      if (patch.endJobTime !== undefined) {
+        const endVal = String(patch.endJobTime || '');
+        if (endVal) {
+          next = ensureSplitSlotRow(next, activeHourlyMachine, dk, endVal);
+          next = clearMouldsFromSplitPoint(next, activeHourlyMachine, dk, endVal);
+          nextActiveHour = hhmmToDisplaySlot(endVal);
+        }
+      }
+      if (patch.newJobStartTime !== undefined) {
+        const startVal = String(patch.newJobStartTime || '');
+        if (startVal) {
+          next = ensureSplitSlotRow(next, activeHourlyMachine, dk, startVal);
+          nextActiveHour = hhmmToDisplaySlot(startVal);
+        }
+      }
+      return next;
+    });
+    if (nextActiveHour) {
+      setActiveHourlyHour(nextActiveHour);
+      setMachineViewHour(nextActiveHour);
+      setHourTouched(true);
+    }
+    setHourlySaveStatus({ kind: 'idle', message: '' });
+  };
 
   const setHourlyDate = (value: string) => {
     setHourlyDateTouched(true);
@@ -2064,17 +2409,17 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
   };
   const updateHourlyRow = (rowIndex: number, field: 'mould' | 'weight' | 'remark', value: string) => {
     setHourlyData((prev) => {
-      const { machine, byDate, hourRows } = ensureHourlySlot(prev, activeHourlyMachine, dateKey, activeHourlyHour);
+      const { machine, byDate, hourRows } = ensureHourlySlot(prev, activeHourlyMachine, dateKey, effectiveHourlyHour);
       const nextRows = hourRows.map((r, i) => {
         if (i !== rowIndex) return r;
-        if (field === 'mould') return { ...r, mould: value, mouldTouched: true };
+        if (field === 'mould') return { ...r, mould: value, mouldTouched: true, mouldCleared: false };
         return { ...r, [field]: value } as HourlyHotEndRow;
       });
       return {
         ...prev,
         [activeHourlyMachine]: {
           ...machine,
-          byDateHour: { ...machine.byDateHour, [dateKey]: { ...byDate, [activeHourlyHour]: nextRows } },
+          byDateHour: { ...machine.byDateHour, [dateKey]: { ...byDate, [effectiveHourlyHour]: nextRows } },
         },
       };
     });
@@ -2082,13 +2427,13 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
   };
   const updateHourlyRowDefects = (rowIndex: number, defects: string[]) => {
     setHourlyData((prev) => {
-      const { machine, byDate, hourRows } = ensureHourlySlot(prev, activeHourlyMachine, dateKey, activeHourlyHour);
+      const { machine, byDate, hourRows } = ensureHourlySlot(prev, activeHourlyMachine, dateKey, effectiveHourlyHour);
       const nextRows = hourRows.map((r, i) => (i === rowIndex ? { ...r, defects } : r));
       return {
         ...prev,
         [activeHourlyMachine]: {
           ...machine,
-          byDateHour: { ...machine.byDateHour, [dateKey]: { ...byDate, [activeHourlyHour]: nextRows } },
+          byDateHour: { ...machine.byDateHour, [dateKey]: { ...byDate, [effectiveHourlyHour]: nextRows } },
         },
       };
     });
@@ -2113,7 +2458,23 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
     });
   }, []);
   const handleHourlySave = () => {
-    setHourlySaveStatus({ kind: 'draft', message: `Saved for Machine ${activeHourlyMachine} • ${activeHourlyHour} (local session).` });
+    // local/session-only payload (no backend/schema changes)
+    const _hourlySavePayload = {
+      machineId: activeHourlyMachine,
+      date: currentHourlyData.date || '',
+      hour: effectiveHourlyHour,
+      endJobTime: currentChangeover.endJobTime,
+      newJobBottle: currentChangeover.newJobBottle,
+      mouldSetNo: currentChangeover.mouldSetNo,
+      newJobStartTime: currentChangeover.newJobStartTime,
+      activeJobId: currentChangeover.activeJobId,
+      productDisplayed: displayHourlyProductName || hourlyProductName || '',
+    };
+    void _hourlySavePayload;
+    setHourlySaveStatus({
+      kind: 'draft',
+      message: `Saved for Machine ${activeHourlyMachine} - ${effectiveHourlyHour}${currentChangeover.mouldSetNo ? ` · Mould Set ${currentChangeover.mouldSetNo}` : ''} (local session).`,
+    });
   };
 
   const activeJobNames = useMemo(() => {
@@ -2426,13 +2787,24 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
   };
 
   const isMachineView = activeTab === 'machine-view';
+  const isHourlyHotEnd = activeTab === 'hourly-hot-end';
 
   return (
     <div
-      className="p-1.5 sm:p-3 lg:p-6 w-full max-w-[1800px] mx-auto animate-in fade-in duration-200 min-h-[calc(100dvh-var(--app-header-h))] lg:h-[calc(100dvh-var(--app-header-h))]"
+      className={`p-1.5 sm:p-3 lg:p-6 w-full max-w-[1800px] mx-auto animate-in fade-in duration-200 ${
+        isHourlyHotEnd
+          ? 'h-[calc(100dvh-var(--app-header-h))] overflow-hidden flex flex-col'
+          : 'min-h-[calc(100dvh-var(--app-header-h))] lg:h-[calc(100dvh-var(--app-header-h))]'
+      }`}
       style={{ ['--app-header-h' as any]: `${appHeaderH}px` }}
     >
-      <div className="min-h-0 flex flex-col bg-white border border-slate-200 rounded-lg sm:rounded-xl shadow-sm overflow-visible lg:overflow-hidden lg:h-full">
+      <div
+        className={`min-h-0 flex flex-col bg-white border border-slate-200 rounded-lg sm:rounded-xl shadow-sm ${
+          isHourlyHotEnd
+            ? 'flex-1 h-full overflow-hidden'
+            : 'overflow-visible lg:overflow-hidden lg:h-full'
+        }`}
+      >
         <div className="shrink-0 bg-white z-20">
           <div className="px-2 sm:px-4 md:px-5 pt-2 sm:pt-3 border-b border-slate-200 bg-white">
             <div className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [-webkit-overflow-scrolling:touch]">
@@ -2571,13 +2943,13 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
                       aria-controls="hourly-filters"
                     >
                       <span className="shrink-0">{filtersOpen ? 'Hide filters' : 'Filters'}</span>
-                      <span className="text-[10px] text-slate-500 truncate">{currentHourlyData.date || 'No date'} · M{activeHourlyMachine} · {activeHourlyHour}</span>
+                      <span className="text-[10px] text-slate-500 truncate">{currentHourlyData.date || 'No date'} · M{activeHourlyMachine} · {effectiveHourlyHour}</span>
                     </button>
                     <button type="button" onClick={handleHourlySave} className="inline-flex h-8 items-center justify-center rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors shrink-0">Save</button>
                   </div>
 
                   <div id="hourly-filters" className={`${filtersOpen ? 'mt-2 block' : 'hidden'} lg:mt-0 lg:block`}>
-                    {/* Single compact horizontal bar: Machines + Date/Shift/Product + Save (wraps cleanly on narrow screens) */}
+                    {/* Single compact horizontal bar: Machines + Date/Shift/Product + Save (changeover fields live in the sidebar card) */}
                     <div className="flex flex-wrap items-center gap-2 gap-y-2 lg:flex-nowrap">
                       <div className="flex items-center gap-1.5 shrink-0">
                         {MACHINES.map((m) => {
@@ -2606,27 +2978,35 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
                           value={currentHourlyData.date}
                           onChange={(e) => setHourlyDate(e.target.value)}
                           placeholder="dd-mm-yyyy"
-                          className="h-8 w-[136px] sm:w-[150px] max-w-full rounded-md border border-slate-300 bg-white px-2 text-xs sm:text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                          className="h-8 w-[122px] sm:w-[132px] max-w-full rounded-md border border-slate-300 bg-white px-2 text-xs sm:text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
                         />
                       </label>
 
                       <label className="inline-flex items-center gap-1.5 min-w-0">
                         <span className="text-[11px] sm:text-xs font-semibold text-slate-600 whitespace-nowrap">Shift</span>
                         <select
-                          value={(() => { const idx = HOURLY_TIME_SLOTS.indexOf(activeHourlyHour); return idx <= 7 ? 1 : idx <= 15 ? 2 : 3; })()}
-                          onChange={(e) => { const v = Number(e.target.value); const slot = (v === 1 ? '7 AM' : v === 2 ? '3 PM' : '11 PM') as HourSlot; setHourTouched(true); setActiveHourlyHour(slot); setMachineViewHour(slot); }}
-                          className="h-8 w-[96px] sm:w-[110px] max-w-full rounded-md border border-slate-300 bg-white px-2 text-xs sm:text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                          value={activeHourlyShift}
+                          onChange={(e) => {
+                            const v = Number(e.target.value) as 1 | 2 | 3;
+                            const firstInShift = allTimelineItems.find((item) => shiftForCycleMin(slotCycleMinutes(item.key)) === v);
+                            const fallbackSlot = (v === 1 ? '7 AM' : v === 2 ? '3 PM' : '11 PM') as HourSlot;
+                            const slot = firstInShift?.key ?? fallbackSlot;
+                            setHourTouched(true);
+                            setActiveHourlyHour(slot);
+                            setMachineViewHour(slot);
+                          }}
+                          className="h-8 w-[62px] sm:w-[68px] max-w-full rounded-md border border-slate-300 bg-white px-2 text-xs sm:text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
                         >
-                          <option value={1}>Shift 1</option>
-                          <option value={2}>Shift 2</option>
-                          <option value={3}>Shift 3</option>
+                          <option value={1}>1</option>
+                          <option value={2}>2</option>
+                          <option value={3}>3</option>
                         </select>
                       </label>
 
                       <label className="inline-flex items-center gap-1.5 min-w-0 flex-1 sm:flex-none">
                         <span className="text-[11px] sm:text-xs font-semibold text-slate-600 whitespace-nowrap">Product</span>
-                        <div className="h-8 min-w-[140px] max-w-[240px] flex-1 rounded-md border border-slate-200 bg-slate-50 px-2.5 flex items-center text-xs sm:text-sm font-semibold text-slate-800 truncate" title={hourlyProductName || ''}>
-                          {currentHourlyData.date ? (hourlyProductLoading ? <span className="text-slate-400 font-normal">Loading...</span> : (hourlyProductName || <span className="text-slate-400 font-normal">-</span>)) : <span className="text-slate-400 font-normal">-</span>}
+                        <div className="h-8 min-w-[140px] max-w-[240px] flex-1 rounded-md border border-slate-200 bg-slate-50 px-2.5 flex items-center text-xs sm:text-sm font-semibold text-slate-800 truncate" title={displayHourlyProductName || hourlyProductName || ''}>
+                          {currentHourlyData.date ? (hourlyProductLoading ? <span className="text-slate-400 font-normal">Loading...</span> : ((displayHourlyProductName || hourlyProductName) || <span className="text-slate-400 font-normal">-</span>)) : <span className="text-slate-400 font-normal">-</span>}
                         </div>
                       </label>
 
@@ -2641,22 +3021,35 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
                   )}
 
                   <div className="mt-2 pt-2 border-t border-slate-100">
-                    <div className="flex items-center justify-between gap-2 mb-1.5">
-                      <span className="text-[11px] sm:text-xs font-bold text-slate-700">Time (7 AM - 6 AM)</span>
-                      <span className="text-[11px] font-semibold text-blue-700">Selected: {activeHourlyHour}</span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] sm:text-xs font-bold text-slate-700">Time (7 AM - 7 AM) · Shift-wise Hourly Slots</span>
+                        <span className="inline-flex items-center rounded bg-blue-50 border border-blue-200 px-1.5 py-0.5 text-[10px] font-bold text-blue-700">
+                          {SHIFT_SPAN_LABEL[activeHourlyShift]}
+                        </span>
+                      </div>
+                      <span className="text-[11px] font-semibold text-blue-700">Selected: {currentTimelineItems.find((i) => i.key === effectiveHourlyHour)?.label ?? effectiveHourlyHour}</span>
                     </div>
                     <div className="flex overflow-x-auto gap-1.5 pb-0.5 [scrollbar-width:thin] [-webkit-overflow-scrolling:touch] sm:flex-wrap sm:overflow-visible">
-                      {HOURLY_TIME_SLOTS.map((slot) => {
-                        const active = activeHourlyHour === slot;
+                      {currentTimelineItems.map((item) => {
+                        const active = effectiveHourlyHour === item.key;
+                        const isSplit = item.isSplit;
                         return (
                           <button
-                            key={slot}
+                            key={item.key}
                             type="button"
-                            onClick={() => { setHourTouched(true); setActiveHourlyHour(slot); setMachineViewHour(slot); }}
-                            className={`h-7 px-2 rounded-md text-[11px] font-bold border transition-colors min-w-[52px] shrink-0 ${active ? 'bg-blue-700 text-white border-blue-700 shadow-sm' : 'bg-white text-slate-600 border-slate-200 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-200'}`}
+                            onClick={() => { setHourTouched(true); setActiveHourlyHour(item.key); setMachineViewHour(item.key); }}
+                            className={`h-7 px-2 rounded-md text-[11px] font-bold border transition-colors min-w-[58px] shrink-0 ${
+                              active
+                                ? (isSplit ? 'bg-amber-500 text-white border-amber-600 shadow-sm ring-2 ring-amber-200' : 'bg-blue-700 text-white border-blue-700 shadow-sm')
+                                : (isSplit
+                                  ? 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100 hover:border-amber-400 ring-1 ring-amber-200'
+                                  : 'bg-white text-slate-600 border-slate-200 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-200')
+                            }`}
+                            title={isSplit ? `Split interval: ${item.label}` : item.label}
                             aria-pressed={active}
                           >
-                            {slot}
+                            {isSplit ? `● ${item.label}` : item.label}
                           </button>
                         );
                       })}
@@ -2670,7 +3063,13 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
           </div>
         </div>
 
-        <div className={`flex-1 min-h-0 p-1.5 sm:p-3 md:p-5 bg-slate-50/30 ${(activeTab === 'hourly-hot-end' || activeTab === 'hot-end') ? 'overflow-hidden flex flex-col' : 'overflow-visible lg:overflow-auto'}`}>
+        <div
+          className={`flex-1 min-h-0 p-1.5 sm:p-3 md:p-5 bg-slate-50/30 ${
+            (isHourlyHotEnd || activeTab === 'hot-end')
+              ? 'overflow-hidden flex flex-col'
+              : 'overflow-visible lg:overflow-auto'
+          }`}
+        >
           {activeTab === 'machine-view' && (
             <MachineView
               machines={machineConfigs}
@@ -2696,8 +3095,8 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
           )}
           {activeTab === 'cold-end' && (<EmptyState title="Cold End Inspection" description="This view is reserved for cold end inspection records. Configure inspection checkpoints, defect logging, and review workflows here when the cold end module is defined." />)}
           {activeTab === 'hourly-hot-end' && (
-            <div className="grid grid-cols-1 2xl:grid-cols-[minmax(0,1fr)_360px] gap-3 items-start min-h-0 min-w-0 flex-1 overflow-visible">
-              <div className="min-w-0 min-h-0 flex flex-col self-stretch">
+            <div className="grid grid-cols-1 grid-rows-[minmax(0,1fr)_auto] 2xl:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-rows-[minmax(0,1fr)] gap-3 min-h-0 min-w-0 flex-1 h-full overflow-hidden">
+              <div className="h-full min-w-0 min-h-0 flex flex-col overflow-hidden">
                 <HourlyHotEndTable
                   rows={currentHourlyRows}
                   machine={activeHourlyMachine}
@@ -2707,13 +3106,79 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
                   onRowChange={updateHourlyRow}
                   onRowDefectsChange={updateHourlyRowDefects}
                   getEffectiveMould={(section, cavity) =>
-                    getEffectiveMouldInfoFor(activeHourlyMachine, currentHourlyData.date, activeHourlyHour, section, cavity)
+                    getEffectiveMouldInfoFor(activeHourlyMachine, currentHourlyData.date, effectiveHourlyHour, section, cavity)
                   }
                 />
               </div>
 
-              {/* Right panel: locked 24h summary across all 4 machines (independent of active machine selection) */}
-              <aside className="min-w-0 2xl:sticky 2xl:top-0 self-start">
+              {/* Right panel: pinned job changeover + locked 24h summary across all 4 machines */}
+              <aside className="min-w-0 max-h-[38vh] 2xl:max-h-full overflow-y-auto self-start space-y-3 [scrollbar-width:thin]">
+                {/* Job Changeover (per machine + date) directly above the locked defect summary */}
+                <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+                  <div className="px-3.5 py-2.5 border-b border-slate-200 bg-gradient-to-b from-slate-50 to-white">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <h4 className="text-[12px] font-extrabold uppercase tracking-[0.08em] text-[#1e3a5f]">Job Changeover</h4>
+                        <p className="mt-0.5 text-[10px] text-slate-500 leading-snug">Machine {activeHourlyMachine} · {currentHourlyData.date || 'No date'}</p>
+                      </div>
+                      <span className="shrink-0 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[9px] font-bold text-amber-700">Local</span>
+                    </div>
+                  </div>
+                  <div className="p-3 grid grid-cols-1 gap-2">
+                    <label className="flex items-center justify-between gap-2 min-w-0">
+                      <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">End Job</span>
+                      <input
+                        type="time"
+                        value={currentChangeover.endJobTime}
+                        onChange={(e) => updateHourlyChangeover({ endJobTime: e.target.value })}
+                        className="h-8 w-[128px] max-w-full rounded-md border border-slate-300 bg-white px-2 text-xs sm:text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                      />
+                    </label>
+
+                    <label className="flex items-center justify-between gap-2 min-w-0">
+                      <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">New Job</span>
+                      <select
+                        value={currentChangeover.newJobBottle}
+                        onChange={(e) => updateHourlyChangeover({ newJobBottle: e.target.value })}
+                        className="h-8 min-w-[160px] max-w-[210px] rounded-md border border-slate-300 bg-white px-2 text-xs sm:text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                        title="Machine-wise bottles from Bottle Master"
+                      >
+                        <option value="">Select new job</option>
+                        {hourlyBottleOptions.map((b: any) => {
+                          const name = String(b.name ?? b.id ?? '');
+                          return <option key={String(b.id)} value={name}>{name}</option>;
+                        })}
+                      </select>
+                    </label>
+
+                    <label className="flex items-center justify-between gap-2 min-w-0">
+                      <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">Mould Set no.</span>
+                      <input
+                        type="text"
+                        value={currentChangeover.mouldSetNo ?? ''}
+                        onChange={(e) => updateHourlyChangeover({ mouldSetNo: e.target.value })}
+                        placeholder="Enter mould set no."
+                        className="h-8 w-[160px] max-w-[210px] rounded-md border border-slate-300 bg-white px-2 text-xs sm:text-sm font-semibold text-slate-800 placeholder:font-normal placeholder:text-slate-400 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                      />
+                    </label>
+
+                    <label className="flex items-center justify-between gap-2 min-w-0">
+                      <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">Start Time</span>
+                      <input
+                        type="time"
+                        value={currentChangeover.newJobStartTime}
+                        onChange={(e) => updateHourlyChangeover({ newJobStartTime: e.target.value })}
+                        className="h-8 w-[128px] max-w-full rounded-md border border-slate-300 bg-white px-2 text-xs sm:text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                      />
+                    </label>
+                    {currentChangeover.activeJobId && (
+                      <div className="rounded border border-blue-200 bg-blue-50 px-2 py-1.5 text-[10px] font-bold text-blue-700">
+                        Active Job ID: {currentChangeover.activeJobId}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
                 <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
                   <div className="px-3.5 py-3 border-b border-slate-200 bg-gradient-to-b from-slate-50 to-white">
                     <div className="flex items-start justify-between gap-2">
