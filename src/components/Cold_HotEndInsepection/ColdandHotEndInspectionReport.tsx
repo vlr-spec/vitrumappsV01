@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom';
 import { toast, Toaster } from 'sonner';
 import { qualityRepository } from '../../services/qualityRepository';
+import { repackingRepository, type EmployeeItem } from '../../services/repackingRepository';
 import {
   groupDefectsByType,
   styleForDefectCategory,
@@ -86,12 +87,21 @@ interface HourlyJobChangeover {
   activeJobId: string;      // V<machineNo>-<DDMMYYYY>
 }
 
+interface HourlyShiftStaff {
+  productionShiftIncharge: string;
+  qaExecutive: string;
+  hotEndChecker: string;
+  machineOperator: string;
+}
+
 interface HourlyHotEndMachineData {
   date: string;
   // keyed by date -> hourSlot -> rows (source of truth)
   byDateHour: Record<string, Record<string, HourlyHotEndRow[]>>;
   // keyed by dateKey (yyyy-mm-dd or __no_date__) for job changeover tracking (local/session only)
   changeoverByDate: Record<string, HourlyJobChangeover>;
+  // keyed by dateKey -> shift (1 | 2 | 3) for local/session shift staff assignments
+  staffByDateShift?: Record<string, Partial<Record<1 | 2 | 3, HourlyShiftStaff>>>;
 }
 
 const HOURLY_TIME_SLOTS = [
@@ -463,6 +473,7 @@ const makeEmptyHourlyMachineData = (machine: MachineId): HourlyHotEndMachineData
   date: '',
   byDateHour: {},
   changeoverByDate: {},
+  staffByDateShift: {},
 });
 
 const getHourlyRowsFor = (machineData: HourlyHotEndMachineData, machine: MachineId, date: string, hour: string): HourlyHotEndRow[] => {
@@ -1858,7 +1869,10 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
   const [hourlyData, setHourlyData] = useState<Record<MachineId, HourlyHotEndMachineData>>(() => makeInitialHourlyData());
   const [hourlySaveStatus, setHourlySaveStatus] = useState<SaveStatus>({ kind: 'idle', message: '' });
   const [hourlyProductName, setHourlyProductName] = useState<string>('');
+  const [hourlyProductByHour, setHourlyProductByHour] = useState<Record<string, string>>({});
   const [hourlyProductLoading, setHourlyProductLoading] = useState(false);
+  const [dbEmployees, setDbEmployees] = useState<EmployeeItem[]>([]);
+  const [shiftStaffPool, setShiftStaffPool] = useState<string[]>([]);
 
   // Machine View uses same source of truth; defaults to currently selected hourly hour/date
   const [machineViewHour, setMachineViewHour] = useState<string>(() => getLiveHourSlot());
@@ -1885,6 +1899,10 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
       .then((defects) => { if (!mounted) return; setDefectGroups(groupDefectsByType(defects)); })
       .catch(() => { if (!mounted) return; setDefectGroups([]); })
       .finally(() => { if (mounted) setDefectsLoading(false); });
+    repackingRepository
+      .getEmployees()
+      .then((emps) => { if (mounted && Array.isArray(emps)) setDbEmployees(emps); })
+      .catch(() => { if (mounted) setDbEmployees([]); });
     return () => { mounted = false; };
   }, []);
 
@@ -2193,33 +2211,59 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
     });
   }, [activeMachine, currentMachineData.date, hourlyData, jobsByMachineDate, buildSyncedShiftsForMachine]);
 
-  // Hourly Hotend Inspection Report: resolve Product name from hourly production report for selected machine/date
+  // Hourly Hotend Inspection Report: resolve Product name (per hour + machine fallback) & any saved shift staff names
   useEffect(() => {
     const date = currentHourlyData.date;
-    if (!date) { setHourlyProductName(''); return; }
+    if (!date) {
+      setHourlyProductName('');
+      setHourlyProductByHour({});
+      return;
+    }
     let cancelled = false;
     setHourlyProductLoading(true);
     (async () => {
       try {
         const res = await qualityRepository.load(date);
         if (cancelled) return;
-        if (!res.ok) { setHourlyProductName(''); return; }
+        if (!res.ok) {
+          setHourlyProductName('');
+          setHourlyProductByHour({});
+          return;
+        }
         const machineKey = String(activeHourlyMachine);
         const machineHourly = (res.hourly?.[machineKey] ?? {}) as Record<string, any>;
-        // pick first non-empty job name across all shift slots (chronological by SHIFT_HOUR_LABELS)
+        const byHour: Record<string, string> = {};
         let found = '';
-        for (let si = 0; si < SHIFT_HOUR_LABELS.length && !found; si++) {
+        for (let si = 0; si < SHIFT_HOUR_LABELS.length; si++) {
           for (const t of (SHIFT_HOUR_LABELS[si] ?? [])) {
             const apiKey = toApiTimeKey(t);
             const entry = machineHourly?.[apiKey];
             const jobId = normalizeJobId(entry?.job_id);
             const name = resolveJobName(jobId);
-            if (name) { found = name; break; }
+            if (name) {
+              byHour[t] = name;
+              if (!found) found = name;
+            }
           }
         }
+        // Collect supervisor / executive names from quality shift assignments as extra staff pool
+        const extraNames: string[] = [];
+        Object.values(res.shifts ?? {}).forEach((sh) => {
+          const sup = String(sh?.supervisor ?? '').trim();
+          const exec = String(sh?.executive ?? '').trim();
+          if (sup) extraNames.push(sup);
+          if (exec) extraNames.push(exec);
+        });
+        if (extraNames.length > 0) {
+          setShiftStaffPool((prev) => Array.from(new Set([...prev, ...extraNames])));
+        }
+        setHourlyProductByHour(byHour);
         setHourlyProductName(found);
       } catch {
-        if (!cancelled) setHourlyProductName('');
+        if (!cancelled) {
+          setHourlyProductName('');
+          setHourlyProductByHour({});
+        }
       } finally {
         if (!cancelled) setHourlyProductLoading(false);
       }
@@ -2312,6 +2356,12 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
   const currentHourlyDate = currentHourlyData.date;
   const dateKey = currentHourlyDate || '__no_date__';
   const EMPTY_CHANGEOVER: HourlyJobChangeover = { endJobTime: '', newJobBottle: '', mouldSetNo: '', newJobStartTime: '', activeJobId: '' };
+  const EMPTY_SHIFT_STAFF: HourlyShiftStaff = {
+    productionShiftIncharge: '',
+    qaExecutive: '',
+    hotEndChecker: '',
+    machineOperator: '',
+  };
   const currentChangeover = currentHourlyData.changeoverByDate?.[dateKey] ?? EMPTY_CHANGEOVER;
   const machineMacId = `MAC-${String(activeHourlyMachine).padStart(2, '0')}`;
   const hourlyBottleOptions = (() => {
@@ -2324,6 +2374,74 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
       return true;
     });
   })();
+
+  const staffOptionsByRole = useMemo(() => {
+    const erpExtraEmployees = (
+      ((erp as any).employees ?? (erp as any).staff ?? []) as Array<{
+        employee_name?: string;
+        name?: string;
+        roles?: string[];
+        role?: string;
+      }>
+    );
+    const normalizedEmployees: Array<{ name: string; roles: string[] }> = [];
+    const seenAll = new Set<string>();
+
+    const addEntry = (rawName: unknown, rawRoles: string[] = []) => {
+      const name = String(rawName ?? '').trim();
+      if (!name) return;
+      const key = name.toLowerCase();
+      const existing = normalizedEmployees.find((e) => e.name.toLowerCase() === key);
+      if (existing) {
+        for (const r of rawRoles) {
+          const ru = r.trim().toUpperCase();
+          if (ru && !existing.roles.includes(ru)) existing.roles.push(ru);
+        }
+        return;
+      }
+      seenAll.add(key);
+      normalizedEmployees.push({
+        name,
+        roles: rawRoles.map((r) => String(r ?? '').trim().toUpperCase()).filter(Boolean),
+      });
+    };
+
+    for (const emp of dbEmployees) {
+      addEntry(emp.employee_name, emp.roles ?? []);
+    }
+    for (const emp of erpExtraEmployees) {
+      const r = Array.isArray(emp.roles) ? emp.roles : (emp.role ? [emp.role] : []);
+      addEntry(emp.employee_name ?? emp.name, r);
+    }
+    for (const sName of shiftStaffPool) {
+      addEntry(sName, []);
+    }
+    if (erp.user?.name) {
+      const userRole = erp.user.role ? [String(erp.user.role)] : [];
+      addEntry(erp.user.name, userRole);
+    }
+
+    const allSorted = normalizedEmployees.map((e) => e.name).sort((a, b) => a.localeCompare(b));
+
+    const buildForRole = (matchers: RegExp[]) => {
+      const matchedSet = new Set<string>();
+      for (const emp of normalizedEmployees) {
+        if (emp.roles.some((r) => matchers.some((rx) => rx.test(r)))) {
+          matchedSet.add(emp.name);
+        }
+      }
+      const roleMatched = Array.from(matchedSet).sort((a, b) => a.localeCompare(b));
+      const otherStaff = allSorted.filter((n) => !matchedSet.has(n));
+      return { roleMatched, otherStaff, allStaff: allSorted };
+    };
+
+    return {
+      productionShiftIncharge: buildForRole([/INCHARGE/i, /SUPERVISOR/i, /SHIFT_INCHARGE/i, /PRODUCTION/i]),
+      qaExecutive: buildForRole([/QA_EXECUTIVE/i, /QA/i, /EXECUTIVE/i]),
+      hotEndChecker: buildForRole([/HOT_END_CHECKER/i, /CHECKER/i]),
+      machineOperator: buildForRole([/MACHINE_OPERATOR/i, /OPERATOR/i]),
+    };
+  }, [dbEmployees, erp, shiftStaffPool]);
 
   const makeJobIdFor = (machineId: MachineId, d: string): string => {
     const m = String(d || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
@@ -2370,25 +2488,26 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
   };
 
   const getEffectiveProductForHour = (baseName: string, machineId: MachineId, dKey: string, slot: string): string => {
+    const baseSlot = cycleMinuteToBaseSlot(slotCycleMinutes(slot));
+    const base24 = baseSlot ? HOUR_SLOT_TO_24H[baseSlot] : undefined;
+    const slotBaseName = (base24 && hourlyProductByHour[base24]) || baseName;
+
     const md = hourlyData[machineId];
     const co = md?.changeoverByDate?.[dKey];
     const isComplete = getMissingChangeoverFields(co).length === 0;
-    if (!isComplete || !co?.activeJobId) {
-      if (co?.endJobTime) {
-        return isSlotBeforeEnd(slot, co.endJobTime) ? baseName : 'Mould Change';
-      }
-      return baseName;
+    if (!isComplete || !co?.newJobBottle) {
+      return slotBaseName;
     }
     const endDisp = hhmmToDisplaySlot(co.endJobTime);
     const startDisp = hhmmToDisplaySlot(co.newJobStartTime);
     const slotMin = slotCycleMinutes(slot);
     if (startDisp && slotMin >= slotCycleMinutes(startDisp)) {
-      return `${co.newJobBottle} (${co.activeJobId})`;
+      return co.newJobBottle;
     }
-    if (endDisp && slotMin >= slotCycleMinutes(endDisp)) {
-      return 'Mould Change';
+    if (endDisp && slotMin > slotCycleMinutes(endDisp)) {
+      return co.newJobBottle;
     }
-    return baseName;
+    return slotBaseName;
   };
 
   // Sync mould clearing on changeover:
@@ -2501,6 +2620,31 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
 
   const displayHourlyProductName = getEffectiveProductForHour(hourlyProductName, activeHourlyMachine, dateKey, effectiveHourlyHour);
   const currentHourlyRows = getHourlyRowsFor(currentHourlyData, activeHourlyMachine, dateKey, effectiveHourlyHour);
+  const currentShiftStaff: HourlyShiftStaff = currentHourlyData.staffByDateShift?.[dateKey]?.[activeHourlyShift] ?? EMPTY_SHIFT_STAFF;
+
+  const updateHourlyShiftStaff = (patch: Partial<HourlyShiftStaff>) => {
+    const dk = currentHourlyData.date || '__no_date__';
+    setHourlyData((prev) => {
+      const machine = prev[activeHourlyMachine];
+      const byDateStaff = machine.staffByDateShift ?? {};
+      const dateShifts = byDateStaff[dk] ?? {};
+      const prevShiftStaff = dateShifts[activeHourlyShift] ?? EMPTY_SHIFT_STAFF;
+      return {
+        ...prev,
+        [activeHourlyMachine]: {
+          ...machine,
+          staffByDateShift: {
+            ...byDateStaff,
+            [dk]: {
+              ...dateShifts,
+              [activeHourlyShift]: { ...prevShiftStaff, ...patch },
+            },
+          },
+        },
+      };
+    });
+    setHourlySaveStatus({ kind: 'idle', message: '' });
+  };
 
   const notifyIncompleteChangeover = (missing: string[], timeOrderBad = false) => {
     const msg = missing.length > 0
@@ -2610,14 +2754,27 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
     setHourlyData((prev) => {
       const machine = prev[activeHourlyMachine];
       const nextByDateHour = { ...machine.byDateHour };
+      const nextStaffByDateShift = { ...(machine.staffByDateShift ?? {}) };
       // migrate no-date draft into selected date if selected date has no data yet
       if (value) {
         const draft = nextByDateHour['__no_date__'];
         if (draft && !nextByDateHour[value]) {
           nextByDateHour[value] = draft;
         }
+        const draftStaff = nextStaffByDateShift['__no_date__'];
+        if (draftStaff && !nextStaffByDateShift[value]) {
+          nextStaffByDateShift[value] = draftStaff;
+        }
       }
-      return { ...prev, [activeHourlyMachine]: { ...machine, date: value, byDateHour: nextByDateHour } };
+      return {
+        ...prev,
+        [activeHourlyMachine]: {
+          ...machine,
+          date: value,
+          byDateHour: nextByDateHour,
+          staffByDateShift: nextStaffByDateShift,
+        },
+      };
     });
     // keep register date aligned for same machine
     setFormData((prev) => ({ ...prev, [activeHourlyMachine]: { ...prev[activeHourlyMachine], date: value } }));
@@ -2684,13 +2841,15 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
     const _hourlySavePayload = {
       machineId: activeHourlyMachine,
       date: currentHourlyData.date || '',
+      shift: activeHourlyShift,
       hour: effectiveHourlyHour,
+      staff: currentShiftStaff,
       endJobTime: currentChangeover.endJobTime,
       newJobBottle: currentChangeover.newJobBottle,
       mouldSetNo: currentChangeover.mouldSetNo,
       newJobStartTime: currentChangeover.newJobStartTime,
       activeJobId: currentChangeover.activeJobId,
-      productDisplayed: displayHourlyProductName || hourlyProductName || '',
+      productDisplayed: displayHourlyProductName || '',
     };
     void _hourlySavePayload;
     setHourlySaveStatus({
@@ -3172,8 +3331,8 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
                   </div>
 
                   <div id="hourly-filters" className={`${filtersOpen ? 'mt-2 block' : 'hidden'} lg:mt-0 lg:block`}>
-                    {/* Single compact horizontal bar: Machines + Date/Shift/Product + Save (changeover fields live in the sidebar card) */}
-                    <div className="flex flex-wrap items-center gap-2 gap-y-2 lg:flex-nowrap">
+                    {/* Compact responsive toolbar: Machines + Date + Shift + 4 Shift Staff Dropdowns + Save (Product lives inside Job Changeover card) */}
+                    <div className="flex flex-wrap items-end gap-2 gap-y-2">
                       <div className="flex items-center gap-1.5 shrink-0">
                         {MACHINES.map((m) => {
                           const active = activeHourlyMachine === m;
@@ -3192,7 +3351,7 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
                         })}
                       </div>
 
-                      <div className="hidden lg:block h-6 border-l border-slate-200 mx-1" aria-hidden="true" />
+                      <div className="hidden lg:block h-6 border-l border-slate-200 mx-0.5 self-center" aria-hidden="true" />
 
                       <label className="inline-flex items-center gap-1.5 min-w-0">
                         <span className="text-[11px] sm:text-xs font-semibold text-slate-600 whitespace-nowrap">Date</span>
@@ -3226,12 +3385,56 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
                         </select>
                       </label>
 
-                      <label className="inline-flex items-center gap-1.5 min-w-0 flex-1 sm:flex-none">
-                        <span className="text-[11px] sm:text-xs font-semibold text-slate-600 whitespace-nowrap">Product</span>
-                        <div className="h-8 min-w-[140px] max-w-[240px] flex-1 rounded-md border border-slate-200 bg-slate-50 px-2.5 flex items-center text-xs sm:text-sm font-semibold text-slate-800 truncate" title={displayHourlyProductName || hourlyProductName || ''}>
-                          {currentHourlyData.date ? (hourlyProductLoading ? <span className="text-slate-400 font-normal">Loading...</span> : ((displayHourlyProductName || hourlyProductName) || <span className="text-slate-400 font-normal">-</span>)) : <span className="text-slate-400 font-normal">-</span>}
-                        </div>
-                      </label>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-1.5 w-full lg:flex-1 lg:min-w-[460px]">
+                        {(
+                          [
+                            { key: 'productionShiftIncharge', label: 'Production Shift Incharge', groupLabel: 'Incharge / Supervisor Staff', opts: staffOptionsByRole.productionShiftIncharge },
+                            { key: 'qaExecutive', label: 'Q.A. Executive', groupLabel: 'Q.A. Executive Staff', opts: staffOptionsByRole.qaExecutive },
+                            { key: 'hotEndChecker', label: 'Hot End Checker', groupLabel: 'Checker Staff', opts: staffOptionsByRole.hotEndChecker },
+                            { key: 'machineOperator', label: 'Machine Operator', groupLabel: 'Operator Staff', opts: staffOptionsByRole.machineOperator },
+                          ] as const
+                        ).map(({ key, label, groupLabel, opts }) => {
+                          const val = currentShiftStaff[key] ?? '';
+                          const hasCustomVal = Boolean(val && !opts.allStaff.includes(val));
+                          const showGroups = opts.roleMatched.length > 0 && opts.otherStaff.length > 0;
+                          return (
+                            <label key={key} className="block min-w-0">
+                              <span className="block text-[10px] font-semibold text-slate-600 leading-tight mb-0.5 truncate" title={label}>
+                                {label}
+                              </span>
+                              <select
+                                value={val}
+                                onChange={(e) => updateHourlyShiftStaff({ [key]: e.target.value })}
+                                aria-label={label}
+                                className={`h-8 w-full min-w-0 rounded-md border border-slate-300 bg-white px-2 text-xs font-semibold outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 ${
+                                  val ? 'text-slate-800' : 'text-slate-400'
+                                }`}
+                              >
+                                <option value="">{val ? 'Clear / None' : 'Select...'}</option>
+                                {hasCustomVal && <option value={val}>{val}</option>}
+                                {showGroups ? (
+                                  <>
+                                    <optgroup label={groupLabel}>
+                                      {opts.roleMatched.map((name) => (
+                                        <option key={`${key}-role-${name}`} value={name}>{name}</option>
+                                      ))}
+                                    </optgroup>
+                                    <optgroup label="All Staff">
+                                      {opts.otherStaff.map((name) => (
+                                        <option key={`${key}-all-${name}`} value={name}>{name}</option>
+                                      ))}
+                                    </optgroup>
+                                  </>
+                                ) : (
+                                  opts.allStaff.map((name) => (
+                                    <option key={`${key}-${name}`} value={name}>{name}</option>
+                                  ))
+                                )}
+                              </select>
+                            </label>
+                          );
+                        })}
+                      </div>
 
                       <div className="hidden lg:flex ml-auto shrink-0">
                         <button type="button" onClick={handleHourlySave} className="inline-flex h-8 items-center justify-center rounded-lg border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors">Save</button>
@@ -3363,6 +3566,20 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
                     </div>
                   </div>
                   <div className="p-3 grid grid-cols-1 gap-2">
+                    <div className="flex items-center justify-between gap-2 min-w-0">
+                      <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">Product</span>
+                      <div
+                        className="h-8 min-w-[160px] max-w-[210px] rounded-md border border-slate-200 bg-slate-50 px-2.5 flex items-center text-xs sm:text-sm font-semibold text-slate-800 truncate"
+                        title={displayHourlyProductName || ''}
+                      >
+                        {currentHourlyData.date
+                          ? (hourlyProductLoading
+                              ? <span className="text-slate-400 font-normal">Loading...</span>
+                              : (displayHourlyProductName || <span className="text-slate-400 font-normal">-</span>))
+                          : <span className="text-slate-400 font-normal">-</span>}
+                      </div>
+                    </div>
+
                     <label className="flex items-center justify-between gap-2 min-w-0">
                       <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">
                         End Job <span className="text-red-500">*</span>
