@@ -29,7 +29,9 @@
  * Print and Refresh are read-only affordances on top of the same data: Print
  * sends only this report to the printer, Refresh re-reads the same date through
  * the same qualityRepository call. Neither touches the report's calculations,
- * the Quality Module, the API or the database.
+ * the Quality Module, the API or the database. The Shift Wise Cartons WH-F-08
+ * card additionally has its own isolated Print and Excel Export actions, both
+ * built from the same already-loaded rows and the same WH-F-08 report header.
  *
  * The Shift-Wise Efficiency Report
  rendered above the Daily
@@ -39,7 +41,7 @@
  * API call and no schema or backend change.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Printer, RefreshCw } from 'lucide-react';
+import { Download, Printer, RefreshCw } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
 import { planningRepository } from '../../services/planningRepository';
 import {
@@ -75,6 +77,12 @@ const PRODUCTION_TIMES: { time: string; shift_id: number }[] = [
 ];
 
 const MACHINE_NOS = [1, 2, 3, 4];
+
+// Fixed report identity used by the WH-F-08 form, its print layout and its
+// Excel export. These are display constants only — no production calculation.
+const WH_F08_COMPANY = 'EMPIRE INDUSTRIES LTD. - VITRUM GLASS';
+const WH_F08_FORM_NO = 'WH-F-08';
+const WH_F08_GSTIN_DEFAULT = '27AAACE2757R1Z3';
 
 /** Last hourly key of each shift — the production-time boundary after it. */
 const SHIFT_END_KEYS = [1, 2, 3].map((shiftId) => {
@@ -345,6 +353,9 @@ const isolateReportForPrint = (area: HTMLElement): HTMLElement[] => {
     if (!parent) break;
     for (const sibling of Array.from(parent.children)) {
       if (sibling === node || !(sibling instanceof HTMLElement)) continue;
+      // A <style> element renders no content, and hiding it can disable the
+      // print rules it carries in some browsers — leave stylesheets alone.
+      if (sibling instanceof HTMLStyleElement) continue;
       if (sibling.hasAttribute(PRINT_HIDDEN_ATTR)) continue;
       sibling.setAttribute(PRINT_HIDDEN_ATTR, '');
       hidden.push(sibling);
@@ -1042,12 +1053,27 @@ interface ShiftWiseRow {
 interface ShiftWiseCartonsRow {
   key: string;
   machineNo: number;
+  /** Production bottle id, displayed as the form's Bottle Code No. */
+  bottleId: string;
   /** Packed bottle name that ran for this job/bottle on the selected date. */
   bottleName: string;
   /** [shift 1, shift 2, shift 3] stacked (pack type, pack size) carton lines. */
   shifts: JobPackLine[][];
   /** First appearance order of this job/bottle within the selected date. */
   firstOrder: number;
+}
+
+/** One printed/exported WH-F-08 line: a single pack type + pack size across shifts. */
+interface CartonsDisplayRow {
+  key: string;
+  srNo: number;
+  machineNo: number;
+  bottleId: string;
+  bottleName: string;
+  /** One matching line per shift, or undefined when that shift has no such pack. */
+  shifts: (JobPackLine | undefined)[];
+  cartons: number;
+  bottles: number;
 }
 
 /**
@@ -1206,7 +1232,18 @@ const buildShiftWiseRows = (
  * controls, so both sections always show the same day.
  */
 export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
-  const { machines, bottles } = useERP();
+  const erpContext = useERP();
+  const { machines, bottles } = erpContext;
+  // WH-F-08 uses the fixed form heading above. A GSTIN may be added to ERP
+  // config later; until then the form's registered default is displayed.
+  const configWithGstin = erpContext as { gstinNo?: unknown; gstin?: unknown };
+  const configuredGstin = configWithGstin.gstinNo ?? configWithGstin.gstin;
+  const gstinValue = (typeof configuredGstin === 'string' && configuredGstin.trim())
+    ? configuredGstin.trim()
+    : WH_F08_GSTIN_DEFAULT;
+  const gstinLine = /^GSTIN/i.test(gstinValue)
+    ? gstinValue
+    : `GSTIN No. ${gstinValue}`;
 
   // ── Packing Names ─────────────────────────────────────────────────────────
   // The Quality Table stores the configured/parent bottle id, so the "Packed
@@ -1293,6 +1330,9 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
   // Print area — the only part of the page the Print button sends to the
   // printer.
   const printAreaRef = useRef<HTMLDivElement | null>(null);
+  // Shift Wise Cartons has its own Print button: isolating this card keeps the
+  // other reports on the page untouched and sends only WH-F-08 to the printer.
+  const cartonsPrintAreaRef = useRef<HTMLDivElement | null>(null);
   // Identifies the newest load. A response for a superseded request (a date
   // change, an unmount, or a newer Refresh) is discarded instead of applied,
   // so the table can never end up showing one request's numbers under another.
@@ -1308,6 +1348,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
   const dateKey = toIso(date);
   const dateLabel = toDisplay(date);
   const [dateDd, dateMm, dateYyyy] = dateLabel.split('-');
+  const whF08DateHeading = `DAILY PRODUCTION REPORT AS ON ${dateDd}/${dateMm}/${dateYyyy}`;
 
   /**
    * The report's single data entry point: the existing qualityRepository call
@@ -1407,6 +1448,31 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
     } catch {
       // Printing unavailable/blocked — never leave the page in the isolated
       // state, which would hide everything but this report on screen.
+      restore();
+    }
+  }, []);
+
+  /** Print only the Shift Wise Cartons WH-F-08 card, restoring on afterprint/error. */
+  const handleCartonsPrint = useCallback(() => {
+    const area = cartonsPrintAreaRef.current;
+    if (!area) return;
+    // The Quality Module hides every .qm-content-scroll child that is not an
+    // .qm-active-view while printing. This report is not an active view, so
+    // without this flag + the matching print CSS override the preview is blank.
+    document.body.classList.add('dppr-cartons-printing');
+    const hidden = isolateReportForPrint(area);
+    let restored = false;
+    const restore = () => {
+      if (restored) return;
+      restored = true;
+      releaseReportForPrint(hidden);
+      document.body.classList.remove('dppr-cartons-printing');
+      window.removeEventListener('afterprint', restore);
+    };
+    window.addEventListener('afterprint', restore);
+    try {
+      window.print();
+    } catch {
       restore();
     }
   }, []);
@@ -1720,6 +1786,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
           row = {
             key: rowKey,
             machineNo,
+            bottleId,
             bottleName: bottleId
               ? formatPackedName(packingNamesFor(bottleId), bottleNameFor(bottleId, bottles))
               : '—',
@@ -1737,6 +1804,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
         rows.push({
           key: `${machineNo}|placeholder`,
           machineNo,
+          bottleId: '',
           bottleName: '—',
           shifts: [[], [], []],
           firstOrder: 0,
@@ -1749,6 +1817,59 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
       (a, b) => a.machineNo - b.machineNo || a.firstOrder - b.firstOrder
     );
   }, [dayHourly, bottles, packingNamesFor, formatPackedName]);
+
+  // WH-F-08 displays one row per (pack type, pack size) combination. The same
+  // already-loaded lines are grouped — never recalculated — so a bottle with
+  // ST and BT gets two clean single-line rows instead of stacked cell text.
+  const shiftWiseCartonsDisplayRows = useMemo<CartonsDisplayRow[]>(() => {
+    const out: CartonsDisplayRow[] = [];
+    let srNo = 0;
+    for (const row of shiftWiseCartonsRows) {
+      const byPack = new Map<string, {
+        packType: string;
+        shifts: (JobPackLine | undefined)[];
+      }>();
+      for (let shiftIndex = 0; shiftIndex < 3; shiftIndex++) {
+        for (const line of row.shifts[shiftIndex]) {
+          const packType = line.packType.trim() || '—';
+          const key = `${packType}|${line.packSize}`;
+          let entry = byPack.get(key);
+          if (!entry) {
+            entry = { packType, shifts: [undefined, undefined, undefined] };
+            byPack.set(key, entry);
+          }
+          const existing = entry.shifts[shiftIndex];
+          if (existing) {
+            existing.cartons += line.cartons;
+            existing.totalBottles += line.totalBottles;
+          } else {
+            entry.shifts[shiftIndex] = { ...line, packType };
+          }
+        }
+      }
+
+      const pushRow = (key: string, shifts: (JobPackLine | undefined)[]): void => {
+        out.push({
+          key: `${row.key}|${key}`,
+          srNo: ++srNo,
+          machineNo: row.machineNo,
+          bottleId: row.bottleId,
+          bottleName: row.bottleName,
+          shifts,
+          cartons: shifts.reduce((sum, line) => sum + (line?.cartons ?? 0), 0),
+          bottles: shifts.reduce((sum, line) => sum + (line?.totalBottles ?? 0), 0),
+        });
+      };
+
+      if (byPack.size === 0) {
+        // Keep a machine with no records visible, as before.
+        pushRow('empty', [undefined, undefined, undefined]);
+      } else {
+        for (const [key, entry] of byPack) pushRow(key, entry.shifts);
+      }
+    }
+    return out;
+  }, [shiftWiseCartonsRows]);
 
   // Sum cartons and bottles across all rows for each shift (footer row only).
   const shiftWiseCartonsTotals = [0, 1, 2].map((shiftIndex) =>
@@ -1766,6 +1887,224 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
     )
   );
   const shiftWiseGrandTotalBottles = shiftWiseBottlesTotals.reduce((sum, total) => sum + total, 0);
+  const shiftWiseGrandTotalCartons = shiftWiseCartonsTotals.reduce((sum, total) => sum + total, 0);
+
+  /** Export the Shift Wise Cartons WH-F-08 card as a styled Excel workbook. */
+  const handleCartonsExport = useCallback(async () => {
+    try {
+      // Lazy-loaded like the other report exports so ExcelJS stays out of the
+      // initial bundle. `any` matches the project's existing ExcelJS pattern.
+      const exceljsModule: any = await import('exceljs');
+      const ExcelJS = exceljsModule.Workbook ? exceljsModule : exceljsModule.default;
+      const workbook = new ExcelJS.Workbook();
+      const worksheet = workbook.addWorksheet(`WH-F-08 ${dateKey}`);
+      worksheet.views = [{ showGridLines: false }];
+
+      const BLUE = 'FFDBEAFE';       // #dbeafe
+      const LIGHT_BLUE = 'FFEFF6FF'; // #eff6ff
+      const BLUE_TEXT = 'FF1E40AF';  // #1e40af
+      const GRID = 'FFBFDBFE';       // #bfdbfe
+      const CELL_BORDER = 'FFCBD5E1'; // #cbd5e1
+      const DARK_TEXT = 'FF1E293B';
+
+      const setBorder = (cell: any, color: string): void => {
+        cell.border = {
+          top: { style: 'thin', color: { argb: color } },
+          left: { style: 'thin', color: { argb: color } },
+          bottom: { style: 'thin', color: { argb: color } },
+          right: { style: 'thin', color: { argb: color } },
+        };
+      };
+
+      const LAST_COL = 18; // 4 identifiers + 3×4 shift columns + 2 totals
+
+      // Explicit widths keep wide formatted numbers from collapsing to #######.
+      [5, 6, 8, 20, 8, 8, 9, 9, 8, 8, 9, 9, 8, 8, 9, 9, 10, 11]
+        .forEach((width, index) => { worksheet.getColumn(index + 1).width = width; });
+
+      // Rows 1-3 mirror the on-screen WH-F-08 report header exactly:
+      // company + form number, report date, then the GSTIN metadata line.
+      const companyRow = worksheet.getRow(1);
+      companyRow.height = 28;
+      companyRow.getCell(1).value = WH_F08_COMPANY;
+      companyRow.getCell(LAST_COL).value = WH_F08_FORM_NO;
+      worksheet.mergeCells(1, 1, 1, LAST_COL - 1);
+      for (let c = 1; c <= LAST_COL; c++) {
+        const cell = companyRow.getCell(c);
+        cell.font = { bold: true, size: 15, color: { argb: DARK_TEXT } };
+        cell.alignment = {
+          horizontal: c === LAST_COL ? 'right' : 'center', vertical: 'middle',
+        };
+        setBorder(cell, GRID);
+      }
+
+      const dateRow = worksheet.getRow(2);
+      dateRow.height = 22;
+      dateRow.getCell(1).value = whF08DateHeading;
+      worksheet.mergeCells(2, 1, 2, LAST_COL);
+      for (let c = 1; c <= LAST_COL; c++) {
+        const cell = dateRow.getCell(c);
+        cell.font = { bold: true, size: 11, color: { argb: DARK_TEXT } };
+        cell.alignment = { horizontal: 'center', vertical: 'middle' };
+        setBorder(cell, GRID);
+      }
+
+      const gstinRow = worksheet.getRow(3);
+      gstinRow.height = 18;
+      gstinRow.getCell(1).value = gstinLine;
+      worksheet.mergeCells(3, 1, 3, LAST_COL);
+      for (let c = 1; c <= LAST_COL; c++) {
+        const cell = gstinRow.getCell(c);
+        cell.font = { bold: true, size: 10, color: { argb: DARK_TEXT } };
+        cell.alignment = { horizontal: 'left', vertical: 'middle' };
+        setBorder(cell, GRID);
+      }
+
+      // Rows 4-5: the four identifier columns span both rows, then the exact
+      // Shift 1/2/3 and Total groups/sub-headers used on screen and in print.
+      const groupRow = worksheet.getRow(4);
+      groupRow.height = 22;
+      ['Sr. No.', 'M/C No.', 'Bottle Code No.', 'Bottle Description']
+        .forEach((label, index) => { groupRow.getCell(index + 1).value = label; });
+      [0, 1, 2].forEach((shiftIndex) => {
+        const start = 5 + shiftIndex * 4;
+        groupRow.getCell(start).value = `Shift ${shiftIndex + 1}`;
+        worksheet.mergeCells(4, start, 4, start + 3);
+      });
+      groupRow.getCell(17).value = 'Total';
+      worksheet.mergeCells(4, 17, 4, 18);
+      [1, 2, 3, 4].forEach((col) => { worksheet.mergeCells(4, col, 5, col); });
+      for (let c = 1; c <= LAST_COL; c++) {
+        const cell = groupRow.getCell(c);
+        cell.font = { bold: true, size: 9, color: { argb: BLUE_TEXT } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: BLUE } };
+        cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+        setBorder(cell, GRID);
+      }
+
+      const subRow = worksheet.getRow(5);
+      subRow.height = 20;
+      for (let shiftIndex = 0; shiftIndex < 3; shiftIndex++) {
+        const start = 5 + shiftIndex * 4;
+        ['Pack Type', 'Pack Size', 'Cartons', 'Bottles']
+          .forEach((label, offset) => { subRow.getCell(start + offset).value = label; });
+      }
+      subRow.getCell(17).value = 'Cartons';
+      subRow.getCell(18).value = 'Bottles';
+      for (let c = 5; c <= LAST_COL; c++) {
+        const cell = subRow.getCell(c);
+        cell.font = { bold: true, size: 8.5, color: { argb: BLUE_TEXT } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: LIGHT_BLUE } };
+        cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+        setBorder(cell, GRID);
+      }
+
+      // One Excel row per pack-type line, matching the on-screen single-line
+      // rows. Numbers are written numerically with #,##0 so wide values such as
+      // 1,660,040 stay legible instead of truncating to #######.
+      let rowNum = 6;
+      shiftWiseCartonsDisplayRows.forEach((row, index) => {
+        const excelRow = worksheet.getRow(rowNum);
+        excelRow.height = 18;
+
+        excelRow.getCell(1).value = row.srNo;
+        excelRow.getCell(2).value = row.machineNo;
+        excelRow.getCell(3).value = row.bottleId || '—';
+        excelRow.getCell(4).value = row.bottleName || '—';
+        row.shifts.forEach((line, shiftIndex) => {
+          const col = 5 + shiftIndex * 4;
+          excelRow.getCell(col).value = line?.packType || '—';
+          excelRow.getCell(col + 1).value = line && line.packSize > 0 ? line.packSize : '—';
+          excelRow.getCell(col + 2).value = line ? line.cartons : '—';
+          excelRow.getCell(col + 3).value = line ? line.totalBottles : '—';
+        });
+        excelRow.getCell(17).value = row.cartons > 0 ? row.cartons : '—';
+        excelRow.getCell(18).value = row.bottles > 0 ? row.bottles : '—';
+
+        for (let c = 1; c <= LAST_COL; c++) {
+          const cell = excelRow.getCell(c);
+          cell.font = {
+            size: 9,
+            color: { argb: DARK_TEXT },
+            bold: c <= 4 || c >= 17,
+          };
+          cell.fill = {
+            type: 'pattern',
+            pattern: 'solid',
+            fgColor: { argb: index % 2 === 0 ? 'FFFFFFFF' : 'FFF8FAFC' },
+          };
+          cell.alignment = {
+            horizontal: c === 4 ? 'left' : 'center',
+            vertical: 'middle',
+            wrapText: true,
+          };
+          if (typeof cell.value === 'number') cell.numFmt = '#,##0';
+          setBorder(cell, CELL_BORDER);
+        }
+        rowNum++;
+      });
+
+      // Clean TOTAL row: label spans the four identifier columns, shift
+      // carton/bottle totals sit under their shift groups, grand totals at the
+      // end. No pack-type summary rows are added.
+      const totalExcelRow = worksheet.getRow(rowNum);
+      totalExcelRow.height = 22;
+      totalExcelRow.getCell(1).value = 'TOTAL';
+      worksheet.mergeCells(rowNum, 1, rowNum, 4);
+      [0, 1, 2].forEach((shiftIndex) => {
+        const col = 5 + shiftIndex * 4;
+        totalExcelRow.getCell(col + 2).value = shiftWiseCartonsTotals[shiftIndex];
+        totalExcelRow.getCell(col + 3).value = shiftWiseBottlesTotals[shiftIndex];
+      });
+      totalExcelRow.getCell(17).value = shiftWiseGrandTotalCartons;
+      totalExcelRow.getCell(18).value = shiftWiseGrandTotalBottles;
+      for (let c = 1; c <= LAST_COL; c++) {
+        const cell = totalExcelRow.getCell(c);
+        cell.font = { bold: true, size: 9, color: { argb: BLUE_TEXT } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: BLUE } };
+        cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+        if (typeof cell.value === 'number') cell.numFmt = '#,##0';
+        setBorder(cell, GRID);
+      }
+
+      worksheet.pageSetup = {
+        paperSize: 9, // A4
+        orientation: 'landscape',
+        fitToPage: true,
+        fitToWidth: 1,
+        fitToHeight: 0,
+        horizontalCentered: true,
+        margins: { left: 0.25, right: 0.25, top: 0.4, bottom: 0.4, header: 0.2, footer: 0.2 },
+      };
+
+      const buffer = await workbook.xlsx.writeBuffer();
+      const blob = new Blob([buffer], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const url = URL.createObjectURL(blob);
+      try {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `Shift-Wise-Cartons-WH-F-08_${dateKey}.xlsx`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    } catch (err) {
+      console.error('Shift Wise Cartons WH-F-08 Excel export failed', err);
+    }
+  }, [
+    gstinLine,
+    whF08DateHeading,
+    dateKey,
+    shiftWiseCartonsDisplayRows,
+    shiftWiseCartonsTotals,
+    shiftWiseBottlesTotals,
+    shiftWiseGrandTotalCartons,
+    shiftWiseGrandTotalBottles,
+  ]);
 
   // Shift Efficiency % total — the same direct actual ÷ As-Per-Speed ratio as
   // the per-machine Overall EFF% cells, summed across every machine row. Used
@@ -2081,9 +2420,12 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
           margin: 0 auto 42px auto;
           box-sizing: border-box;
         }
+        /* WH-F-08 spans the same full container width as the Machine Wise card
+           below it and never scrolls horizontally — all 16 columns shrink and
+           wrap into the available space. */
         .dppr-sw-cartons-card {
-          width: 92%;
-          max-width: 1400px;
+          width: 100%;
+          max-width: 100%;
           margin: 0 auto 42px auto;
           box-sizing: border-box;
         }
@@ -2100,21 +2442,91 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
           table-layout: fixed;
           border-collapse: collapse;
         }
-        .dppr-sw-cartons-card .dppr-sw-scroll .dppr-table {
-          min-width: 1250px;
+        .dppr-cartons-no-scroll {
+          width: 100%;
+          max-width: 100%;
+          overflow: visible;
+        }
+        .dppr-cartons-no-scroll .dppr-table {
+          width: 100% !important;
+          min-width: 0 !important;
+          table-layout: fixed !important;
+        }
+        .dppr-cartons-no-scroll .dppr-table th,
+        .dppr-cartons-no-scroll .dppr-table td {
+          white-space: normal !important;
+          overflow-wrap: anywhere;
+        }
+        /* WH-F-08 report header — the same block is used on screen, in print
+           and in the Excel sheet. Buttons live in its lower-right corner and
+           never take part in the printed/exported report. */
+        .dppr-cartons-report-header {
+          padding: 10px 12px 8px;
+          border-bottom: 2px solid #bfdbfe;
+          text-align: center;
+        }
+        .dppr-cartons-header-top {
+          position: relative;
+          display: flex;
+          justify-content: center;
+          align-items: baseline;
+          min-height: 20px;
+        }
+        .dppr-cartons-company {
+          font-size: 16px;
+          font-weight: 700;
+          color: #1e293b;
+          text-align: center;
+        }
+        .dppr-cartons-form-no {
+          position: absolute;
+          right: 0;
+          top: 0;
+          font-size: 12px;
+          font-weight: 700;
+          color: #1e40af;
+        }
+        .dppr-cartons-report-date {
+          margin-top: 3px;
+          font-size: 12px;
+          font-weight: 600;
+          color: #1e293b;
+        }
+        .dppr-cartons-header-bottom {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          margin-top: 7px;
+          min-height: 27px;
+        }
+        .dppr-cartons-gstin {
+          font-size: 10.5px;
+          font-weight: 600;
+          color: #475569;
+          text-align: left;
+        }
+        .dppr-cartons-actions {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          flex-shrink: 0;
+        }
+        @media screen and (max-width: 900px) {
+          .dppr-cartons-form-no { position: static; text-align: right; flex: 1; }
+          .dppr-cartons-company { flex: 1; }
+          .dppr-cartons-header-bottom { flex-wrap: wrap; }
         }
         @media screen and (max-width: 1200px) {
           .dppr-sw-card { width: 45%; max-width: 45%; }
-          .dppr-sw-cartons-card { width: 96%; max-width: 96%; }
         }
         @media screen and (max-width: 900px) {
           .dppr-sw-card { width: 70%; max-width: 70%; }
-          .dppr-sw-cartons-card { width: 100%; max-width: 100%; }
         }
         @media screen and (max-width: 640px) {
           .dppr-sw-card { width: 100%; max-width: 100%; }
           .dppr-sw-scroll .dppr-table { min-width: 400px; }
-          .dppr-sw-cartons-card .dppr-sw-scroll .dppr-table { min-width: 1250px; }
+          .dppr-cartons-no-scroll .dppr-table { min-width: 0 !important; }
         }
         @media print {
           .dppr-table tbody tr:hover td { background-color: transparent; }
@@ -2131,6 +2543,11 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
              clipped by the screen min-width / horizontal scroller. */
           .dppr-print-root { margin-top: 0 !important; }
           .dppr-print-root .dppr-card { border: none !important; border-radius: 0 !important; box-shadow: none !important; }
+
+          /* WH-F-08 is isolated by its own Print button and spans the full
+             landscape page; its report header is shared with the screen/export. */
+          .dppr-sw-cartons-card { width: 100% !important; max-width: none !important; margin: 0 !important; }
+
           .dppr-print-root .dppr-table-scroll { overflow: visible !important; }
           .dppr-print-root .dppr-table { width: 100% !important; min-width: 0 !important; table-layout: fixed !important; }
           .dppr-print-root .dppr-table th,
@@ -2144,6 +2561,120 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
           .dppr-print-root .dppr-job-table th,
           .dppr-print-root .dppr-job-table td { font-size: 8px !important; line-height: 1.35 !important; }
           .dppr-print-root .dppr-table.dppr-job-table thead tr:first-child th { font-size: 7.5px !important; }
+
+          /* ── Shift Wise Cartons WH-F-08 full-size landscape print ─────────────
+             The Quality Module hides every .qm-content-scroll child that is not
+             .qm-active-view during ordinary prints; this report is not an
+             active view, so the body flag set by its Print button keeps it on
+             the page. The .dppr-cartons-print-active class scopes the larger,
+             legible typography so the other report tables keep their rules. */
+          @page { size: landscape; margin: 8mm; }
+          body.dppr-cartons-printing { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+          body.dppr-cartons-printing .print-container .qm-content-scroll > .dppr-print-root {
+            display: block !important;
+          }
+          .dppr-print-root .dppr-sw-cartons-card.dppr-cartons-print-active {
+            display: block !important;
+            visibility: visible !important;
+            overflow: visible !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            margin: 0 !important;
+            border: none !important;
+            box-shadow: none !important;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+          }
+          .dppr-print-root .dppr-sw-cartons-card.dppr-cartons-print-active .no-print {
+            display: none !important;
+          }
+          .dppr-print-root .dppr-sw-cartons-card.dppr-cartons-print-active .dppr-cartons-report-header {
+            display: block !important;
+            padding: 0 0 8px !important;
+            border-bottom: 2px solid #bfdbfe !important;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+          }
+          .dppr-print-root .dppr-sw-cartons-card.dppr-cartons-print-active .dppr-cartons-header-top {
+            min-height: 24px !important;
+          }
+          .dppr-print-root .dppr-sw-cartons-card.dppr-cartons-print-active .dppr-cartons-company {
+            font-size: 18px !important;
+            font-weight: 700 !important;
+            color: #1e293b !important;
+          }
+          .dppr-print-root .dppr-sw-cartons-card.dppr-cartons-print-active .dppr-cartons-form-no {
+            font-size: 13px !important;
+            font-weight: 700 !important;
+            color: #1e40af !important;
+          }
+          .dppr-print-root .dppr-sw-cartons-card.dppr-cartons-print-active .dppr-cartons-report-date {
+            font-size: 13px !important;
+            font-weight: 600 !important;
+            color: #1e293b !important;
+            margin-top: 4px !important;
+          }
+          .dppr-print-root .dppr-sw-cartons-card.dppr-cartons-print-active .dppr-cartons-header-bottom {
+            margin-top: 6px !important;
+            min-height: 18px !important;
+          }
+          .dppr-print-root .dppr-sw-cartons-card.dppr-cartons-print-active .dppr-cartons-gstin {
+            font-size: 11px !important;
+            font-weight: 600 !important;
+            color: #475569 !important;
+          }
+          .dppr-print-root .dppr-sw-cartons-card.dppr-cartons-print-active .dppr-table {
+            width: 100% !important;
+            min-width: 0 !important;
+            table-layout: fixed !important;
+            border-collapse: collapse !important;
+          }
+          .dppr-print-root .dppr-sw-cartons-card.dppr-cartons-print-active .dppr-table th,
+          .dppr-print-root .dppr-sw-cartons-card.dppr-cartons-print-active .dppr-table td {
+            font-size: 10.5px !important;
+            line-height: 1.25 !important;
+            padding: 7px 6px !important;
+            min-height: 28px !important;
+            white-space: normal !important;
+            border: 1px solid #bfdbfe !important;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+          }
+          .dppr-print-root .dppr-sw-cartons-card.dppr-cartons-print-active thead tr:first-child th {
+            font-size: 11px !important;
+            font-weight: 700 !important;
+            padding: 8px 6px !important;
+            background-color: #dbeafe !important;
+            color: #1e40af !important;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+          }
+          .dppr-print-root .dppr-sw-cartons-card.dppr-cartons-print-active thead tr:not(:first-child) th {
+            font-size: 10.5px !important;
+            font-weight: 700 !important;
+            background-color: #eff6ff !important;
+            color: #1e40af !important;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+          }
+          .dppr-print-root .dppr-sw-cartons-card.dppr-cartons-print-active tbody td:nth-child(-n+4),
+          .dppr-print-root .dppr-sw-cartons-card.dppr-cartons-print-active tbody td:nth-last-child(-n+2),
+          .dppr-print-root .dppr-sw-cartons-card.dppr-cartons-print-active tbody tr:last-child td {
+            font-weight: 700 !important;
+          }
+          .dppr-print-root .dppr-sw-cartons-card.dppr-cartons-print-active tbody tr:last-child td {
+            background-color: #dbeafe !important;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+          }
+          .dppr-print-root .dppr-sw-cartons-card.dppr-cartons-print-active thead {
+            display: table-header-group;
+          }
+          .dppr-print-root .dppr-sw-cartons-card.dppr-cartons-print-active tr {
+            page-break-inside: avoid;
+            break-inside: avoid;
+            height: 28px;
+          }
         }
       `}</style>
 
@@ -2334,7 +2865,8 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
       </div>
 
       <div
-        className="dppr-card dppr-sw-cartons-card"
+        ref={cartonsPrintAreaRef}
+        className="dppr-card dppr-sw-cartons-card dppr-cartons-print-active"
           style={{
             backgroundColor: C.white,
             border: `1px solid ${C.border}`,
@@ -2343,56 +2875,91 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
             overflow: 'hidden',
           }}
         >
-          <div
-            className="dppr-table-scroll dppr-sw-scroll"
-            style={{ overflowX: 'auto', overflowY: 'hidden', width: '100%' }}
-          >
+          {/* One report header for screen, print and Excel. The actions sit at
+              the lower right and are stripped from paper/output via no-print. */}
+          <div className="dppr-cartons-report-header">
+            <div className="dppr-cartons-header-top">
+              <div className="dppr-cartons-company">{WH_F08_COMPANY}</div>
+              <div className="dppr-cartons-form-no">{WH_F08_FORM_NO}</div>
+            </div>
+            <div className="dppr-cartons-report-date">{whF08DateHeading}</div>
+            <div className="dppr-cartons-header-bottom">
+              <div className="dppr-cartons-gstin">{gstinLine}</div>
+              <div className="dppr-cartons-actions no-print">
+                <button
+                  type="button"
+                  onClick={handleCartonsPrint}
+                  title="Print the Shift Wise Cartons WH-F-08 report"
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 8px',
+                    fontSize: '11px', fontWeight: 500, color: '#1e293b',
+                    backgroundColor: '#ffffff', border: '1px solid #d1d5db',
+                    borderRadius: '5px', cursor: 'pointer', whiteSpace: 'nowrap',
+                  }}
+                  onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f8fafc'; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#ffffff'; }}
+                >
+                  <Printer className="w-3 h-3" /> Print
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCartonsExport}
+                  title="Export the Shift Wise Cartons WH-F-08 report as Excel"
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 8px',
+                    fontSize: '11px', fontWeight: 500, color: '#1e293b',
+                    backgroundColor: '#ffffff', border: '1px solid #d1d5db',
+                    borderRadius: '5px', cursor: 'pointer', whiteSpace: 'nowrap',
+                  }}
+                  onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f8fafc'; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#ffffff'; }}
+                >
+                  <Download className="w-3 h-3" /> Export
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="dppr-cartons-no-scroll" style={{ width: '100%' }}>
             <table
               className="dppr-table"
-              style={{ width: '100%', borderCollapse: 'collapse' }}
+              style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}
             >
               <colgroup>
-                <col style={{ width: '5%' }} />
-                <col style={{ width: '22.5%' }} />
-                <col style={{ width: '6.5%' }} />
-                <col style={{ width: '5%' }} />
-                <col style={{ width: '5%' }} />
-                <col style={{ width: '5%' }} />
-                <col style={{ width: '6.5%' }} />
+                <col style={{ width: '3.5%' }} />
+                <col style={{ width: '4%' }} />
+                <col style={{ width: '6%' }} />
+                <col style={{ width: '13.5%' }} />
                 <col style={{ width: '5%' }} />
                 <col style={{ width: '5%' }} />
+                <col style={{ width: '5.5%' }} />
+                <col style={{ width: '5.5%' }} />
                 <col style={{ width: '5%' }} />
-                <col style={{ width: '6.5%' }} />
+                <col style={{ width: '5%' }} />
+                <col style={{ width: '5.5%' }} />
+                <col style={{ width: '5.5%' }} />
                 <col style={{ width: '5%' }} />
                 <col style={{ width: '5%' }} />
+                <col style={{ width: '5.5%' }} />
+                <col style={{ width: '5.5%' }} />
                 <col style={{ width: '5%' }} />
-                <col style={{ width: '8%' }} />
+                <col style={{ width: '5%' }} />
               </colgroup>
 
               <thead>
-                {/* Main heading */}
+                {/* Shift groups — the four identifier columns span both header
+                    rows; the 3×4 shift columns and 2 totals are unchanged. */}
                 <tr>
-                  <th
-                    colSpan={15}
-                    style={{
-                      ...swTh(true, true),
-                      textAlign: 'center',
-                      fontWeight: 700,
-                      borderBottom: `2px solid ${swBorder}`,
-                    }}
-                  >
-                    Shift Wise Cartons
-                  </th>
-                </tr>
-
-                {/* Shift groups */}
-                <tr>
-                  <th rowSpan={2} style={swThBottom()}>
-                    M/C No
-                  </th>
-                  <th rowSpan={2} style={{ ...swThBottom(), minWidth: '220px' }}>
-                    Bottle Name
-                  </th>
+                  {['Sr. No.', 'M/C No.', 'Bottle Code No.', 'Bottle Description']
+                    .map((label) => (
+                      <th
+                        key={`cartons-id-${label}`}
+                        rowSpan={2}
+                        style={{ ...swThBottom(), textTransform: 'none' }}
+                      >
+                        {label}
+                      </th>
+                    ))}
 
                   {[0, 1, 2].map((shiftIndex) => (
                     <th
@@ -2407,13 +2974,13 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
                     </th>
                   ))}
                   <th
-                    rowSpan={2}
+                    colSpan={2}
                     style={{
-                      ...swThBottom(true),
+                      ...swTh(),
                       borderLeft: '2px solid #93c5fd',
                     }}
                   >
-                    Total Bottles
+                    Total
                   </th>
                 </tr>
 
@@ -2438,16 +3005,20 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
                       <th style={swThBottom()}>Bottles</th>
                     </React.Fragment>
                   ))}
+                  <th
+                    style={{
+                      ...swThBottom(),
+                      borderLeft: '2px solid #93c5fd',
+                    }}
+                  >
+                    Cartons
+                  </th>
+                  <th style={{ ...swThBottom(true), borderRight: 'none' }}>Bottles</th>
                 </tr>
               </thead>
 
               <tbody>
-                {shiftWiseCartonsRows.map((r, i) => {
-                  const rowBottles = r.shifts.reduce(
-                    (sum, lines) => sum + lines.reduce((s, line) => s + line.totalBottles, 0),
-                    0
-                  );
-                  return (
+                {shiftWiseCartonsDisplayRows.map((r, i) => (
                   <tr
                     key={`cartons-${r.key}`}
                     style={{
@@ -2455,39 +3026,42 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
                       printColorAdjust: 'exact',
                     }}
                   >
-                    <td style={{ ...swTd, textAlign: 'center', fontWeight: 600 }}>
-                      {r.machineNo}
-                    </td>
+                    <td style={{ ...swTd, fontWeight: 600 }}>{r.srNo}</td>
+                    <td style={{ ...swTd, fontWeight: 600 }}>{r.machineNo}</td>
+                    <td style={swTd}>{r.bottleId || '—'}</td>
                     <td style={{ ...swTd, textAlign: 'left', whiteSpace: 'normal' }}>
                       {r.bottleName || '—'}
                     </td>
 
-                    {r.shifts.map((lines, shiftIndex) => (
+                    {r.shifts.map((line, shiftIndex) => (
                       <React.Fragment key={`cartons-${r.key}-${shiftIndex}`}>
                         <td style={{ ...swTd, borderLeft: '2px solid #93c5fd' }}>
-                          {renderPackStack(lines, (line) => line.packType)}
+                          {line?.packType || '—'}
                         </td>
                         <td style={swTd}>
-                          {renderPackStack(lines, (line) =>
-                            line.packSize > 0 ? fmtUnits(line.packSize) : '—'
-                          )}
+                          {line && line.packSize > 0 ? fmtUnits(line.packSize) : '—'}
                         </td>
-                        <td style={swTd}>
-                          {renderPackStack(lines, (line) => fmtUnits(line.cartons))}
-                        </td>
-                        <td style={swTd}>
-                          {renderPackStack(lines, (line) => fmtUnits(line.totalBottles))}
-                        </td>
+                        <td style={swTd}>{line ? fmtUnits(line.cartons) : '—'}</td>
+                        <td style={swTd}>{line ? fmtUnits(line.totalBottles) : '—'}</td>
                       </React.Fragment>
                     ))}
-                    <td style={{ ...swTdLast, borderLeft: '2px solid #93c5fd', fontWeight: 600 }}>
-                      {rowBottles > 0 ? fmtUnits(rowBottles) : '—'}
+                    <td
+                      style={{
+                        ...swTd,
+                        borderLeft: '2px solid #93c5fd',
+                        fontWeight: 600,
+                      }}
+                    >
+                      {r.cartons > 0 ? fmtUnits(r.cartons) : '—'}
+                    </td>
+                    <td style={{ ...swTdLast, fontWeight: 600 }}>
+                      {r.bottles > 0 ? fmtUnits(r.bottles) : '—'}
                     </td>
                   </tr>
-                  );
-                })}
+                ))}
 
-                {/* Total row — summed cartons of each shift across all machines */}
+                {/* Final Total row — shift-wise cartons/bottles plus only the
+                    clean grand totals under Total -> Cartons | Bottles. */}
                 <tr
                   style={{
                     backgroundColor: '#dbeafe',
@@ -2497,7 +3071,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
                   }}
                 >
                   <td
-                    colSpan={2}
+                    colSpan={4}
                     style={{
                       ...swTd,
                       textAlign: 'center',
@@ -2506,7 +3080,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
                       borderTop: '2px solid #93c5fd',
                     }}
                   >
-                    Total
+                    TOTAL
                   </td>
 
                   {shiftWiseCartonsTotals.map((totalCartons, shiftIndex) => (
@@ -2556,11 +3130,21 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
                   ))}
                   <td
                     style={{
-                      ...swTdLast,
+                      ...swTd,
                       fontWeight: 700,
                       backgroundColor: '#dbeafe',
                       borderTop: '2px solid #93c5fd',
                       borderLeft: '2px solid #93c5fd',
+                    }}
+                  >
+                    {fmtUnits(shiftWiseGrandTotalCartons)}
+                  </td>
+                  <td
+                    style={{
+                      ...swTdLast,
+                      fontWeight: 700,
+                      backgroundColor: '#dbeafe',
+                      borderTop: '2px solid #93c5fd',
                     }}
                   >
                     {fmtUnits(shiftWiseGrandTotalBottles)}

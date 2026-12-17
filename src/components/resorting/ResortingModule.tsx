@@ -1028,10 +1028,8 @@ const isSqcEntry = (entry: RepackingSqcQcHoldEntry): boolean => {
   const lot = lotNumber(entry);
   return Number.isFinite(lot) && lot > 0;
 };
-/** Qty is always derived per entry, never copied from raw cartons/packs. */
 const entryQty = (entry: RepackingEntry): number =>
-  asNum(entry.cartons) * asNum(entry.pcs_per_pack) +
-  asNum((entry as RepackingSqcQcHoldEntry).defective_bottles);
+  asNum(entry.cartons) * asNum(entry.pcs_per_pack);
 
 // ─── Aggregated report row ──────────────────────────────────────────────────
 interface MergedGroupRow {
@@ -1076,9 +1074,7 @@ interface QcHoldGroupRow {
   pcsPerPack: number;
   packType: string;
   packs: number;
-  /** Per-entry (Cartons × Pack Size) + Loose Bottles, summed for the lot. */
   qty: number;
-  /** User-entered defective bottle count from the QC Hold form. */
   looseBottles: number;
   mould: string;
   section: string;
@@ -2376,7 +2372,7 @@ const aggregateQcHolds = (
     group.section = dedupe([...group.section.split(', '), asText(entry.section_no)]);
     if (remark) group.remarks = dedupe([...group.remarks.split(', '), remark]);
   }
-  return rows.filter((row) => row.qty > 0 || row.packs > 0 || !!row.defects);
+  return rows.filter((row) => row.qty > 0 || row.packs > 0 || row.looseBottles > 0 || !!row.defects);
 };
 
 /**
