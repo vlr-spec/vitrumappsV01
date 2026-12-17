@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { toast, Toaster } from 'sonner';
 import { qualityRepository } from '../../services/qualityRepository';
 import {
   groupDefectsByType,
@@ -237,14 +238,53 @@ const getSplitSlotInfos = (co: HourlyJobChangeover | undefined): HourlySplitSlot
   return out;
 };
 
-interface HourlyTimelineItem {
-  key: string;
-  label: string;
-  isSplit: boolean;
-}
+type HourlyTimelineItem =
+  | {
+      kind: 'slot';
+      key: string;
+      label: string;
+      isSplit: boolean;
+      splitKind?: 'end' | 'start';
+      cycleMin: number;
+    }
+  | {
+      kind: 'gap';
+      key: string;
+      label: string;
+      durationLabel: string;
+      cycleMin: number;
+    };
+
+const getChangeoverGapInfo = (
+  co: HourlyJobChangeover | undefined,
+): { durationMinutes: number; durationLabel: string; endCycleMin: number; startCycleMin: number } | null => {
+  if (!co) return null;
+  const endMin = hhmmToCycleMinute(co.endJobTime);
+  const startMin = hhmmToCycleMinute(co.newJobStartTime);
+  if (endMin === null || startMin === null) return null;
+  const diff = startMin - endMin;
+  if (diff <= 0) return null;
+  return {
+    durationMinutes: diff,
+    durationLabel: `${diff} Min${diff === 1 ? '' : 's'}`,
+    endCycleMin: endMin,
+    startCycleMin: startMin,
+  };
+};
+
+const getMissingChangeoverFields = (co: HourlyJobChangeover | undefined): string[] => {
+  const c = co ?? { endJobTime: '', newJobBottle: '', mouldSetNo: '', newJobStartTime: '', activeJobId: '' };
+  const missing: string[] = [];
+  if (!String(c.endJobTime || '').trim()) missing.push('End Job');
+  if (!String(c.newJobBottle || '').trim()) missing.push('New Job');
+  if (!String(c.mouldSetNo || '').trim()) missing.push('Mould Set no.');
+  if (!String(c.newJobStartTime || '').trim()) missing.push('Start Time');
+  return missing;
+};
 
 const buildHourlyTimelineItems = (co: HourlyJobChangeover | undefined): HourlyTimelineItem[] => {
   const splits = getSplitSlotInfos(co);
+  const gap = getChangeoverGapInfo(co);
   const items: HourlyTimelineItem[] = [];
   for (const base of HOURLY_TIME_SLOTS as unknown as string[]) {
     const inSlot = splits
@@ -253,10 +293,32 @@ const buildHourlyTimelineItems = (co: HourlyJobChangeover | undefined): HourlyTi
     if (inSlot.length > 0) {
       // Replace the overlapped full hour slot with its split sub-slots
       for (const split of inSlot) {
-        items.push({ key: split.key, label: split.label, isSplit: true });
+        items.push({
+          kind: 'slot',
+          key: split.key,
+          label: split.label,
+          isSplit: true,
+          splitKind: split.kind,
+          cycleMin: split.cycleMin,
+        });
+        if (split.kind === 'end' && gap) {
+          items.push({
+            kind: 'gap',
+            key: 'changeover-gap',
+            label: 'Job Change',
+            durationLabel: gap.durationLabel,
+            cycleMin: split.cycleMin + 0.5,
+          });
+        }
       }
     } else {
-      items.push({ key: base, label: hourRangeLabel(base), isSplit: false });
+      items.push({
+        kind: 'slot',
+        key: base,
+        label: hourRangeLabel(base),
+        isSplit: false,
+        cycleMin: slotCycleMinutes(base),
+      });
     }
   }
   return items;
@@ -1210,6 +1272,7 @@ const HourlyHotEndTable: React.FC<HourlyHotEndTableProps> = ({
   const { sections, subCols } = getLayout(machine);
   const [hoveredCellId, setHoveredCellId] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const mouldInputRefs = useRef<Array<HTMLInputElement | null>>([]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -1285,24 +1348,45 @@ const HourlyHotEndTable: React.FC<HourlyHotEndTableProps> = ({
             </tr>
           </thead>
           <tbody>
-            {rowsBySection.flatMap(({ section, rows: sectionRows }) => {
-              return sectionRows.map(({ r, idx }, rowInSection) => {
-                const isLastInSection = rowInSection === sectionRows.length - 1;
-                const bottomBorder = isLastInSection ? sectionEndBorder : `1px solid ${BLUE.borderSoft}`;
-                const cellIdBase = `hh-${machine}-${idx}`;
-                return (
-                  <tr key={`${section}-${r.cavity}-${idx}`} style={{ backgroundColor: rowInSection % 2 === 0 ? C.white : BLUE.rowAlt }}>
-                    {rowInSection === 0 && (
+            {(() => {
+              let visualRowCounter = 0;
+              const flatElements = rowsBySection.flatMap(({ section, rows: sectionRows }) => {
+                return sectionRows.map(({ r, idx }, rowInSection) => {
+                  const visualIdx = visualRowCounter++;
+                  const isLastInSection = rowInSection === sectionRows.length - 1;
+                  const bottomBorder = isLastInSection ? sectionEndBorder : `1px solid ${BLUE.borderSoft}`;
+                  const cellIdBase = `hh-${machine}-${idx}`;
+                  return (
+                    <tr key={`${section}-${r.cavity}-${idx}`} style={{ backgroundColor: rowInSection % 2 === 0 ? C.white : BLUE.rowAlt }}>
+                      {rowInSection === 0 && (
+                        <td
+                          rowSpan={sectionRows.length}
+                          style={{
+                            ...td,
+                            textAlign: 'center',
+                            fontWeight: 800,
+                            fontSize: '13px',
+                            color: BLUE.headerText,
+                            backgroundColor: BLUE.headerBg,
+                            borderBottom: sectionEndBorder,
+                            borderRight: `1px solid ${BLUE.border}`,
+                            width: 28,
+                            minWidth: 26,
+                            maxWidth: 28,
+                            padding: '4px 2px',
+                          }}
+                        >
+                          {section}
+                        </td>
+                      )}
                       <td
-                        rowSpan={sectionRows.length}
                         style={{
                           ...td,
                           textAlign: 'center',
                           fontWeight: 800,
-                          fontSize: '13px',
-                          color: BLUE.headerText,
+                          color: '#1e40af',
                           backgroundColor: BLUE.headerBg,
-                          borderBottom: sectionEndBorder,
+                          borderBottom: bottomBorder,
                           borderRight: `1px solid ${BLUE.border}`,
                           width: 28,
                           minWidth: 26,
@@ -1310,89 +1394,86 @@ const HourlyHotEndTable: React.FC<HourlyHotEndTableProps> = ({
                           padding: '4px 2px',
                         }}
                       >
-                        {section}
+                        {r.cavity}
                       </td>
-                    )}
-                    <td
-                      style={{
-                        ...td,
-                        textAlign: 'center',
-                        fontWeight: 800,
-                        color: '#1e40af',
-                        backgroundColor: BLUE.headerBg,
-                        borderBottom: bottomBorder,
-                        borderRight: `1px solid ${BLUE.border}`,
-                        width: 28,
-                        minWidth: 26,
-                        maxWidth: 28,
-                        padding: '4px 2px',
-                      }}
-                    >
-                      {r.cavity}
-                    </td>
-                    <td style={{ ...td, borderBottom: bottomBorder, borderRight: `1px solid ${BLUE.borderSoft}`, backgroundColor: 'inherit', width: 80, minWidth: 72, maxWidth: 88 }}>
-                      {(() => {
-                        const effectiveInfo = getEffectiveMould(section, r.cavity);
-                        const displayMould = r.mouldTouched ? r.mould : effectiveInfo.value;
-                        const isCarried = !r.mouldTouched && effectiveInfo.value !== '';
-                        const carryTitle = isCarried
-                          ? `Carried forward from ${effectiveInfo.fromDate === dateKey ? effectiveInfo.fromHour : `${effectiveInfo.fromDate} ${effectiveInfo.fromHour}`}`
-                          : undefined;
-                        return (
-                          <input
-                            type="text"
-                            value={displayMould}
-                            title={carryTitle}
-                            onChange={(e) => onRowChange(idx, 'mould', e.target.value)}
-                            onFocus={(e) => focusInput(e.currentTarget)}
-                            onBlur={(e) => { e.currentTarget.style.borderColor = 'transparent'; e.currentTarget.style.boxShadow = 'none'; e.currentTarget.style.backgroundColor = 'transparent'; e.currentTarget.style.color = isCarried ? '#475569' : ''; }}
-                            style={{ ...textStyle, textAlign: 'center', padding: '2px 3px', fontSize: '11px', color: isCarried ? '#475569' : C.textMain }}
-                            aria-label={`Section ${section} ${r.cavity} mould`}
-                          />
-                        );
-                      })()}
-                    </td>
-                    <td style={{ ...td, borderBottom: bottomBorder, borderRight: `1px solid ${BLUE.borderSoft}`, backgroundColor: 'inherit', width: 80, minWidth: 72, maxWidth: 88 }}>
-                      <input
-                        type="number"
-                        inputMode="decimal"
-                        value={r.weight}
-                        onChange={(e) => onRowChange(idx, 'weight', e.target.value)}
-                        onFocus={(e) => focusInput(e.currentTarget)}
-                        onBlur={(e) => { e.currentTarget.style.borderColor = 'transparent'; e.currentTarget.style.boxShadow = 'none'; e.currentTarget.style.backgroundColor = 'transparent'; e.currentTarget.style.color = ''; }}
-                        style={{ ...numericStyle, padding: '2px 3px', fontSize: '11px' }}
-                        aria-label={`Section ${section} ${r.cavity} weight`}
-                      />
-                    </td>
-                    <td style={{ ...td, borderBottom: bottomBorder, borderRight: `1px solid ${BLUE.borderSoft}`, width: 420, minWidth: 340, maxWidth: 480, backgroundColor: 'inherit' }}>
-                      <div className="min-w-0 max-w-full overflow-x-auto [scrollbar-width:thin]">
-                        <MultiDefectDropdown
-                          values={r.defects}
-                          onChange={(vals) => onRowDefectsChange(idx, vals)}
-                          defectGroups={defectGroups}
-                          isLoading={defectsLoading}
-                          placeholder="Select defect"
-                          cellId={`${cellIdBase}-defects`}
-                          hoveredCellId={hoveredCellId}
-                          onCellHover={setHoveredCellId}
+                      <td style={{ ...td, borderBottom: bottomBorder, borderRight: `1px solid ${BLUE.borderSoft}`, backgroundColor: 'inherit', width: 80, minWidth: 72, maxWidth: 88 }}>
+                        {(() => {
+                          const effectiveInfo = getEffectiveMould(section, r.cavity);
+                          const displayMould = r.mouldTouched ? r.mould : effectiveInfo.value;
+                          const isCarried = !r.mouldTouched && effectiveInfo.value !== '';
+                          const carryTitle = isCarried
+                            ? `Carried forward from ${effectiveInfo.fromDate === dateKey ? effectiveInfo.fromHour : `${effectiveInfo.fromDate} ${effectiveInfo.fromHour}`}`
+                            : undefined;
+                          return (
+                            <input
+                              ref={(el) => { mouldInputRefs.current[visualIdx] = el; }}
+                              type="text"
+                              value={displayMould}
+                              title={carryTitle}
+                              onChange={(e) => onRowChange(idx, 'mould', e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                                  e.preventDefault();
+                                  const delta = e.key === 'ArrowDown' ? 1 : -1;
+                                  const targetInput = mouldInputRefs.current[visualIdx + delta];
+                                  if (targetInput) {
+                                    targetInput.focus();
+                                    targetInput.select();
+                                  }
+                                }
+                              }}
+                              onFocus={(e) => focusInput(e.currentTarget)}
+                              onBlur={(e) => { e.currentTarget.style.borderColor = 'transparent'; e.currentTarget.style.boxShadow = 'none'; e.currentTarget.style.backgroundColor = 'transparent'; e.currentTarget.style.color = isCarried ? '#475569' : ''; }}
+                              style={{ ...textStyle, textAlign: 'center', padding: '2px 3px', fontSize: '11px', color: isCarried ? '#475569' : C.textMain }}
+                              aria-label={`Section ${section} ${r.cavity} mould`}
+                            />
+                          );
+                        })()}
+                      </td>
+                      <td style={{ ...td, borderBottom: bottomBorder, borderRight: `1px solid ${BLUE.borderSoft}`, backgroundColor: 'inherit', width: 80, minWidth: 72, maxWidth: 88 }}>
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          value={r.weight}
+                          onChange={(e) => onRowChange(idx, 'weight', e.target.value)}
+                          onFocus={(e) => focusInput(e.currentTarget)}
+                          onBlur={(e) => { e.currentTarget.style.borderColor = 'transparent'; e.currentTarget.style.boxShadow = 'none'; e.currentTarget.style.backgroundColor = 'transparent'; e.currentTarget.style.color = ''; }}
+                          style={{ ...numericStyle, padding: '2px 3px', fontSize: '11px' }}
+                          aria-label={`Section ${section} ${r.cavity} weight`}
                         />
-                      </div>
-                    </td>
-                    <td style={{ ...td, borderBottom: bottomBorder, borderRight: 'none', width: 120, minWidth: 100, maxWidth: 160, backgroundColor: 'inherit' }}>
-                      <input
-                        type="text"
-                        value={r.remark}
-                        onChange={(e) => onRowChange(idx, 'remark', e.target.value)}
-                        onFocus={(e) => focusInput(e.currentTarget)}
-                        onBlur={(e) => { e.currentTarget.style.borderColor = 'transparent'; e.currentTarget.style.boxShadow = 'none'; e.currentTarget.style.backgroundColor = 'transparent'; e.currentTarget.style.color = ''; }}
-                        style={textStyle}
-                        aria-label={`Section ${section} ${r.cavity} remark`}
-                      />
-                    </td>
-                  </tr>
-                );
+                      </td>
+                      <td style={{ ...td, borderBottom: bottomBorder, borderRight: `1px solid ${BLUE.borderSoft}`, width: 420, minWidth: 340, maxWidth: 480, backgroundColor: 'inherit' }}>
+                        <div className="min-w-0 max-w-full overflow-x-auto [scrollbar-width:thin]">
+                          <MultiDefectDropdown
+                            values={r.defects}
+                            onChange={(vals) => onRowDefectsChange(idx, vals)}
+                            defectGroups={defectGroups}
+                            isLoading={defectsLoading}
+                            placeholder="Select defect"
+                            cellId={`${cellIdBase}-defects`}
+                            hoveredCellId={hoveredCellId}
+                            onCellHover={setHoveredCellId}
+                          />
+                        </div>
+                      </td>
+                      <td style={{ ...td, borderBottom: bottomBorder, borderRight: 'none', width: 120, minWidth: 100, maxWidth: 160, backgroundColor: 'inherit' }}>
+                        <input
+                          type="text"
+                          value={r.remark}
+                          onChange={(e) => onRowChange(idx, 'remark', e.target.value)}
+                          onFocus={(e) => focusInput(e.currentTarget)}
+                          onBlur={(e) => { e.currentTarget.style.borderColor = 'transparent'; e.currentTarget.style.boxShadow = 'none'; e.currentTarget.style.backgroundColor = 'transparent'; e.currentTarget.style.color = ''; }}
+                          style={textStyle}
+                          aria-label={`Section ${section} ${r.cavity} remark`}
+                        />
+                      </td>
+                    </tr>
+                  );
+                });
               });
-            })}
+              mouldInputRefs.current.length = visualRowCounter;
+              return flatElements;
+            })()}
           </tbody>
         </table>
       </div>
@@ -1793,6 +1874,7 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
   const [defectsLoading, setDefectsLoading] = useState(false);
   const [jobsLoading, setJobsLoading] = useState(false);
   const [jobsByMachineDate, setJobsByMachineDate] = useState<Record<string, Record<string, HourJobInfo>[]>>({});
+  const [changeoverValidationAttempted, setChangeoverValidationAttempted] = useState(false);
   const [appHeaderH, setAppHeaderH] = useState(64);
 
   useEffect(() => {
@@ -1869,11 +1951,26 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
     const dk = date || '__no_date__';
     const slot = registerHourToSlot(hour24);
     if (!slot) return [];
-    const rows = hourlyData[machineId]?.byDateHour?.[dk]?.[slot]
-      ?? (date ? hourlyData[machineId]?.byDateHour?.['__no_date__']?.[slot] : undefined);
-    if (!rows) return [];
-    const row = rows.find((r) => r.section === section && r.cavity === cavity);
-    return row?.defects ?? [];
+    const byDate = hourlyData[machineId]?.byDateHour?.[dk]
+      ?? (date ? hourlyData[machineId]?.byDateHour?.['__no_date__'] : undefined);
+    if (!byDate) return [];
+    const co = hourlyData[machineId]?.changeoverByDate?.[dk];
+    const splitKeys = getSplitSlotInfos(co)
+      .filter((s) => s.baseSlot === slot)
+      .map((s) => s.key);
+    const candidateSlots = splitKeys.length > 0 ? [...splitKeys, slot] : [slot];
+    const collected: string[] = [];
+    for (const sKey of candidateSlots) {
+      const rows = byDate[sKey];
+      if (!rows) continue;
+      const row = rows.find((r) => r.section === section && r.cavity === cavity);
+      if (row?.defects?.length) {
+        for (const d of row.defects) {
+          if (d && !collected.includes(d)) collected.push(d);
+        }
+      }
+    }
+    return collected;
   }, [hourlyData]);
 
   const getEffectiveMouldInfoFor = useCallback((
@@ -1913,12 +2010,19 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
       return mm;
     };
 
+    const co = hourlyData[machineId]?.changeoverByDate?.[dk];
+    const splitsByBase = getSplitSlotInfos(co);
+
     const mouldByTimeByShift: Record<string, Record<string, string>>[] = [0, 1, 2].map((si) => {
       const map: Record<string, Record<string, string>> = {};
       for (const t of (SHIFT_HOUR_LABELS[si] ?? [])) {
-        const slot = registerHourToSlot(t);
-        if (!slot) continue;
-        map[t] = buildSlotMap(dk, slot);
+        const baseSlot = registerHourToSlot(t);
+        if (!baseSlot) continue;
+        const matchingSplits = splitsByBase.filter((s) => s.baseSlot === baseSlot);
+        const endSplit = matchingSplits.find((s) => s.kind === 'end');
+        const startSplit = matchingSplits.find((s) => s.kind === 'start');
+        const effectiveSlot = endSplit?.key ?? startSplit?.key ?? baseSlot;
+        map[t] = buildSlotMap(dk, effectiveSlot);
       }
       return map;
     });
@@ -1935,7 +2039,7 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
       const nextRows = buildShiftRows(si, shift.rows, jobsByTime, mouldByTime, sections, subCols, prevShiftLastMaps[si]);
       return { rows: nextRows };
     });
-  }, [getEffectiveMouldFor]);
+  }, [getEffectiveMouldFor, hourlyData]);
 
   // Machine View reads from Hourly Hotend Inspection Report (source of truth) for selected date+hour
   const machineConfigs = useMemo<MachineConfig[]>(() => {
@@ -2268,7 +2372,8 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
   const getEffectiveProductForHour = (baseName: string, machineId: MachineId, dKey: string, slot: string): string => {
     const md = hourlyData[machineId];
     const co = md?.changeoverByDate?.[dKey];
-    if (!co?.newJobBottle || !co?.newJobStartTime || !co?.activeJobId) {
+    const isComplete = getMissingChangeoverFields(co).length === 0;
+    if (!isComplete || !co?.activeJobId) {
       if (co?.endJobTime) {
         return isSlotBeforeEnd(slot, co.endJobTime) ? baseName : 'Mould Change';
       }
@@ -2286,23 +2391,55 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
     return baseName;
   };
 
-  const clearMouldsFromSplitPoint = (
+  // Sync mould clearing on changeover:
+  // - Job-end slot (e.g. 1-1:30 PM) MUST NOT be cleared; it carries forward moulds from prior hours and stays editable.
+  // - New-job start slot (e.g. 1:50-2 PM) blocks carry-forward from the old job (mouldCleared: true on untouched cells).
+  // - Subsequent slots (> startMin) stay mouldCleared: false so newly entered moulds in 1:50-2 PM carry forward!
+  const syncChangeoverMouldBoundaries = (
     prev: Record<MachineId, HourlyHotEndMachineData>,
     machineId: MachineId,
     dk: string,
-    endJobTime: string,
+    prevCo: HourlyJobChangeover,
+    nextCo: HourlyJobChangeover,
   ): Record<MachineId, HourlyHotEndMachineData> => {
-    const endSlot = hhmmToDisplaySlot(endJobTime);
-    if (!endSlot) return prev;
-    const endMin = slotCycleMinutes(endSlot);
     const machine = prev[machineId];
     const byDate = { ...(machine.byDateHour[dk] ?? {}) };
-    const allKeys = new Set<string>([...HOURLY_TIME_SLOTS as unknown as string[], ...Object.keys(byDate), endSlot]);
-    for (const slotKey of Array.from(allKeys)) {
-      if (slotCycleMinutes(slotKey) < endMin) continue;
-      const baseRows = byDate[slotKey] ?? makeHourlyRows(machineId);
-      byDate[slotKey] = baseRows.map((r) => ({ ...r, mould: '', mouldTouched: false, mouldCleared: true }));
+    const endSlot = hhmmToDisplaySlot(nextCo.endJobTime);
+    const startSlot = hhmmToDisplaySlot(nextCo.newJobStartTime);
+    const prevStartSlot = hhmmToDisplaySlot(prevCo.newJobStartTime);
+
+    if (endSlot) {
+      const endRows = byDate[endSlot] ?? makeHourlyRows(machineId);
+      byDate[endSlot] = endRows.map((r) => (r.mouldCleared ? { ...r, mouldCleared: false } : r));
     }
+
+    if (startSlot) {
+      const startMin = slotCycleMinutes(startSlot);
+      const startChanged = startSlot !== prevStartSlot;
+      const startRows = byDate[startSlot] ?? makeHourlyRows(machineId);
+      byDate[startSlot] = startRows.map((r) => {
+        if (r.mouldTouched && !startChanged) return r;
+        if (startChanged) return { ...r, mould: '', mouldTouched: false, mouldCleared: true };
+        return { ...r, mould: '', mouldTouched: false, mouldCleared: true };
+      });
+
+      const allKeys = new Set<string>([...HOURLY_TIME_SLOTS as unknown as string[], ...Object.keys(byDate)]);
+      for (const slotKey of Array.from(allKeys)) {
+        if (slotKey === startSlot || slotKey === endSlot) continue;
+        if (slotCycleMinutes(slotKey) <= startMin) continue;
+        const rows = byDate[slotKey];
+        if (!rows) continue;
+        byDate[slotKey] = rows.map((r) => (r.mouldTouched ? r : { ...r, mould: '', mouldCleared: false }));
+      }
+    } else if (!endSlot) {
+      // Both endJobTime and newJobStartTime cleared: remove stale mouldCleared blockers on untouched cells
+      for (const slotKey of Object.keys(byDate)) {
+        const rows = byDate[slotKey];
+        if (!rows) continue;
+        byDate[slotKey] = rows.map((r) => (r.mouldCleared && !r.mouldTouched ? { ...r, mouldCleared: false } : r));
+      }
+    }
+
     return { ...prev, [machineId]: { ...machine, byDateHour: { ...machine.byDateHour, [dk]: byDate } } };
   };
 
@@ -2321,15 +2458,35 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
   };
 
   const allTimelineItems = buildTimelineSlots(currentChangeover);
-  const splitSlotSet = new Set(getChangeoverSplitSlots(currentChangeover));
+  const slotTimelineItems = allTimelineItems.filter((i): i is Extract<HourlyTimelineItem, { kind: 'slot' }> => i.kind === 'slot');
+  const changeoverGapInfo = getChangeoverGapInfo(currentChangeover);
+  const missingChangeoverFields = getMissingChangeoverFields(currentChangeover);
+  const hasAnyChangeoverField = Boolean(
+    String(currentChangeover.endJobTime || '').trim() ||
+    String(currentChangeover.newJobBottle || '').trim() ||
+    String(currentChangeover.mouldSetNo || '').trim() ||
+    String(currentChangeover.newJobStartTime || '').trim(),
+  );
+  const changeoverTimeOrderInvalid = Boolean(
+    currentChangeover.endJobTime &&
+    currentChangeover.newJobStartTime &&
+    !changeoverGapInfo,
+  );
+  const showChangeoverValidation =
+    (hasAnyChangeoverField && missingChangeoverFields.length > 0) ||
+    (changeoverValidationAttempted && missingChangeoverFields.length > 0) ||
+    changeoverTimeOrderInvalid;
+  const changeoverValidationMessage = missingChangeoverFields.length > 0
+    ? `Required field${missingChangeoverFields.length > 1 ? 's' : ''} missing: ${missingChangeoverFields.join(', ')}`
+    : (changeoverTimeOrderInvalid ? 'Start Time must be after End Job time.' : '');
 
-  const effectiveHourlyHour = allTimelineItems.some((i) => i.key === activeHourlyHour)
+  const effectiveHourlyHour = slotTimelineItems.some((i) => i.key === activeHourlyHour)
     ? activeHourlyHour
-    : (allTimelineItems.find((i) => {
+    : (slotTimelineItems.find((i) => {
         const b = cycleMinuteToBaseSlot(slotCycleMinutes(i.key));
         const targetB = cycleMinuteToBaseSlot(slotCycleMinutes(activeHourlyHour));
         return b && targetB && b === targetB;
-      })?.key ?? allTimelineItems[0]?.key ?? activeHourlyHour);
+      })?.key ?? slotTimelineItems[0]?.key ?? activeHourlyHour);
 
   const shiftForCycleMin = (min: number): 1 | 2 | 3 => (min < 480 ? 1 : min < 960 ? 2 : 3);
   const activeHourlyShift: 1 | 2 | 3 = shiftForCycleMin(slotCycleMinutes(effectiveHourlyHour));
@@ -2339,21 +2496,36 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
     3: 'Shift 3 · 11 PM - 7 AM',
   };
   const currentTimelineItems = allTimelineItems.filter(
-    (item) => shiftForCycleMin(slotCycleMinutes(item.key)) === activeHourlyShift,
+    (item) => shiftForCycleMin(item.cycleMin) === activeHourlyShift,
   );
 
   const displayHourlyProductName = getEffectiveProductForHour(hourlyProductName, activeHourlyMachine, dateKey, effectiveHourlyHour);
   const currentHourlyRows = getHourlyRowsFor(currentHourlyData, activeHourlyMachine, dateKey, effectiveHourlyHour);
 
-  const updateHourlyChangeover = (patch: Partial<HourlyJobChangeover>) => {
+  const notifyIncompleteChangeover = (missing: string[], timeOrderBad = false) => {
+    const msg = missing.length > 0
+      ? `Job Changeover incomplete. Please fill: ${missing.join(', ')}.`
+      : 'Job Changeover invalid: Start Time must be after End Job time.';
+    if (!timeOrderBad && missing.length === 0) return;
+    toast.error(msg, { id: 'job-changeover-validation' });
+    setHourlySaveStatus({ kind: 'error', message: msg });
+  };
+
+  const updateHourlyChangeover = (patch: Partial<HourlyJobChangeover>, opts?: { notifyIfIncomplete?: boolean }) => {
     const dk = currentHourlyData.date || '__no_date__';
     let nextActiveHour: string | null = null;
+    let computedNextCo: HourlyJobChangeover = { ...currentChangeover, ...patch };
+    const dateForId = currentHourlyData.date || (dk !== '__no_date__' ? dk : '');
+    const missingAfter = getMissingChangeoverFields(computedNextCo);
+    computedNextCo.activeJobId = missingAfter.length === 0 ? makeJobIdFor(activeHourlyMachine, dateForId) : '';
+
     setHourlyData((prev) => {
       const machine = prev[activeHourlyMachine];
       const prevCo = machine.changeoverByDate?.[dk] ?? EMPTY_CHANGEOVER;
       let nextCo: HourlyJobChangeover = { ...prevCo, ...patch };
-      const dateForId = machine.date || (dk !== '__no_date__' ? dk : '');
-      nextCo.activeJobId = (nextCo.newJobBottle && nextCo.newJobStartTime) ? makeJobIdFor(activeHourlyMachine, dateForId) : '';
+      const dId = machine.date || (dk !== '__no_date__' ? dk : '');
+      const missing = getMissingChangeoverFields(nextCo);
+      nextCo.activeJobId = missing.length === 0 ? makeJobIdFor(activeHourlyMachine, dId) : '';
 
       let next: Record<MachineId, HourlyHotEndMachineData> = {
         ...prev,
@@ -2367,7 +2539,6 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
         const endVal = String(patch.endJobTime || '');
         if (endVal) {
           next = ensureSplitSlotRow(next, activeHourlyMachine, dk, endVal);
-          next = clearMouldsFromSplitPoint(next, activeHourlyMachine, dk, endVal);
           nextActiveHour = hhmmToDisplaySlot(endVal);
         }
       }
@@ -2378,6 +2549,7 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
           nextActiveHour = hhmmToDisplaySlot(startVal);
         }
       }
+      next = syncChangeoverMouldBoundaries(next, activeHourlyMachine, dk, prevCo, nextCo);
       return next;
     });
     if (nextActiveHour) {
@@ -2385,7 +2557,52 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
       setMachineViewHour(nextActiveHour);
       setHourTouched(true);
     }
-    setHourlySaveStatus({ kind: 'idle', message: '' });
+
+    const anyAfter = Boolean(
+      String(computedNextCo.endJobTime || '').trim() ||
+      String(computedNextCo.newJobBottle || '').trim() ||
+      String(computedNextCo.mouldSetNo || '').trim() ||
+      String(computedNextCo.newJobStartTime || '').trim(),
+    );
+    const gapAfter = getChangeoverGapInfo(computedNextCo);
+    const timeBad = Boolean(computedNextCo.endJobTime && computedNextCo.newJobStartTime && !gapAfter);
+    if (missingAfter.length === 0 && !timeBad) {
+      setChangeoverValidationAttempted(false);
+      toast.dismiss('job-changeover-validation');
+      setHourlySaveStatus({ kind: 'idle', message: '' });
+    } else if (opts?.notifyIfIncomplete && anyAfter) {
+      setChangeoverValidationAttempted(true);
+      notifyIncompleteChangeover(missingAfter, timeBad);
+    } else {
+      setHourlySaveStatus({ kind: 'idle', message: '' });
+    }
+  };
+
+  const handleApplyJobChange = () => {
+    const missing = getMissingChangeoverFields(currentChangeover);
+    const timeBad = Boolean(currentChangeover.endJobTime && currentChangeover.newJobStartTime && !changeoverGapInfo);
+    if (missing.length > 0 || timeBad) {
+      setChangeoverValidationAttempted(true);
+      notifyIncompleteChangeover(missing, timeBad);
+      return;
+    }
+    setChangeoverValidationAttempted(false);
+    toast.dismiss('job-changeover-validation');
+    const startSlot = hhmmToDisplaySlot(currentChangeover.newJobStartTime);
+    if (startSlot) {
+      setActiveHourlyHour(startSlot);
+      setMachineViewHour(startSlot);
+      setHourTouched(true);
+    }
+    const msg = `Job changeover applied for Machine ${activeHourlyMachine} (${changeoverGapInfo?.durationLabel ?? '20 Mins'} gap · Mould Set ${currentChangeover.mouldSetNo}).`;
+    toast.success(msg, { id: 'job-changeover-validation' });
+    setHourlySaveStatus({ kind: 'draft', message: msg });
+  };
+
+  const handleClearJobChange = () => {
+    setChangeoverValidationAttempted(false);
+    toast.dismiss('job-changeover-validation');
+    updateHourlyChangeover(EMPTY_CHANGEOVER);
   };
 
   const setHourlyDate = (value: string) => {
@@ -2458,6 +2675,11 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
     });
   }, []);
   const handleHourlySave = () => {
+    if (hasAnyChangeoverField && (missingChangeoverFields.length > 0 || changeoverTimeOrderInvalid)) {
+      setChangeoverValidationAttempted(true);
+      notifyIncompleteChangeover(missingChangeoverFields, changeoverTimeOrderInvalid);
+      return;
+    }
     // local/session-only payload (no backend/schema changes)
     const _hourlySavePayload = {
       machineId: activeHourlyMachine,
@@ -2798,6 +3020,7 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
       }`}
       style={{ ['--app-header-h' as any]: `${appHeaderH}px` }}
     >
+      <Toaster position="bottom-right" richColors />
       <div
         className={`min-h-0 flex flex-col bg-white border border-slate-200 rounded-lg sm:rounded-xl shadow-sm ${
           isHourlyHotEnd
@@ -2988,7 +3211,7 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
                           value={activeHourlyShift}
                           onChange={(e) => {
                             const v = Number(e.target.value) as 1 | 2 | 3;
-                            const firstInShift = allTimelineItems.find((item) => shiftForCycleMin(slotCycleMinutes(item.key)) === v);
+                            const firstInShift = slotTimelineItems.find((item) => shiftForCycleMin(item.cycleMin) === v);
                             const fallbackSlot = (v === 1 ? '7 AM' : v === 2 ? '3 PM' : '11 PM') as HourSlot;
                             const slot = firstInShift?.key ?? fallbackSlot;
                             setHourTouched(true);
@@ -3028,10 +3251,25 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
                           {SHIFT_SPAN_LABEL[activeHourlyShift]}
                         </span>
                       </div>
-                      <span className="text-[11px] font-semibold text-blue-700">Selected: {currentTimelineItems.find((i) => i.key === effectiveHourlyHour)?.label ?? effectiveHourlyHour}</span>
+                      <span className="text-[11px] font-semibold text-blue-700">Selected: {slotTimelineItems.find((i) => i.key === effectiveHourlyHour)?.label ?? effectiveHourlyHour}</span>
                     </div>
                     <div className="flex overflow-x-auto gap-1.5 pb-0.5 [scrollbar-width:thin] [-webkit-overflow-scrolling:touch] sm:flex-wrap sm:overflow-visible">
                       {currentTimelineItems.map((item) => {
+                        if (item.kind === 'gap') {
+                          return (
+                            <div
+                              key={item.key}
+                              title={`Job Changeover gap: ${item.durationLabel} (${hhmmToDisplayLabel(currentChangeover.endJobTime) ?? ''} → ${hhmmToDisplayLabel(currentChangeover.newJobStartTime) ?? ''})`}
+                              className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-dashed border-amber-400 bg-amber-50/90 px-2.5 text-[11px] font-bold text-amber-900 shadow-xs"
+                            >
+                              <span className="inline-block h-1.5 w-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+                              <span>{item.label}</span>
+                              <span className="rounded bg-amber-200/80 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-950 tabular-nums">
+                                {item.durationLabel}
+                              </span>
+                            </div>
+                          );
+                        }
                         const active = effectiveHourlyHour === item.key;
                         const isSplit = item.isSplit;
                         return (
@@ -3126,21 +3364,33 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
                   </div>
                   <div className="p-3 grid grid-cols-1 gap-2">
                     <label className="flex items-center justify-between gap-2 min-w-0">
-                      <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">End Job</span>
+                      <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                        End Job <span className="text-red-500">*</span>
+                      </span>
                       <input
                         type="time"
                         value={currentChangeover.endJobTime}
-                        onChange={(e) => updateHourlyChangeover({ endJobTime: e.target.value })}
-                        className="h-8 w-[128px] max-w-full rounded-md border border-slate-300 bg-white px-2 text-xs sm:text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                        onChange={(e) => updateHourlyChangeover({ endJobTime: e.target.value }, { notifyIfIncomplete: true })}
+                        className={`h-8 w-[128px] max-w-full rounded-md border bg-white px-2 text-xs sm:text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 ${
+                          showChangeoverValidation && !String(currentChangeover.endJobTime || '').trim()
+                            ? 'border-red-400 bg-red-50/40'
+                            : 'border-slate-300'
+                        }`}
                       />
                     </label>
 
                     <label className="flex items-center justify-between gap-2 min-w-0">
-                      <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">New Job</span>
+                      <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                        New Job <span className="text-red-500">*</span>
+                      </span>
                       <select
                         value={currentChangeover.newJobBottle}
-                        onChange={(e) => updateHourlyChangeover({ newJobBottle: e.target.value })}
-                        className="h-8 min-w-[160px] max-w-[210px] rounded-md border border-slate-300 bg-white px-2 text-xs sm:text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                        onChange={(e) => updateHourlyChangeover({ newJobBottle: e.target.value }, { notifyIfIncomplete: true })}
+                        className={`h-8 min-w-[160px] max-w-[210px] rounded-md border bg-white px-2 text-xs sm:text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 ${
+                          showChangeoverValidation && !String(currentChangeover.newJobBottle || '').trim()
+                            ? 'border-red-400 bg-red-50/40'
+                            : 'border-slate-300'
+                        }`}
                         title="Machine-wise bottles from Bottle Master"
                       >
                         <option value="">Select new job</option>
@@ -3152,30 +3402,87 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
                     </label>
 
                     <label className="flex items-center justify-between gap-2 min-w-0">
-                      <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">Mould Set no.</span>
+                      <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                        Mould Set no. <span className="text-red-500">*</span>
+                      </span>
                       <input
                         type="text"
                         value={currentChangeover.mouldSetNo ?? ''}
                         onChange={(e) => updateHourlyChangeover({ mouldSetNo: e.target.value })}
+                        onBlur={() => {
+                          if (hasAnyChangeoverField && missingChangeoverFields.length > 0) {
+                            notifyIncompleteChangeover(missingChangeoverFields, changeoverTimeOrderInvalid);
+                          }
+                        }}
                         placeholder="Enter mould set no."
-                        className="h-8 w-[160px] max-w-[210px] rounded-md border border-slate-300 bg-white px-2 text-xs sm:text-sm font-semibold text-slate-800 placeholder:font-normal placeholder:text-slate-400 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                        className={`h-8 w-[160px] max-w-[210px] rounded-md border bg-white px-2 text-xs sm:text-sm font-semibold text-slate-800 placeholder:font-normal placeholder:text-slate-400 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 ${
+                          showChangeoverValidation && !String(currentChangeover.mouldSetNo || '').trim()
+                            ? 'border-red-400 bg-red-50/40'
+                            : 'border-slate-300'
+                        }`}
                       />
                     </label>
 
                     <label className="flex items-center justify-between gap-2 min-w-0">
-                      <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">Start Time</span>
+                      <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                        Start Time <span className="text-red-500">*</span>
+                      </span>
                       <input
                         type="time"
                         value={currentChangeover.newJobStartTime}
-                        onChange={(e) => updateHourlyChangeover({ newJobStartTime: e.target.value })}
-                        className="h-8 w-[128px] max-w-full rounded-md border border-slate-300 bg-white px-2 text-xs sm:text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                        onChange={(e) => updateHourlyChangeover({ newJobStartTime: e.target.value }, { notifyIfIncomplete: true })}
+                        className={`h-8 w-[128px] max-w-full rounded-md border bg-white px-2 text-xs sm:text-sm font-semibold text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 ${
+                          showChangeoverValidation && (!String(currentChangeover.newJobStartTime || '').trim() || changeoverTimeOrderInvalid)
+                            ? 'border-red-400 bg-red-50/40'
+                            : 'border-slate-300'
+                        }`}
                       />
                     </label>
-                    {currentChangeover.activeJobId && (
+
+                    {showChangeoverValidation && changeoverValidationMessage && (
+                      <div
+                        role="alert"
+                        aria-live="assertive"
+                        className="rounded-md border border-red-300 bg-red-50 px-2.5 py-2 text-[11px] font-semibold text-red-800 leading-snug"
+                      >
+                        <div className="font-extrabold text-red-900">Incomplete Job Changeover</div>
+                        <div className="mt-0.5">{changeoverValidationMessage}</div>
+                      </div>
+                    )}
+
+                    {changeoverGapInfo && (
+                      <div className="flex items-center justify-between rounded border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 text-[11px] font-bold text-amber-900">
+                        <span>Job Change Gap</span>
+                        <span className="rounded bg-amber-200/80 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-950 tabular-nums">
+                          {changeoverGapInfo.durationLabel}
+                        </span>
+                      </div>
+                    )}
+
+                    {currentChangeover.activeJobId && !showChangeoverValidation && (
                       <div className="rounded border border-blue-200 bg-blue-50 px-2 py-1.5 text-[10px] font-bold text-blue-700">
                         Active Job ID: {currentChangeover.activeJobId}
                       </div>
                     )}
+
+                    <div className="flex items-center justify-end gap-2 pt-1">
+                      {hasAnyChangeoverField && (
+                        <button
+                          type="button"
+                          onClick={handleClearJobChange}
+                          className="h-7 rounded-md border border-slate-300 bg-white px-2.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 transition-colors"
+                        >
+                          Clear
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleApplyJobChange}
+                        className="h-7 rounded-md border border-blue-700 bg-blue-700 px-3 text-[11px] font-semibold text-white hover:bg-blue-800 transition-colors shadow-xs"
+                      >
+                        Apply Job Change
+                      </button>
+                    </div>
                   </div>
                 </div>
 
