@@ -1961,24 +1961,24 @@ const PRM_STYLES = `
   }
   .prm-qaf10-grid td.prm-qaf10-mc { background: #ffffff !important; }
 
-  .prm-num-grid th:nth-child(1),
-  .prm-num-grid td:nth-child(1) {
+  .prm-num-grid thead tr:nth-child(-n+2) th:nth-child(1),
+  .prm-num-grid tbody td:nth-child(1) {
     position: sticky;
     left: 0;
     z-index: 6;
     min-width: 52px;
     background: #ffffff;
   }
-  .prm-num-grid th:nth-child(2),
-  .prm-num-grid td:nth-child(2) {
+  .prm-num-grid thead tr:nth-child(-n+2) th:nth-child(2),
+  .prm-num-grid tbody td:nth-child(2) {
     position: sticky;
     left: 52px;
     z-index: 6;
     min-width: 180px;
     background: #ffffff;
   }
-  .prm-num-grid thead th:nth-child(1),
-  .prm-num-grid thead th:nth-child(2) {
+  .prm-num-grid thead tr:nth-child(-n+2) th:nth-child(1),
+  .prm-num-grid thead tr:nth-child(-n+2) th:nth-child(2) {
     z-index: 30;
     background: #dce6f1;
   }
@@ -2840,7 +2840,7 @@ const createDisposalReportBuilder = (
   const pushResortingSessions = (
     row: ResortingDetailRow,
     stockLabel?: string,
-    requireCompleted = true
+    includeUnsorted = false
   ) => {
     if (row.packs <= 0 && row.qty <= 0) return;
     const byDepth = savedBySource.get(`${row.kind}|${row.sourceKey}`);
@@ -2852,27 +2852,35 @@ const createDisposalReportBuilder = (
       const bal = Math.max(0, asNum(rec.opening_packs) - asNum(rec.ok_qty) - asNum(rec.rejected));
       if (bal === 0) break;
     }
-    if (requireCompleted) {
-      if (ordered.length === 0) return;
-      const leaf = ordered[ordered.length - 1];
-      const finalBalance = Math.max(0, asNum(leaf.opening_packs) - asNum(leaf.ok_qty) - asNum(leaf.rejected));
-      if (finalBalance > 0) return;
-    }
     const sessions: DisposalSessionInput[] = [];
     if (ordered.length > 0) {
       let previousDate = row.productionDate;
       for (const rec of ordered) {
         const sessionDate = rec.resorting_date || previousDate;
-        sessions.push({
-          key: `${row.sourceKey}#d${rec.depth}`,
-          date: sessionDate,
-          opening: Math.max(0, asNum(rec.opening_packs)),
-          okBox: Math.max(0, asNum(rec.ok_qty)),
-          rejBox: Math.max(0, asNum(rec.rejected)),
-        });
+        const okBox = Math.max(0, asNum(rec.ok_qty));
+        const rejBox = Math.max(0, asNum(rec.rejected));
+        if (okBox + rejBox > 0) {
+          sessions.push({
+            key: `${row.sourceKey}#d${rec.depth}`,
+            date: sessionDate,
+            opening: Math.max(0, asNum(rec.opening_packs)),
+            okBox,
+            rejBox,
+          });
+        }
         previousDate = sessionDate;
       }
-    } else if (!requireCompleted) {
+      if (sessions.length === 0 && includeUnsorted) {
+        const first = ordered[0];
+        sessions.push({
+          key: `${row.sourceKey}#d${first.depth}`,
+          date: first.resorting_date || row.productionDate,
+          opening: Math.max(0, asNum(first.opening_packs)),
+          okBox: 0,
+          rejBox: 0,
+        });
+      }
+    } else if (includeUnsorted) {
       sessions.push({
         key: `${row.sourceKey}#d0`,
         date: row.productionDate,
@@ -2881,6 +2889,7 @@ const createDisposalReportBuilder = (
         rejBox: 0,
       });
     }
+    if (sessions.length === 0) return;
     emitSessions(
       bottleNameWithJobId(row),
       stockLabel ?? asText(row.lotNo),
@@ -3248,27 +3257,26 @@ interface NumberingReportBottleRow {
   key: string;
   bottleName: string;
   pcsPerPack: number;
-  /** Deduped defect names reported for this bottle on the report date. */
   defect: string;
-  /** Cartons entering the report-date sorting session(s). */
   openingBalancePack: number;
+  openingBalanceQty: number;
   shift1Pack: number;
   shift1Qty: number;
   shift2Pack: number;
   shift2Qty: number;
   shift3Pack: number;
   shift3Qty: number;
+  totalPack: number;
   totalQty: number;
+  prevBalancePack: number;
   prevBalanceQty: number;
   todayOkPack: number;
   todayOkQty: number;
   todayRejPack: number;
   todayRejQty: number;
-  /** Cartons completed on the report date (Today OK Pack + Today Rej. Pack). */
   completedPack: number;
   rejPct: number | null;
   cummBalanceQty: number;
-  /** True when populated only from running production bottles (no Numbering entry on date). */
   isFallback?: boolean;
 }
 
@@ -3283,13 +3291,16 @@ interface NumberingReportTotals {
   shift2Qty: number;
   shift3Pack: number;
   shift3Qty: number;
+  totalPack: number;
   totalQty: number;
+  prevBalancePack: number;
   prevBalanceQty: number;
   todayOkPack: number;
   todayOkQty: number;
   todayRejPack: number;
   todayRejQty: number;
   openingBalancePack: number;
+  openingBalanceQty: number;
   completedPack: number;
   rejPct: number | null;
   cummBalanceQty: number;
@@ -3318,19 +3329,22 @@ const NUMBERING_REPORT_COLUMNS: ReadonlyArray<{ label: string; width: string }> 
 
 const DAILY_NUMBERING_REPORT_COLUMNS: ReadonlyArray<{ label: string; width: string }> = [
   { label: 'M/c.', width: '3.5%' },
-  { label: 'Bottle Name', width: '14%' },
+  { label: 'Bottle Name', width: '12.5%' },
   { label: 'Pcs / pack', width: '4%' },
-  { label: 'Defect', width: '15%' },
-  { label: 'Opening balance', width: '6.5%' },
-  { label: 'Total Qty.', width: '6%' },
-  { label: 'Previous Balance Qty.', width: '7%' },
-  { label: 'Today OK Pack', width: '6%' },
-  { label: 'Today OK Qty', width: '6.5%' },
-  { label: 'Today Rej. Pack', width: '6%' },
-  { label: 'Today Rej. Qty', width: '6.5%' },
-  { label: 'Completed', width: '6%' },
-  { label: '%', width: '5%' },
-  { label: 'Cumm. Balance Qty.', width: '8%' },
+  { label: 'Defect', width: '12.5%' },
+  { label: 'Opening balance (cartons)', width: '4.5%' },
+  { label: 'Opening balance (bottles)', width: '5%' },
+  { label: 'Previous Balance Qty. (cartons)', width: '4.5%' },
+  { label: 'Previous Balance Qty. (bottles)', width: '5%' },
+  { label: 'Total Qty. (cartons)', width: '4.5%' },
+  { label: 'Total Qty. (bottles)', width: '5%' },
+  { label: 'Today OK Pack', width: '5.5%' },
+  { label: 'Today OK Qty', width: '6%' },
+  { label: 'Today Rej. Pack', width: '5.5%' },
+  { label: 'Today Rej. Qty', width: '6%' },
+  { label: 'Completed', width: '5.5%' },
+  { label: '%', width: '4.5%' },
+  { label: 'Cumm. Balance Qty.', width: '6%' },
 ];
 
 const numDisplay = (value: number): React.ReactNode => (value > 0 ? value : '\u00a0');
@@ -3433,22 +3447,32 @@ const NumberingReportSheet: React.FC<{
               </tr>
             </>
           ) : (
-            <tr>
-              <th>M/c.</th>
-              <th>Bottle Name</th>
-              <th>Pcs /<br />pack</th>
-              <th>Defect</th>
-              <th>Opening<br />balance</th>
-              <th>Total<br />Qty.</th>
-              <th>Previous<br />Balance<br />Qty.</th>
-              <th>Today<br />OK Pack</th>
-              <th>Today<br />OK Qty</th>
-              <th>Today<br />Rej. Pack</th>
-              <th>Today<br />Rej. Qty</th>
-              <th>Completed</th>
-              <th>%</th>
-              <th>Cumm.<br />Balance<br />Qty.</th>
-            </tr>
+            <>
+              <tr>
+                <th rowSpan={2}>M/c.</th>
+                <th rowSpan={2}>Bottle Name</th>
+                <th rowSpan={2}>Pcs /<br />pack</th>
+                <th rowSpan={2}>Defect</th>
+                <th colSpan={2}>Opening<br />balance</th>
+                <th colSpan={2}>Previous<br />Balance<br />Qty.</th>
+                <th colSpan={2}>Total<br />Qty.</th>
+                <th rowSpan={2}>Today<br />OK Pack</th>
+                <th rowSpan={2}>Today<br />OK Qty</th>
+                <th rowSpan={2}>Today<br />Rej. Pack</th>
+                <th rowSpan={2}>Today<br />Rej. Qty</th>
+                <th rowSpan={2}>Completed</th>
+                <th rowSpan={2}>%</th>
+                <th rowSpan={2}>Cumm.<br />Balance<br />Qty.</th>
+              </tr>
+              <tr>
+                <th>cartons</th>
+                <th>bottles</th>
+                <th>cartons</th>
+                <th>bottles</th>
+                <th>cartons</th>
+                <th>bottles</th>
+              </tr>
+            </>
           )}
         </thead>
         <tbody>
@@ -3497,9 +3521,22 @@ const NumberingReportSheet: React.FC<{
                           <DefectTags value={row.defect} categoryByName={defectCategoryByName} />
                         ) : '\u00a0'}
                       </td>
-                      {!showShifts && <td>{numDisplay(row.openingBalancePack)}</td>}
-                      <td>{numDisplay(row.totalQty)}</td>
-                      <td>{numDisplay(row.prevBalanceQty)}</td>
+                      {!showShifts && (
+                        <>
+                          <td>{numDisplay(row.openingBalancePack)}</td>
+                          <td>{numDisplay(row.openingBalanceQty)}</td>
+                          <td>{row.prevBalancePack > 0 || row.prevBalanceQty > 0 ? numDisplay(row.prevBalancePack) : '\u00a0'}</td>
+                          <td>{row.prevBalancePack > 0 || row.prevBalanceQty > 0 ? numDisplay(row.prevBalanceQty) : '\u00a0'}</td>
+                          <td>{numDisplay(row.totalPack)}</td>
+                          <td>{numDisplay(row.totalQty)}</td>
+                        </>
+                      )}
+                      {showShifts && (
+                        <>
+                          <td>{numDisplay(row.totalQty)}</td>
+                          <td>{numDisplay(row.prevBalanceQty)}</td>
+                        </>
+                      )}
                       <td>{numDisplay(row.todayOkPack)}</td>
                       <td>{numDisplay(row.todayOkQty)}</td>
                       <td>{numDisplay(row.todayRejPack)}</td>
@@ -3540,9 +3577,22 @@ const NumberingReportSheet: React.FC<{
               </>
             )}
             <td>&nbsp;</td>
-            {!showShifts && <td>{totals.openingBalancePack}</td>}
-            <td>{totals.totalQty}</td>
-            <td>{totals.prevBalanceQty}</td>
+            {!showShifts && (
+              <>
+                <td>{totals.openingBalancePack}</td>
+                <td>{totals.openingBalanceQty}</td>
+                <td>{totals.prevBalancePack}</td>
+                <td>{totals.prevBalanceQty}</td>
+                <td>{totals.totalPack}</td>
+                <td>{totals.totalQty}</td>
+              </>
+            )}
+            {showShifts && (
+              <>
+                <td>{totals.totalQty}</td>
+                <td>{totals.prevBalanceQty}</td>
+              </>
+            )}
             <td>{totals.todayOkPack}</td>
             <td>{totals.todayOkQty}</td>
             <td>{totals.todayRejPack}</td>
@@ -6577,7 +6627,9 @@ export const ResortingModule: React.FC = () => {
           matchesStatus(savedFinalBalanceFor(row), statusFilter) &&
           matchesRowSearch('sqc', row))
     );
-    return statusFilter === 'all' ? filtered.sort(compareAllDataReportRows) : filtered;
+    return statusFilter === 'all' || statusFilter === 'completed'
+      ? filtered.sort(compareAllDataReportRows)
+      : filtered;
   }, [allDetailRows, savedResortingLogs, resortingBatches, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, allDataFilters, searchQuery]);
   const qcReportRows = useMemo(() => {
     const filtered = dedupeReportRows(allDetailRows).filter((row) =>
@@ -6588,7 +6640,9 @@ export const ResortingModule: React.FC = () => {
           matchesStatus(savedFinalBalanceFor(row), statusFilter) &&
           matchesRowSearch('qc', row))
     );
-    return statusFilter === 'all' ? filtered.sort(compareAllDataReportRows) : filtered;
+    return statusFilter === 'all' || statusFilter === 'completed'
+      ? filtered.sort(compareAllDataReportRows)
+      : filtered;
   }, [allDetailRows, savedResortingLogs, resortingBatches, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, allDataFilters, searchQuery]);
   const numberingReportRows = useMemo(() => {
     const filtered = dedupeReportRows(allDetailRows).filter((row) =>
@@ -6599,7 +6653,9 @@ export const ResortingModule: React.FC = () => {
           matchesStatus(savedFinalBalanceFor(row), statusFilter) &&
           matchesRowSearch('numbering', row))
     );
-    return statusFilter === 'all' ? filtered.sort(compareAllDataReportRows) : filtered;
+    return statusFilter === 'all' || statusFilter === 'completed'
+      ? filtered.sort(compareAllDataReportRows)
+      : filtered;
   }, [allDetailRows, savedResortingLogs, resortingBatches, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, allDataFilters, searchQuery]);
 
   // ── All Data / Completed pagination (50 parent entries per page) ────────
@@ -6787,7 +6843,7 @@ export const ResortingModule: React.FC = () => {
   };
 
   const pdiFilteredRows = dedupeById(pdiRows).filter((r) => matchesInputStatusAndRange('pdi', r));
-  const pdiVisibleRows = statusFilter === 'all'
+  const pdiVisibleRows = statusFilter === 'all' || statusFilter === 'completed'
     ? pdiFilteredRows.sort(compareAllDataInputRows)
     : pdiFilteredRows;
   const packingConversionFilteredRows = dedupeById(packingConversionRows).filter((r) => {
@@ -6805,19 +6861,18 @@ export const ResortingModule: React.FC = () => {
     }
     return r.status === 'pending' && matchesRowSearch('packingConversion', r);
   });
-  const packingConversionVisibleRows = statusFilter === 'all'
+  const packingConversionVisibleRows = statusFilter === 'all' || statusFilter === 'completed'
     ? packingConversionFilteredRows.sort(compareAllDataInputRows)
     : packingConversionFilteredRows;
   const repackingFilteredRows = dedupeById(repackingRows).filter((r) => matchesInputStatusAndRange('repacking', r));
-  const repackingVisibleRows = statusFilter === 'all'
+  const repackingVisibleRows = statusFilter === 'all' || statusFilter === 'completed'
     ? repackingFilteredRows.sort(compareAllDataInputRows)
     : repackingFilteredRows;
   const rfcFilteredRows = dedupeById(rfcRows).filter((r) => matchesInputStatusAndRange('rfc', r));
-  const rfcVisibleRows = statusFilter === 'all'
+  const rfcVisibleRows = statusFilter === 'all' || statusFilter === 'completed'
     ? rfcFilteredRows.sort(compareAllDataInputRows)
     : rfcFilteredRows;
 
-  /** Month-filtered QA-F-24 data: one row per resorting session, pure carton quantities. */
   const disposalReportData = useMemo(() => {
     const builder = createDisposalReportBuilder(
       reportMonth,
@@ -6825,32 +6880,41 @@ export const ResortingModule: React.FC = () => {
       new Set<ResortingKind>(['sqc', 'qc'])
     );
 
-    /** Completed PDI rows land in the monthly report as "Stock", split by day. */
     const pushPdiSessions = (row: PdiRow) => {
-      if (row.status !== 'completed') return;
+      if (!isPersistedInputRow(row)) return;
       const cartons = Math.max(0, asNum(row.cartons));
       const pcsPerPack = Math.max(0, asNum(row.packSize));
       if (cartons <= 0 && pcsPerPack <= 0) return;
       const parentDate = row.resortingDate || row.date || todayIsoDate();
-      const sessions: DisposalSessionInput[] = [{
-        key: `pdi:${row.id}#d0`,
-        date: parentDate,
-        opening: cartons,
-        okBox: Math.max(0, asNum(row.okQty)),
-        rejBox: Math.max(0, asNum(row.rejected)),
-      }];
+      const sessions: DisposalSessionInput[] = [];
+      const parentOk = Math.max(0, asNum(row.okQty));
+      const parentRej = Math.max(0, asNum(row.rejected));
+      if (parentOk + parentRej > 0) {
+        sessions.push({
+          key: `pdi:${row.id}#d0`,
+          date: parentDate,
+          opening: cartons,
+          okBox: parentOk,
+          rejBox: parentRej,
+        });
+      }
       let previousDate = parentDate;
       for (const child of buildInputContinuationChain(row.id, cartons, row.okQty, row.rejected)) {
         const sessionDate = child.date || previousDate;
-        sessions.push({
-          key: `pdi:${row.id}#d${child.depth}`,
-          date: sessionDate,
-          opening: Math.max(0, child.openingCartons),
-          okBox: Math.max(0, child.okQty),
-          rejBox: Math.max(0, child.rejected),
-        });
+        const okBox = Math.max(0, child.okQty);
+        const rejBox = Math.max(0, child.rejected);
+        if (okBox + rejBox > 0) {
+          sessions.push({
+            key: `pdi:${row.id}#d${child.depth}`,
+            date: sessionDate,
+            opening: Math.max(0, child.openingCartons),
+            okBox,
+            rejBox,
+          });
+        }
         previousDate = sessionDate;
       }
+      if (sessions.length === 0) return;
       builder.emitSessions(
         bottleNameWithJobId({ jobId: row.batchId, bottleName: row.bottleName }),
         'Stock',
@@ -6862,15 +6926,14 @@ export const ResortingModule: React.FC = () => {
     };
 
     for (const machineRows of sqcGroupsByMachine.values()) {
-      for (const row of machineRows) builder.pushResortingSessions(detailRowFromSqcGroup(row));
+      for (const row of machineRows) builder.pushResortingSessions(detailRowFromSqcGroup(row), undefined, false);
     }
-    for (const row of qcGroups) builder.pushResortingSessions(detailRowFromQcGroup(row), 'QC Hold', false);
-    for (const row of pdiRows) pushPdiSessions(row);
+    for (const row of qcGroups) builder.pushResortingSessions(detailRowFromQcGroup(row), 'QC Hold', true);
+    for (const row of dedupeById(pdiRows)) pushPdiSessions(row);
 
     return builder.finalize();
   }, [reportMonth, savedResortingLogs, sqcGroupsByMachine, qcGroups, pdiRows, inputContinuationById]);
 
-  /** Month-filtered Disposal of Numbering data: completed Numbering sessions only. */
   const disposalNumberingReportData = useMemo(() => {
     const builder = createDisposalReportBuilder(
       reportMonth,
@@ -6881,13 +6944,12 @@ export const ResortingModule: React.FC = () => {
       for (const group of machineRows) {
         const detail = detailRowFromNumberingGroup(group);
         const refLabel = asText(detail.lotNo) || (detail.machineNo ? `MC-${detail.machineNo}` : 'Numbering');
-        builder.pushResortingSessions(detail, refLabel, true);
+        builder.pushResortingSessions(detail, refLabel, false);
       }
     }
     return builder.finalize();
   }, [reportMonth, savedResortingLogs, numberingGroupsByMachine]);
 
-  /** Date-filtered QA-F-10 report data (combined SQC + QC Hold for `reportDate`). */
   const qaf10ReportData = useMemo(() => {
     const machineGroups = new Map<MachineNo, QaF10BottleGroup[]>();
     let totalPacks = 0;
@@ -6913,7 +6975,6 @@ export const ResortingModule: React.FC = () => {
     return { machineGroups, qcHolds, totalPacks, totalQty, sqcCount };
   }, [sqcGroupsByMachine, qcGroups, reportDate]);
 
-  /** Date-filtered Numbering Report data (entries produced or sorted on `reportDate`). */
   const numberingReportSheetData = useMemo(() => {
     const dailyMode = reportSubTab === 'daily_numbering';
     const machines = new Map<MachineNo, NumberingReportMachineData>();
@@ -6924,36 +6985,48 @@ export const ResortingModule: React.FC = () => {
       shift2Qty: 0,
       shift3Pack: 0,
       shift3Qty: 0,
+      totalPack: 0,
       totalQty: 0,
+      prevBalancePack: 0,
       prevBalanceQty: 0,
       todayOkPack: 0,
       todayOkQty: 0,
       todayRejPack: 0,
       todayRejQty: 0,
       openingBalancePack: 0,
+      openingBalanceQty: 0,
       completedPack: 0,
       rejPct: null,
       cummBalanceQty: 0,
     };
     let bottleCount = 0;
 
+    interface DailyAggInternal {
+      row: NumberingReportBottleRow;
+      freshPack: number;
+      freshQty: number;
+      carryPack: number;
+      carryQty: number;
+      hasDirectActivity: boolean;
+    }
+
     for (const machineNo of MACHINE_NUMBERS) {
       const baseList = numberingGroupsByMachine.get(machineNo) ?? [];
-      const rowMap = new Map<string, NumberingReportBottleRow>();
-      const orderedRows: NumberingReportBottleRow[] = [];
-      /** Defect names collected per bottle row so the new Defect column can show them. */
+      const rowMap = new Map<string, DailyAggInternal>();
+      const orderedEntries: DailyAggInternal[] = [];
       const rowDefectLists = new Map<string, string[]>();
 
       const sortedBases = [...baseList].sort((a, b) => {
         const shiftDiff = (a.shift || 99) - (b.shift || 99);
         if (shiftDiff !== 0) return shiftDiff;
-        return a.jobName.localeCompare(b.jobName);
+        const nameDiff = a.jobName.localeCompare(b.jobName);
+        if (nameDiff !== 0) return nameDiff;
+        return a.jobId.localeCompare(b.jobId);
       });
       const reportMs = normalizedDateMs(reportDate);
 
       for (const base of sortedBases) {
         const productionMs = normalizedDateMs(base.productionDate);
-        // A job cannot appear before its production date.
         if (reportMs !== null && productionMs !== null && productionMs > reportMs) continue;
 
         const isFresh = matchesDateRange(base.productionDate, reportDate, reportDate);
@@ -6989,47 +7062,71 @@ export const ResortingModule: React.FC = () => {
         const sessionsToday = base.isZero
           ? []
           : sessions.filter((s) => matchesDateRange(s.sessionDate, reportDate, reportDate));
+        const sessionsBefore = base.isZero
+          ? []
+          : sessions.filter((s) => {
+              if (matchesDateRange(s.sessionDate, reportDate, reportDate)) return false;
+              const sessionMs = normalizedDateMs(s.sessionDate);
+              return reportMs !== null && sessionMs !== null && sessionMs < reportMs;
+            });
 
-        if (!isFresh && sessionsToday.length === 0) continue;
+        let carriedPacks = base.packs;
+        for (const s of sessionsBefore) {
+          carriedPacks = Math.max(0, s.openingPacks - s.okQty - s.rejected);
+        }
+
+        const hasCarryBalance = dailyMode && !isFresh && carriedPacks > 0 && productionMs !== null;
+        if (!isFresh && sessionsToday.length === 0 && !hasCarryBalance) continue;
 
         const openingPacksForDay = sessionsToday.length > 0
           ? sessionsToday[0].openingPacks
-          : base.packs;
-        const distinctActivityDates = new Set(
-          [base.productionDate, ...sessions.map((session) => session.sessionDate)].filter(Boolean)
-        );
-        const showOpeningBalance =
-          !isFresh || distinctActivityDates.size > 1 || sessions.length > 1;
+          : (isFresh ? base.packs : carriedPacks);
 
-        const bottleName = base.jobName || '';
+        const rawBottleName = base.jobName || '';
         const pcsPerPack = base.pcsPerPack || 0;
-        const rowKey = `${bottleName.toLowerCase()}|${pcsPerPack}`;
-        let agg = rowMap.get(rowKey);
-        if (!agg) {
-          agg = {
-            key: rowKey,
-            bottleName,
-            pcsPerPack,
-            defect: '',
-            shift1Pack: 0,
-            shift1Qty: 0,
-            shift2Pack: 0,
-            shift2Qty: 0,
-            shift3Pack: 0,
-            shift3Qty: 0,
-            totalQty: 0,
-            prevBalanceQty: 0,
-            todayOkPack: 0,
-            todayOkQty: 0,
-            todayRejPack: 0,
-            todayRejQty: 0,
-            openingBalancePack: 0,
-            completedPack: 0,
-            rejPct: null,
-            cummBalanceQty: 0,
+        const displayJobId = jobIdForDisplay({ jobId: base.jobId, bottleName: rawBottleName });
+        const displayBottleName = bottleNameWithJobId({ jobId: base.jobId, bottleName: rawBottleName });
+        const rowKey = `${rawBottleName.toLowerCase()}|${displayJobId.toLowerCase()}|${pcsPerPack}`;
+        let entry = rowMap.get(rowKey);
+        if (!entry) {
+          entry = {
+            row: {
+              key: rowKey,
+              bottleName: displayBottleName,
+              pcsPerPack,
+              defect: '',
+              openingBalancePack: 0,
+              openingBalanceQty: 0,
+              shift1Pack: 0,
+              shift1Qty: 0,
+              shift2Pack: 0,
+              shift2Qty: 0,
+              shift3Pack: 0,
+              shift3Qty: 0,
+              totalPack: 0,
+              totalQty: 0,
+              prevBalancePack: 0,
+              prevBalanceQty: 0,
+              todayOkPack: 0,
+              todayOkQty: 0,
+              todayRejPack: 0,
+              todayRejQty: 0,
+              completedPack: 0,
+              rejPct: null,
+              cummBalanceQty: 0,
+            },
+            freshPack: 0,
+            freshQty: 0,
+            carryPack: 0,
+            carryQty: 0,
+            hasDirectActivity: false,
           };
-          rowMap.set(rowKey, agg);
-          orderedRows.push(agg);
+          rowMap.set(rowKey, entry);
+          orderedEntries.push(entry);
+        }
+        const agg = entry.row;
+        if (isFresh || sessionsToday.length > 0) {
+          entry.hasDirectActivity = true;
         }
 
         if (isFresh && !base.isZero) {
@@ -7043,15 +7140,13 @@ export const ResortingModule: React.FC = () => {
             agg.shift3Pack += base.packs;
             agg.shift3Qty += base.qty;
           }
-          agg.totalQty += base.qty;
+          entry.freshPack += base.packs;
+          entry.freshQty += base.qty;
         }
 
-        // Carried-forward quantity in bottles; opening cartons entering the day.
-        if (!isFresh) {
-          agg.prevBalanceQty += openingPacksForDay * pcsPerPack;
-        }
-        if (showOpeningBalance) {
-          agg.openingBalancePack += openingPacksForDay;
+        if (!isFresh && !base.isZero && carriedPacks > 0) {
+          entry.carryPack += openingPacksForDay;
+          entry.carryQty += openingPacksForDay * pcsPerPack;
         }
 
         if (base.reason && !base.isZero) {
@@ -7070,14 +7165,22 @@ export const ResortingModule: React.FC = () => {
         }
       }
 
-      for (const agg of orderedRows) {
+      const orderedRows: NumberingReportBottleRow[] = [];
+      for (const entry of orderedEntries) {
+        if (dailyMode && !entry.hasDirectActivity) continue;
+        const agg = entry.row;
         agg.defect = dedupe(rowDefectLists.get(agg.key) ?? []);
+        agg.openingBalancePack = entry.freshPack;
+        agg.openingBalanceQty = entry.freshQty;
+        agg.prevBalancePack = entry.carryPack;
+        agg.prevBalanceQty = entry.carryQty;
+        agg.totalPack = entry.freshPack + entry.carryPack;
+        agg.totalQty = entry.freshQty + entry.carryQty;
         const sortedQty = agg.todayOkQty + agg.todayRejQty;
         agg.rejPct = sortedQty > 0 ? (agg.todayRejQty / sortedQty) * 100 : null;
-        agg.cummBalanceQty = Math.max(
-          0,
-          agg.totalQty + agg.prevBalanceQty - agg.todayOkQty - agg.todayRejQty
-        );
+        agg.cummBalanceQty = Math.max(0, agg.totalQty - agg.todayOkQty - agg.todayRejQty);
+
+        orderedRows.push(agg);
 
         totals.shift1Pack += agg.shift1Pack;
         totals.shift1Qty += agg.shift1Qty;
@@ -7085,13 +7188,16 @@ export const ResortingModule: React.FC = () => {
         totals.shift2Qty += agg.shift2Qty;
         totals.shift3Pack += agg.shift3Pack;
         totals.shift3Qty += agg.shift3Qty;
+        totals.totalPack += agg.totalPack;
         totals.totalQty += agg.totalQty;
+        totals.prevBalancePack += agg.prevBalancePack;
         totals.prevBalanceQty += agg.prevBalanceQty;
         totals.todayOkPack += agg.todayOkPack;
         totals.todayOkQty += agg.todayOkQty;
         totals.todayRejPack += agg.todayRejPack;
         totals.todayRejQty += agg.todayRejQty;
         totals.openingBalancePack += agg.openingBalancePack;
+        totals.openingBalanceQty += agg.openingBalanceQty;
         totals.completedPack += agg.completedPack;
         totals.cummBalanceQty += agg.cummBalanceQty;
       }
@@ -8349,17 +8455,29 @@ export const ResortingModule: React.FC = () => {
             }
           } else {
             sheet.addRow([
-              'M/c.', 'Bottle Name', 'Pcs / pack', 'Defect', 'Opening balance',
-              'Total Qty.', 'Previous Balance Qty.', 'Today OK Pack', 'Today OK Qty',
-              'Today Rej. Pack', 'Today Rej. Qty', 'Completed', '%', 'Cumm. Balance Qty.',
+              'M/c.', 'Bottle Name', 'Pcs / pack', 'Defect',
+              'Opening balance', '', 'Previous Balance Qty.', '', 'Total Qty.', '',
+              'Today OK Pack', 'Today OK Qty', 'Today Rej. Pack', 'Today Rej. Qty',
+              'Completed', '%', 'Cumm. Balance Qty.',
             ]);
-            sheet.getRow(3).height = 22;
-            for (let c = 1; c <= colCount; c += 1) {
-              const cell = sheet.getCell(3, c);
-              cell.font = { bold: true, size: 9.5, name: 'Calibri' };
-              cell.fill = headerFill;
-              cell.border = border;
-              cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+            sheet.addRow([
+              '', '', '', '',
+              'cartons', 'bottles', 'cartons', 'bottles', 'cartons', 'bottles',
+              '', '', '', '', '', '', '',
+            ]);
+            [1, 2, 3, 4, 11, 12, 13, 14, 15, 16, 17].forEach((c) => sheet.mergeCells(3, c, 4, c));
+            sheet.mergeCells(3, 5, 3, 6);
+            sheet.mergeCells(3, 7, 3, 8);
+            sheet.mergeCells(3, 9, 3, 10);
+            for (let r = 3; r <= 4; r += 1) {
+              sheet.getRow(r).height = 20;
+              for (let c = 1; c <= colCount; c += 1) {
+                const cell = sheet.getCell(r, c);
+                cell.font = { bold: true, size: 9.5, name: 'Calibri' };
+                cell.fill = headerFill;
+                cell.border = border;
+                cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+              }
             }
           }
 
@@ -8409,9 +8527,16 @@ export const ResortingModule: React.FC = () => {
                     ]
                     : []),
                   row.defect || '',
-                  ...(showShifts ? [] : [numOrEmpty(row.openingBalancePack)]),
-                  numOrEmpty(row.totalQty),
-                  numOrEmpty(row.prevBalanceQty),
+                  ...(showShifts
+                    ? [numOrEmpty(row.totalQty), numOrEmpty(row.prevBalanceQty)]
+                    : [
+                      numOrEmpty(row.openingBalancePack),
+                      numOrEmpty(row.openingBalanceQty),
+                      row.prevBalancePack > 0 || row.prevBalanceQty > 0 ? numOrEmpty(row.prevBalancePack) : '',
+                      row.prevBalancePack > 0 || row.prevBalanceQty > 0 ? numOrEmpty(row.prevBalanceQty) : '',
+                      numOrEmpty(row.totalPack),
+                      numOrEmpty(row.totalQty),
+                    ]),
                   numOrEmpty(row.todayOkPack),
                   numOrEmpty(row.todayOkQty),
                   numOrEmpty(row.todayRejPack),
@@ -8462,8 +8587,16 @@ export const ResortingModule: React.FC = () => {
               ]
               : []),
             '',
-            ...(showShifts ? [] : [t.openingBalancePack]),
-            t.totalQty, t.prevBalanceQty,
+            ...(showShifts
+              ? [t.totalQty, t.prevBalanceQty]
+              : [
+                t.openingBalancePack,
+                t.openingBalanceQty,
+                t.prevBalancePack,
+                t.prevBalanceQty,
+                t.totalPack,
+                t.totalQty,
+              ]),
             t.todayOkPack, t.todayOkQty,
             t.todayRejPack, t.todayRejQty,
             ...(showShifts ? [] : [t.completedPack]),
@@ -8501,14 +8634,14 @@ export const ResortingModule: React.FC = () => {
               { width: 7 }, { width: 11 },
             ]
             : [
-              { width: 5 }, { width: 22 }, { width: 8 }, { width: 24 },
-              { width: 11 }, { width: 9 }, { width: 11 }, { width: 9 },
-              { width: 10 }, { width: 9 }, { width: 10 }, { width: 10 },
-              { width: 7 }, { width: 12 },
+              { width: 5 }, { width: 22 }, { width: 8 }, { width: 22 },
+              { width: 9 }, { width: 10 }, { width: 9 }, { width: 10 },
+              { width: 9 }, { width: 10 }, { width: 9 }, { width: 10 },
+              { width: 9 }, { width: 10 }, { width: 10 }, { width: 7 }, { width: 12 },
             ];
           sheet.pageSetup = {
             orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0,
-            paperSize: 9, printTitlesRow: showShifts ? '3:5' : '3:3',
+            paperSize: 9, printTitlesRow: showShifts ? '3:5' : '3:4',
             margins: { left: 0.2, right: 0.2, top: 0.3, bottom: 0.3, header: 0.1, footer: 0.1 },
           };
           sheet.properties.pageSetUpPr = { fitToPage: true };
@@ -9554,7 +9687,7 @@ export const ResortingModule: React.FC = () => {
                   onProgressChange={handleDisplayProgressChange}
                   {...datePickerProps}
                   emptyMessage="No SQC records match the selected filters."
-                  groupByMachine={statusFilter !== 'all'}
+                  groupByMachine={statusFilter === 'pending'}
                   pendingDateDefault={statusFilter === 'pending'}
                 />
               )}
@@ -9573,7 +9706,7 @@ export const ResortingModule: React.FC = () => {
                   {...datePickerProps}
                   emptyMessage="No QC HOLD records match the selected filters."
                   note="Note : Amber colour of the bottle is within specification."
-                  groupByMachine={statusFilter !== 'all'}
+                  groupByMachine={statusFilter === 'pending'}
                   pendingDateDefault={statusFilter === 'pending'}
                 />
               )}
@@ -9593,7 +9726,7 @@ export const ResortingModule: React.FC = () => {
                       onProgressChange={handleDisplayProgressChange}
                       {...datePickerProps}
                       emptyMessage="No NUMBERING records match the selected filters."
-                      groupByMachine={statusFilter !== 'all'}
+                      groupByMachine={statusFilter === 'pending'}
                       pendingDateDefault={statusFilter === 'pending'}
                     />
                   </div>
@@ -9603,11 +9736,13 @@ export const ResortingModule: React.FC = () => {
                         allDetailRows.filter((row) => row.kind === 'numbering' && savedFinalBalanceFor(row) > 0)
                       );
                       const completedView = buildReportView(
-                        allDetailRows.filter((row) =>
-                          row.kind === 'numbering'
-                          && savedFinalBalanceFor(row) === 0
-                          && reportMatchesResortingRange(row)
-                        )
+                        allDetailRows
+                          .filter((row) =>
+                            row.kind === 'numbering'
+                            && savedFinalBalanceFor(row) === 0
+                            && reportMatchesResortingRange(row)
+                          )
+                          .sort(compareAllDataReportRows)
                       );
                       return (
                         <>
@@ -9639,6 +9774,7 @@ export const ResortingModule: React.FC = () => {
                             onProgressChange={handleDisplayProgressChange}
                             {...datePickerProps}
                             emptyMessage="No completed NUMBERING records match the selected date range."
+                            groupByMachine={false}
                           />
                         </>
                       );
