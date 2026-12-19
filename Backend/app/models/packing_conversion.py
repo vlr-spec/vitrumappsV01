@@ -40,19 +40,17 @@ class PackingConversionHeader(Base):
 
     id = Column(_autoinc_bigint(), primary_key=True, index=True)
     entry_date = Column(Date, nullable=False)
-    batch_id = Column(String(64), nullable=False)
+    batch_id = Column(String(64), nullable=True)
     bottle_id = Column(
         Integer,
         ForeignKey(production_fk("bottle_master.bottle_id")),
         nullable=False,
     )
     pack_size = Column(Integer, nullable=False)
-    pack_type = Column(String(32), nullable=False)
+    pack_type = Column(String(32), nullable=True)
     cartons = Column(Integer, nullable=False)
     source_bottles = Column(Integer, Computed("pack_size * cartons"), nullable=True)
     status = Column(String(16), nullable=False, default="pending")
-    created_by = Column(BigInteger, nullable=True)
-    updated_by = Column(BigInteger, nullable=True)
     created_at = Column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

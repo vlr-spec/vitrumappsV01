@@ -42,13 +42,6 @@ def _iso_value(value) -> Optional[str]:
     return str(value)
 
 
-def _user_bigint_id(current_user: AuthUser) -> Optional[int]:
-    raw = (current_user.employee_id or "").strip()
-    if raw and (raw.isdigit() or (raw.startswith("-") and raw[1:].isdigit())):
-        return int(raw)
-    return None
-
-
 def _compute_waterfall_legs(
     source_bottles: int, leg_rows: List[dict]
 ) -> Tuple[List[PackingConversionLegResponse], int]:
@@ -72,7 +65,7 @@ def _compute_waterfall_legs(
                 header_id=int(row["header_id"]),
                 leg_order=int(row["leg_order"]),
                 repack_size=int(row["repack_size"]),
-                repack_type=str(row["repack_type"]),
+                repack_type=str(row["repack_type"] or ""),
                 repack_cartons=int(row["repack_cartons"]),
                 repack_bottles=int(row["repack_bottles"]),
                 ok_bottles=ok_b,
@@ -103,16 +96,16 @@ def _build_detail_response(
     return PackingConversionResponse(
         id=int(header_row["id"]),
         entry_date=_iso_value(header_row["entry_date"]) or "",
-        batch_id=str(header_row["batch_id"]),
+        batch_id=str(header_row["batch_id"] or ""),
         bottle_id=int(header_row["bottle_id"]),
         bottle_name=bottle_name,
         pack_size=int(header_row["pack_size"]),
-        pack_type=str(header_row["pack_type"]),
+        pack_type=str(header_row["pack_type"] or ""),
         cartons=int(header_row["cartons"]),
         source_bottles=source_bottles,
         status=str(header_row["status"]),
-        created_by=int(header_row["created_by"]) if header_row["created_by"] is not None else None,
-        updated_by=int(header_row["updated_by"]) if header_row["updated_by"] is not None else None,
+        created_by=None,
+        updated_by=None,
         created_at=_iso_value(header_row["created_at"]),
         updated_at=_iso_value(header_row["updated_at"]),
         leg_count=len(legs),
@@ -257,7 +250,6 @@ def create_conversion(
             detail=f"Invalid bottle_id '{header_data['bottle_id']}': not found in production.bottle_master.",
         )
 
-    user_num_id = _user_bigint_id(current_user)
     try:
         header_row = repo.insert_header(
             db,
@@ -268,8 +260,6 @@ def create_conversion(
             pack_type=header_data["pack_type"],
             cartons=header_data["cartons"],
             status_value=header_data["status"],
-            created_by=user_num_id,
-            updated_by=user_num_id,
         )
         header_id = int(header_row["id"])
         leg_rows = [
@@ -377,7 +367,6 @@ def update_conversion(
     # Compact/preserve leg_order cleanly as 1..N when legs are omitted or reordered.
     resolved_legs = resolve_leg_orders(validated_legs, compact=True)
     legs_to_delete = [leg_id for leg_id in existing_leg_map if leg_id not in seen_leg_ids]
-    user_num_id = _user_bigint_id(current_user)
 
     try:
         updated_header = repo.update_header(
@@ -390,7 +379,6 @@ def update_conversion(
             pack_type=header_data["pack_type"],
             cartons=header_data["cartons"],
             status_value=header_data["status"],
-            updated_by=user_num_id,
         )
         if not updated_header:
             raise HTTPException(status_code=404, detail="Packing conversion not found.")
@@ -486,7 +474,6 @@ def append_leg(
         label="leg",
     )
 
-    user_num_id = _user_bigint_id(current_user)
     try:
         assigned_order = (
             leg_data["leg_order"]
@@ -504,7 +491,7 @@ def append_leg(
             rejected_bottles=leg_data["rejected_bottles"],
             remark=leg_data["remark"],
         )
-        repo.touch_header_audit(db, conversion_id=conversion_id, updated_by=user_num_id)
+        repo.touch_header_audit(db, conversion_id=conversion_id)
         db.add(
             AuditLog(
                 user_id=current_user.employee_id,
@@ -542,7 +529,6 @@ def delete_leg(
     if not existing_header:
         raise HTTPException(status_code=404, detail="Packing conversion not found.")
 
-    user_num_id = _user_bigint_id(current_user)
     try:
         deleted_id = repo.delete_single_leg(db, conversion_id, leg_id)
         if deleted_id is None:
@@ -551,7 +537,7 @@ def delete_leg(
                 detail=f"Leg {leg_id} not found for packing conversion {conversion_id}.",
             )
         compacted_rows = repo.compact_leg_orders(db, conversion_id)
-        repo.touch_header_audit(db, conversion_id=conversion_id, updated_by=user_num_id)
+        repo.touch_header_audit(db, conversion_id=conversion_id)
         db.add(
             AuditLog(
                 user_id=current_user.employee_id,
@@ -599,13 +585,11 @@ def update_status(
         target_status, legs, int(existing_header["source_bottles"])
     )
 
-    user_num_id = _user_bigint_id(current_user)
     try:
         updated_header = repo.update_header_status(
             db,
             conversion_id=conversion_id,
             status_value=target_status,
-            updated_by=user_num_id,
         )
         if not updated_header:
             raise HTTPException(status_code=404, detail="Packing conversion not found.")

@@ -28,6 +28,46 @@ import {
   type DefectGroup,
 } from '../../utils/defectCategories';
 
+import {
+  MACHINE_NUMBERS,
+  MachineNo,
+  ResortingKind,
+  ROMAN_SHIFT,
+  asNum,
+  asText,
+  blankOr,
+  dedupe,
+  dedupeById,
+  isPersistedInputRow,
+  toDisplayDate,
+  isValidIso,
+  localIsoDate,
+  todayIsoDate,
+  normalizeIsoDate,
+  parseLocalDayParts,
+  localDayStart,
+  localDayEnd,
+  matchesDateRange,
+  normalizedDateMs,
+  shiftIsoByDays,
+  MergedGroupRow,
+  QcHoldGroupRow,
+  ResortingDetailRow,
+  ProgressSnapshot,
+  ChildProgressState,
+  InputContinuationState,
+  detailRowFromSqcGroup,
+  detailRowFromQcGroup,
+  detailRowFromNumberingGroup,
+  jobIdForDisplay,
+  bottleNameWithJobId,
+  DefectTags,
+  ReportSubTab,
+  ResortingReportsSection,
+  useResortingReportsData,
+  exportResortingReportToExcel,
+} from './Reports';
+
 /**
  * Resorting Module — classic, print-friendly SQC / QC HOLD / NUMBERING sheets.
  *
@@ -37,9 +77,6 @@ import {
  * every pending entry across all dates. All progress is tracked in packs.
  */
 
-const MACHINE_NUMBERS = [1, 2, 3, 4] as const;
-type MachineNo = (typeof MACHINE_NUMBERS)[number];
-type ResortingKind = 'sqc' | 'qc' | 'numbering';
 type CategoryKind =
   | ResortingKind
   | 'pdi'
@@ -60,15 +97,6 @@ const INPUT_SHEET_ID_PREFIX: Record<InputSheetKind, string> = {
   repacking: 'rep-',
   rfc: 'rfc-',
 };
-
-/** Progress/date entered on one linked input-sheet continuation row. */
-interface InputContinuationState {
-  dbId?: number | string;
-  date: string;
-  okQty: number;
-  rejected: number;
-  remarks: string;
-}
 
 /**
  * Defect picker popover, matching the SQC / QC HOLD sheet interaction.
@@ -538,8 +566,6 @@ const continuationSnapshot = (
   kind: InputSheetKind
 ): string => JSON.stringify(continuationRowsForKind(all, kind));
 
-const ROMAN_SHIFT: Record<number, string> = { 1: 'I', 2: 'II', 3: 'III' };
-
 /** Status filter starts on Pending; the UI toggle can switch to Completed. */
 type StatusFilter = 'pending' | 'completed' | 'all';
 /** Independent screen pagination for the three left-hand resorting logs. */
@@ -556,16 +582,6 @@ const matchesStatus = (balance: number, status: StatusFilter): boolean =>
 const pageSlice = <T,>(rows: T[], page: number): T[] =>
   rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 const pageTotal = (rowCount: number): number => Math.max(1, Math.ceil(rowCount / PAGE_SIZE));
-
-/** Keep the first occurrence of each record id without mutating the source. */
-const dedupeById = <T extends { id: string }>(rows: T[]): T[] => {
-  const seen = new Set<string>();
-  return rows.filter((row) => {
-    if (seen.has(row.id)) return false;
-    seen.add(row.id);
-    return true;
-  });
-};
 
 /** Keep the first occurrence of each kind + source key without mutating. */
 const dedupeReportRows = <T extends { kind: string; sourceKey: string }>(rows: T[]): T[] => {
@@ -610,8 +626,8 @@ const DETAIL_TABLE_COLUMNS: DetailColumn[] = [
   { label: 'Date', width: '6%' },
   { label: 'Shift', width: '3.5%' },
   { label: 'Lot', width: '3%' },
-  { label: 'Pack Size', width: '3.8%' },
   { label: 'Pack Type', width: '3.8%' },
+  { label: 'Pack Size', width: '3.8%' },
   { label: 'Cartons', width: '4%' },
   { label: 'Bottles', width: '4.5%' },
   { label: 'Defects', width: '11.75%' },
@@ -639,8 +655,8 @@ const EXPORT_COLUMN_WIDTHS: Record<string, number> = {
   'Bottle Name': 18,
   Shift: 8,
   Lot: 8,
-  'Pack Size': 9,
   'Pack Type': 10,
+  'Pack Size': 9,
   Cartons: 9,
   Bottles: 10,
   Defects: 30,
@@ -659,8 +675,8 @@ const PDI_TABLE_COLUMNS: DetailColumn[] = [
   { label: 'Date', width: '110px' },
   { label: 'Batch ID', width: '105px' },
   { label: 'Bottle Name', width: '150px' },
-  { label: 'Pack Size', width: '58px' },
   { label: 'Pack Type', width: '62px' },
+  { label: 'Pack Size', width: '58px' },
   { label: 'Cartons', width: '65px' },
   { label: 'Bottles', width: '75px' },
   { label: 'Defects', width: '240px' },
@@ -677,8 +693,8 @@ const PACKING_CONVERSION_TABLE_COLUMNS: DetailColumn[] = [
   { label: 'Date', width: '115px' },
   { label: 'Batch ID', width: '110px' },
   { label: 'Bottle Name', width: '160px' },
-  { label: 'Pack Size', width: '58px' },
   { label: 'Pack Type', width: '62px' },
+  { label: 'Pack Size', width: '58px' },
   { label: 'Cartons', width: '70px' },
   { label: 'Bottles', width: '80px' },
   { label: '', width: '58px' },
@@ -697,8 +713,8 @@ const RFC_TABLE_COLUMNS: DetailColumn[] = [
   { label: 'Date', width: '125px' },
   { label: 'Batch ID', width: '120px' },
   { label: 'Bottle Name', width: '180px' },
-  { label: 'Pack Size', width: '58px' },
   { label: 'Pack Type', width: '62px' },
+  { label: 'Pack Size', width: '58px' },
   { label: 'Cartons', width: '80px' },
   { label: 'Bottles', width: '85px' },
   { label: 'Defects', width: '240px' },
@@ -715,8 +731,8 @@ const REPACKING_TABLE_COLUMNS: DetailColumn[] = [
   { label: 'Date', width: '125px' },
   { label: 'Batch ID', width: '120px' },
   { label: 'Bottle Name', width: '180px' },
-  { label: 'Pack Size', width: '58px' },
   { label: 'Pack Type', width: '62px' },
+  { label: 'Pack Size', width: '58px' },
   { label: 'Cartons', width: '80px' },
   { label: 'Bottles', width: '85px' },
   { label: 'Resorting Date', width: '135px' },
@@ -732,19 +748,7 @@ const inputSheetMinWidth = (columns: DetailColumn[], showDeleteColumn = false): 
   columns.reduce((total, column) => total + (parseInt(column.width, 10) || 0), 0) +
   (showDeleteColumn ? 36 : 0);
 
-/** YYYY-MM-DD → DD.MM.YYYY (the format printed in the SQC / QC HOLD header). */
-const toDisplayDate = (iso: string): string => {
-  const [y, m, d] = iso.split('-');
-  return `${d || '00'}.${m || '00'}.${y || '0000'}`;
-};
-const isValidIso = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s);
-
 // ─── Small value helpers ────────────────────────────────────────────────────
-const asNum = (v: unknown): number => {
-  const n = typeof v === 'number' ? v : Number(v);
-  return Number.isFinite(n) ? n : 0;
-};
-const asText = (v: unknown): string => (v == null ? '' : String(v).trim());
 /** Bottles = Pack Size × Cartons; blank until both inputs have a value. */
 const autoBottlesFor = (packSize: string, cartons: string): string => {
   if (packSize.trim() === '' || cartons.trim() === '') return '';
@@ -779,9 +783,40 @@ const clampCartonSplit = (
 const packTypeOf = (entry: RepackingEntry): string =>
   asText(entry.pack_type) ||
   asText((entry as RepackingEntry & { packing_type?: unknown }).packing_type);
+const asArray = <T,>(value: unknown): T[] => {
+  if (Array.isArray(value)) return value as T[];
+  if (!value || typeof value !== 'object') return [];
+  const obj = value as Record<string, unknown>;
+  for (const key of ['items', 'rows', 'data', 'records', 'results']) {
+    const candidate = obj[key];
+    if (Array.isArray(candidate)) return candidate as T[];
+    if (candidate && typeof candidate === 'object') {
+      const nested = candidate as Record<string, unknown>;
+      for (const innerKey of ['items', 'rows', 'records', 'results']) {
+        if (Array.isArray(nested[innerKey])) return nested[innerKey] as T[];
+      }
+    }
+  }
+  return [];
+};
+
+const errorMessageOf = (err: unknown, fallback: string): string =>
+  err instanceof Error && err.message.trim() ? err.message.trim() : fallback;
+
+const stripPcsFromSourceKey = (sourceKey: string): string | null => {
+  const parts = sourceKey.split('|');
+  if (parts.length !== 10) return null;
+  return [
+    parts[0], parts[1], parts[2], parts[3], parts[4], parts[5],
+    parts[7], parts[8], parts[9],
+  ].join('|');
+};
+
 /** Entry date for the new Date column; blank when a legacy row has no date. */
-const formatEntryDate = (iso: string): string =>
-  isValidIso(iso) ? toDisplayDate(iso) : asText(iso);
+const formatEntryDate = (iso: string): string => {
+  const normalized = normalizeIsoDate(iso);
+  return normalized ? toDisplayDate(normalized) : asText(iso);
+};
 
 /**
  * Packing Conversion is bottle-based: repack cartons are converted into
@@ -842,10 +877,6 @@ const todayDisplayDate = (): string => {
   const now = new Date();
   return `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()}`;
 };
-/** Local calendar day as YYYY-MM-DD for the date inputs and range matching. */
-const localIsoDate = (date: Date): string =>
-  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-const todayIsoDate = (): string => localIsoDate(new Date());
 const isoDateDaysAgo = (days: number): string => {
   const date = new Date();
   date.setDate(date.getDate() - days);
@@ -869,79 +900,6 @@ const defaultAllDataFilters = (): AllDataHeaderFilters => ({
   mould: '',
   section: '',
 });
-/** Parsed calendar day, kept as parts so local time can be applied later. */
-interface LocalDayParts {
-  year: number;
-  month: number;
-  day: number;
-}
-
-/**
- * Accepts every date format this module deals with:
- *   YYYY-MM-DD (date inputs / DB values), DD.MM.YYYY (printed Resorting Date)
- *   and DD-MM-YYYY (From / To picker values). Returns null when unusable.
- */
-const parseLocalDayParts = (value: string): LocalDayParts | null => {
-  const raw = asText(value);
-  if (!raw) return null;
-  let year = 0;
-  let month = 0;
-  let day = 0;
-  const iso = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/.exec(raw);
-  if (iso) {
-    year = Number(iso[1]);
-    month = Number(iso[2]);
-    day = Number(iso[3]);
-  } else {
-    const dayFirst = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/.exec(raw);
-    if (!dayFirst) return null;
-    day = Number(dayFirst[1]);
-    month = Number(dayFirst[2]);
-    year = Number(dayFirst[3]);
-  }
-  // Reject impossible calendar days such as 31.02 instead of silently rolling.
-  const probe = new Date(year, month - 1, day, 0, 0, 0, 0);
-  if (
-    probe.getFullYear() !== year ||
-    probe.getMonth() !== month - 1 ||
-    probe.getDate() !== day
-  ) {
-    return null;
-  }
-  return { year, month, day };
-};
-
-/** Local 00:00:00.000 for the day (the From boundary). */
-const localDayStart = (parts: LocalDayParts): number =>
-  new Date(parts.year, parts.month - 1, parts.day, 0, 0, 0, 0).getTime();
-
-/** Local 23:59:59.999 for the day, so every entry on the To date matches. */
-const localDayEnd = (parts: LocalDayParts): number =>
-  new Date(parts.year, parts.month - 1, parts.day, 23, 59, 59, 999).getTime();
-
-/**
- * Inclusive day-range comparison. The entry date is normalized to local
- * midnight regardless of its display format; From is the start of its day and
- * To is the very end of its day, so a row on the To date always matches.
- * Blank bounds leave that side unfiltered.
- */
-const matchesDateRange = (value: string, from: string, to: string): boolean => {
-  if (!from && !to) return true;
-  const entry = parseLocalDayParts(value);
-  if (!entry) return false;
-  const entryTs = localDayStart(entry);
-  const fromParts = parseLocalDayParts(from);
-  if (from && fromParts && entryTs < localDayStart(fromParts)) return false;
-  const toParts = parseLocalDayParts(to);
-  if (to && toParts && entryTs > localDayEnd(toParts)) return false;
-  return true;
-};
-
-/** Normalized local midnight timestamp for sorting; null when missing/invalid. */
-const normalizedDateMs = (value: string): number | null => {
-  const parts = parseLocalDayParts(value);
-  return parts ? localDayStart(parts) : null;
-};
 
 /** Compare two dates newest-first by normalized calendar day (invalid/blank last). */
 const compareNormalizedDatesDesc = (aDate: string, bDate: string): number => {
@@ -954,16 +912,73 @@ const compareNormalizedDatesDesc = (aDate: string, bDate: string): number => {
 };
 
 const compareAllDataReportRows = (
-  a: { productionDate: string; shift: number; jobId: string; sourceKey: string },
-  b: { productionDate: string; shift: number; jobId: string; sourceKey: string }
+  a: {
+    productionDate: string;
+    bottleName: string;
+    shift: number;
+    packType: string;
+    pcsPerPack: number;
+    jobId: string;
+    sourceKey: string;
+  },
+  b: {
+    productionDate: string;
+    bottleName: string;
+    shift: number;
+    packType: string;
+    pcsPerPack: number;
+    jobId: string;
+    sourceKey: string;
+  }
 ): number => {
   const dateCmp = compareNormalizedDatesDesc(a.productionDate, b.productionDate);
   if (dateCmp !== 0) return dateCmp;
   const shiftCmp = (a.shift || 0) - (b.shift || 0);
   if (shiftCmp !== 0) return shiftCmp;
+  const bottleCmp = a.bottleName.localeCompare(b.bottleName, undefined, { sensitivity: 'base' });
+  if (bottleCmp !== 0) return bottleCmp;
+  const packTypeCmp = a.packType.localeCompare(b.packType, undefined, { sensitivity: 'base' });
+  if (packTypeCmp !== 0) return packTypeCmp;
+  const pcsCmp = (b.pcsPerPack || 0) - (a.pcsPerPack || 0);
+  if (pcsCmp !== 0) return pcsCmp;
   const idCmp = a.jobId.localeCompare(b.jobId);
   if (idCmp !== 0) return idCmp;
   return a.sourceKey.localeCompare(b.sourceKey);
+};
+
+const compareDetailDisplayOrder = (
+  a: {
+    productionDate: string;
+    bottleName: string;
+    shift: number;
+    packType: string;
+    pcsPerPack: number;
+    baseSourceKey: string;
+    depth: number;
+  },
+  b: {
+    productionDate: string;
+    bottleName: string;
+    shift: number;
+    packType: string;
+    pcsPerPack: number;
+    baseSourceKey: string;
+    depth: number;
+  }
+): number => {
+  const dateCmp = compareNormalizedDatesDesc(a.productionDate, b.productionDate);
+  if (dateCmp !== 0) return dateCmp;
+  const bottleCmp = a.bottleName.localeCompare(b.bottleName, undefined, { sensitivity: 'base' });
+  if (bottleCmp !== 0) return bottleCmp;
+  const shiftCmp = (a.shift || 0) - (b.shift || 0);
+  if (shiftCmp !== 0) return shiftCmp;
+  const packTypeCmp = a.packType.localeCompare(b.packType, undefined, { sensitivity: 'base' });
+  if (packTypeCmp !== 0) return packTypeCmp;
+  const pcsCmp = (b.pcsPerPack || 0) - (a.pcsPerPack || 0);
+  if (pcsCmp !== 0) return pcsCmp;
+  const keyCmp = a.baseSourceKey.localeCompare(b.baseSourceKey);
+  if (keyCmp !== 0) return keyCmp;
+  return a.depth - b.depth;
 };
 
 const compareAllDataInputRows = <T extends { id: string; date: string; batchId?: string }>(
@@ -975,19 +990,6 @@ const compareAllDataInputRows = <T extends { id: string; date: string; batchId?:
   const batchCmp = (a.batchId ?? '').localeCompare(b.batchId ?? '');
   if (batchCmp !== 0) return batchCmp;
   return a.id.localeCompare(b.id);
-};
-const dedupe = (values: string[]): string => {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of values) {
-    const v = asText(raw);
-    if (!v) continue;
-    const k = v.toLowerCase();
-    if (seen.has(k)) continue;
-    seen.add(k);
-    out.push(v);
-  }
-  return out.join(', ');
 };
 /** DEFECTS are saved as defect_ids and returned by the backend as names. */
 const defectNamesOf = (entry: RepackingEntry): string[] => {
@@ -1028,58 +1030,6 @@ const isSqcEntry = (entry: RepackingSqcQcHoldEntry): boolean => {
 };
 const entryQty = (entry: RepackingEntry): number =>
   asNum(entry.cartons) * asNum(entry.pcs_per_pack);
-
-// ─── Aggregated report row ──────────────────────────────────────────────────
-interface MergedGroupRow {
-  key: string;
-  /** DB source key: exact merged-row key plus the matrix kind prefix. */
-  sourceKey: string;
-  /** The report date the source entry was saved on (the batch's origin date). */
-  productionDate: string;
-  machineNo: MachineNo;
-  /** First source Job ID for reference only; never part of the grouping key. */
-  jobId: string;
-  jobName: string;
-  shift: number;
-  lotNo: string;
-  pcsPerPack: number;
-  packType: string;
-  packs: number;
-  looseBottles: number;
-  qty: number;
-  reason: string;
-  cav: string;
-  sec: string;
-  remarks: string;
-  /** True for a job/bottle with no cartons or bottles entered (all-zero row). */
-  isZero: boolean;
-}
-
-/** A saved QC HOLD line, kept separate from the SQC "kept aside" sheet. */
-interface QcHoldGroupRow {
-  key: string;
-  /** DB source key: exact merged-row key plus the QC kind prefix. */
-  sourceKey: string;
-  /** The report date the source entry was saved on (the batch's origin date). */
-  productionDate: string;
-  machineNo: MachineNo;
-  /** First source Job ID for reference only; never part of the grouping key. */
-  jobId: string;
-  jobName: string;
-  shift: number;
-  /** String so a genuine lot `0` is preserved. */
-  lotNo: string;
-  pcsPerPack: number;
-  packType: string;
-  packs: number;
-  qty: number;
-  looseBottles: number;
-  mould: string;
-  section: string;
-  defects: string;
-  checker: string;
-  remarks: string;
-}
 
 // ─── Resorting working state — hydrated from and saved to PostgreSQL ──────────
 interface ResortingEntry {
@@ -1146,17 +1096,17 @@ const mergedRowKey = (
   bottleName: string,
   shift: number,
   lotNo: string,
+  pcsPerPack: number,
   packType: string,
   reasonKey: string,
   cavKey: string
 ): string =>
   `${productionDate}|${machineNo}|${bottleName.toLowerCase()}|${shift}|` +
-  `${lotNo.toLowerCase()}|${packType.toLowerCase()}|${reasonKey}|${cavKey}`;
+  `${lotNo.toLowerCase()}|${pcsPerPack}|${packType.toLowerCase()}|${reasonKey}|${cavKey}`;
 
 /**
  * DB identity: the exact merged-row key plus a kind prefix so an
  * SQC row and a QC HOLD row with identical visible values never collide.
- * job_id and pcs_per_pack deliberately do NOT split the row.
  */
 const sqcBatchSourceKey = (
   originDate: string,
@@ -1164,11 +1114,12 @@ const sqcBatchSourceKey = (
   bottleName: string,
   shift: number,
   lotNo: string,
+  pcsPerPack: number,
   packType: string,
   reasonKey: string,
   cavKey: string
 ): string =>
-  `sqc|${mergedRowKey(originDate, machineNo, bottleName, shift, lotNo, packType, reasonKey, cavKey)}`;
+  `sqc|${mergedRowKey(originDate, machineNo, bottleName, shift, lotNo, pcsPerPack, packType, reasonKey, cavKey)}`;
 
 /** Equivalent identity for QC HOLD rows (defects + mould fill Reason + Cav.). */
 const qcBatchSourceKey = (
@@ -1177,11 +1128,12 @@ const qcBatchSourceKey = (
   bottleName: string,
   shift: number,
   lotNo: string,
+  pcsPerPack: number,
   packType: string,
   defectsKey: string,
   mouldKey: string
 ): string =>
-  `qc|${mergedRowKey(originDate, machineNo, bottleName, shift, lotNo, packType, defectsKey, mouldKey)}`;
+  `qc|${mergedRowKey(originDate, machineNo, bottleName, shift, lotNo, pcsPerPack, packType, defectsKey, mouldKey)}`;
 
 /** Equivalent identity for Numbering rows from the Quality Module's tab. */
 const numberingBatchSourceKey = (
@@ -1190,11 +1142,12 @@ const numberingBatchSourceKey = (
   bottleName: string,
   shift: number,
   lotNo: string,
+  pcsPerPack: number,
   packType: string,
   reasonKey: string,
   cavKey: string
 ): string =>
-  `numbering|${mergedRowKey(originDate, machineNo, bottleName, shift, lotNo, packType, reasonKey, cavKey)}`;
+  `numbering|${mergedRowKey(originDate, machineNo, bottleName, shift, lotNo, pcsPerPack, packType, reasonKey, cavKey)}`;
 
 /** Sheet kind carried by the `sqc|...` / `qc|...` / `numbering|...` prefix. */
 const kindFromUiId = (uiId: string): ResortingKind | null => {
@@ -1372,9 +1325,7 @@ const PRM_STYLES = `
 .prm-grid th { font-weight: 700; background: #f8fafc; }
 /* Header cells lock below the toolbar stack. Multi-row report headers get a
    per-row measured offset so title / group / column rows stack without gaps. */
-.prm-grid thead th,
-.prm-num-grid thead th,
-.prm-qaf10-grid thead th {
+.prm-grid thead th {
   position: sticky;
   top: var(--prm-th-top, var(--prm-sticky-th-top, var(--prm-filter-top)));
   z-index: 20;
@@ -1382,10 +1333,6 @@ const PRM_STYLES = `
 }
 .prm-grid--sqc thead th {
   box-shadow: inset 0 -1px 0 #cbd5e1;
-}
-.prm-qaf10-grid thead th,
-.prm-num-grid thead th {
-  box-shadow: inset 0 -1px 0 #000000;
 }
 .prm-grid-group { font-weight: 700; }
 .prm-grid thead tr.prm-grid-group th:first-child { border-top-left-radius: 6px; }
@@ -1589,166 +1536,6 @@ const PRM_STYLES = `
 .prm-pager button:disabled { opacity: 0.45; cursor: not-allowed; }
 .prm-pager-count { color: #64748b; font-weight: 600; white-space: nowrap; }
 
-/* ── QA-F-10 Combined Report View (Report tab only) ──────────────────────── */
-.prm-qaf10-bar {
-  position: sticky;
-  top: var(--prm-filter-top, 124px);
-  z-index: 25;
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-  gap: 8px 16px; margin-bottom: 12px; padding: 8px 12px;
-  border: 1px solid #cbd5e1; border-radius: 8px; background: #f8fafc;
-  box-shadow: -24px 0 0 #ffffff, 24px 0 0 #ffffff, 0 -22px 0 #ffffff, 0 2px 0 #ffffff;
-}
-.prm-qaf10-bar-left { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.prm-qaf10-subtabs {
-  display: inline-flex; overflow: hidden; border: 1px solid #cbd5e1; border-radius: 6px; background: #ffffff;
-  margin-right: 4px;
-}
-.prm-qaf10-subtab {
-  height: 28px; padding: 0 11px; border: 0; background: #ffffff; color: #334155;
-  font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;
-  transition: background-color 0.15s ease, color 0.15s ease;
-}
-.prm-qaf10-subtab + .prm-qaf10-subtab { border-left: 1px solid #cbd5e1; }
-.prm-qaf10-subtab:hover { background: #f1f5f9; }
-.prm-qaf10-subtab--active,
-.prm-qaf10-subtab--active:hover { background: #2563eb; color: #ffffff; }
-.prm-qaf10-bar-label { font-size: 12px; font-weight: 700; color: #1e293b; }
-.prm-qaf10-date-input {
-  height: 28px; padding: 0 8px; border: 1px solid #cbd5e1; border-radius: 6px;
-  background: #ffffff; color: #0f172a; font: inherit; font-size: 12px; font-weight: 600;
-}
-.prm-qaf10-date-input:focus { outline: none; border-color: #2563eb; box-shadow: 0 0 0 1px #2563eb; }
-.prm-qaf10-nav-btn {
-  display: inline-flex; align-items: center; justify-content: center;
-  height: 28px; padding: 0 9px; border: 1px solid #cbd5e1; border-radius: 6px;
-  background: #ffffff; color: #1e293b; font: inherit; font-size: 12px; font-weight: 600;
-  cursor: pointer;
-}
-.prm-qaf10-nav-btn:hover { background: #eff6ff; border-color: #93c5fd; color: #1d4ed8; }
-.prm-qaf10-nav-arrow {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 26px; height: 28px; font-size: 18px; line-height: 1; padding: 0;
-}
-.prm-qaf10-summary { font-size: 11.5px; font-weight: 600; color: #475569; }
-.prm-qaf10-sheet { width: 100%; }
-.prm-qaf10-grid {
-  width: 100%; border-collapse: collapse; table-layout: fixed;
-  font-size: 13px; line-height: 1.25; color: #000000;
-}
-.prm-qaf10-grid th, .prm-qaf10-grid td {
-  border: 1px solid #000000; padding: 4px 5px; text-align: center; vertical-align: middle;
-  overflow: hidden; word-break: break-word; color: #000000;
-}
-.prm-qaf10-grid th { background: #dce6f1; font-weight: 700; }
-.prm-qaf10-grid td { font-weight: 700; }
-.prm-qaf10-title {
-  background: #dce6f1 !important; font-size: 15px; font-weight: 700;
-  letter-spacing: 0.02em; text-align: center !important; padding: 6px 8px !important;
-}
-.prm-qaf10-code {
-  background: #dce6f1 !important; font-size: 13px; font-weight: 700;
-  text-align: center !important; white-space: nowrap;
-}
-.prm-qaf10-subtitle {
-  background: #dce6f1 !important; font-size: 13px; font-weight: 700;
-  text-align: left !important; padding: 4px 8px !important;
-}
-.prm-qaf10-date {
-  background: #dce6f1 !important; font-size: 13px; font-weight: 700;
-  text-align: center !important; white-space: nowrap;
-}
-.prm-qaf10-mc {
-  background: #ffffff !important; font-weight: 700; white-space: nowrap;
-  text-align: center !important;
-}
-.prm-qaf10-grid td.prm-qaf10-name { text-align: left !important; font-weight: 700; padding-left: 7px !important; }
-.prm-qaf10-grid td.prm-qaf10-reason,
-.prm-qaf10-grid td.prm-qaf10-remarks {
-  text-align: left !important; white-space: normal !important;
-  overflow: visible !important; overflow-wrap: anywhere;
-}
-/* Exact 1-row gap between consecutive distinct bottle items within a machine */
-.prm-qaf10-bottle-gap td {
-  height: 22px; padding: 0 !important; background: #ffffff !important;
-}
-/* ~1.5-row gap/separator between machine sections (1, 2, 3, 4) */
-.prm-qaf10-mc-gap td {
-  height: 32px; padding: 0 !important; background: #ffffff !important;
-  border-left: 1px solid #000000 !important;
-  border-right: 1px solid #000000 !important;
-}
-.prm-qaf10-total td {
-  font-weight: 700; background: #f8fafc !important; padding: 5px 6px !important;
-}
-/* ~1.5 rows of blank space separating the SQC total from the QC HOLD header. */
-.prm-qaf10-section-gap td {
-  height: 40px; padding: 0 !important; background: #ffffff !important;
-  border: 0 !important; font-size: 0; line-height: 0;
-}
-/* QC HOLD section separator merged into the SQC table (matches the table header). */
-.prm-qaf10-qchold-banner td {
-  background: #dce6f1 !important; border-color: #000000 !important;
-  color: #000000 !important; font-weight: 700; letter-spacing: 0.14em;
-  text-align: center !important; padding: 5px 6px !important;
-}
-.prm-qaf10-qchold-empty td {
-  text-align: center !important; font-weight: 700; padding: 5px 6px !important;
-}
-.prm-qaf10-note-row td {
-  background: #ffffff !important; font-size: 10.5px; font-weight: 700;
-  text-align: left !important; padding: 5px 8px !important;
-}
-.prm-qaf10-signatures {
-  display: flex; justify-content: space-between; gap: 24px; margin-top: 28px;
-}
-.prm-qaf10-signature {
-  width: 180px; border-top: 1px solid #000000; padding-top: 5px;
-  text-align: center; font-size: 11.5px; font-weight: 700; color: #000000;
-}
-.prm-qaf10-cc { margin-top: 16px; font-size: 10.5px; font-weight: 600; color: #334155; }
-
-/* ── Numbering Report (Report -> Numbering sub-tab) ──────────────────────── */
-.prm-num-caption {
-  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline;
-  gap: 8px 16px; margin-bottom: 6px; font-size: 12px; font-weight: 700; color: #000000;
-}
-.prm-num-grid {
-  width: 100%; border-collapse: collapse; table-layout: fixed;
-  font-size: 11px; line-height: 1.22; color: #000000;
-}
-.prm-num-grid th, .prm-num-grid td {
-  border: 1px solid #000000; padding: 3px 4px; text-align: center; vertical-align: middle;
-  overflow: hidden; word-break: break-word; color: #000000;
-}
-.prm-num-grid th { background: #dce6f1; font-weight: 700; }
-.prm-num-grid td { font-weight: 700; }
-.prm-num-title { font-size: 13px !important; padding: 5px 8px !important; letter-spacing: 0.02em; }
-.prm-num-mc {
-  background: #ffffff !important; font-weight: 700; white-space: nowrap; text-align: center !important;
-}
-.prm-num-grid td.prm-num-name { text-align: left !important; font-weight: 700; padding-left: 6px !important; }
-.prm-num-defect {
-  text-align: left !important; white-space: normal !important;
-  overflow: visible !important; overflow-wrap: anywhere; padding-left: 6px !important;
-}
-.prm-num-defect span { margin: 0 2px 0 0; }
-.prm-disposal-defects {
-  text-align: left !important; white-space: normal !important;
-  overflow: visible !important; overflow-wrap: anywhere !important;
-}
-.prm-disposal-defects span { margin: 0 2px 1px 0; }
-.prm-num-bottle-gap td { height: 20px; padding: 0 !important; background: #ffffff !important; }
-.prm-num-mc-gap td {
-  height: 30px; padding: 0 !important; background: #ffffff !important;
-  border-left: 1px solid #000000 !important; border-right: 1px solid #000000 !important;
-}
-.prm-num-total td { font-weight: 700; background: #f8fafc !important; padding: 4px 4px !important; }
-/* Report -> Numbering sub-tab: larger, bold values for easier reading. */
-.prm-num-report-grid { font-size: 13px; }
-.prm-num-report-grid th, .prm-num-report-grid td { font-weight: 700; }
-.prm-num-report-title { font-size: 15px !important; }
-
 /* ── Screen viewport containment & sticky unlock ─────────────────────────── */
 @media screen {
   /* .app-body (overflow-hidden) and .app-main (overflow-y-auto without a fixed
@@ -1763,16 +1550,14 @@ const PRM_STYLES = `
     overflow-x: clip;
   }
   .prm-sheet,
-  .prm-report-left,
-  .prm-qaf10-sheet {
+  .prm-report-left {
     width: 100%;
     max-width: 100%;
     min-width: 0;
     overflow-x: clip;
   }
   .prm-toolbar,
-  .prm-filter-bar,
-  .prm-qaf10-bar {
+  .prm-filter-bar {
     width: 100%;
     max-width: 100%;
     min-width: 0;
@@ -1811,32 +1596,9 @@ const PRM_STYLES = `
     flex: 0 0 auto;
   }
   .prm-category-tab { flex: 0 0 auto; }
-  .prm-filter-bar,
-  .prm-qaf10-bar {
+  .prm-filter-bar {
     padding: 6px 8px;
     gap: 6px;
-  }
-  .prm-qaf10-bar,
-  .prm-qaf10-bar-left {
-    width: 100%;
-    max-width: 100%;
-    min-width: 0;
-  }
-  .prm-qaf10-subtabs {
-    display: flex;
-    flex-wrap: nowrap;
-    width: 100%;
-    max-width: 100%;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: thin;
-    margin-right: 0;
-  }
-  .prm-qaf10-subtab { flex: 0 0 auto; }
-  .prm-qaf10-summary {
-    width: 100%;
-    white-space: normal;
-    word-break: break-word;
   }
 
   .prm-sheet { padding: 14px 16px 18px; }
@@ -1852,9 +1614,7 @@ const PRM_STYLES = `
     border: 1px solid #cbd5e1;
     border-radius: 6px;
   }
-  .prm-table-scroll .prm-grid thead th,
-  .prm-table-scroll .prm-num-grid thead th,
-  .prm-table-scroll .prm-qaf10-grid thead th {
+  .prm-table-scroll .prm-grid thead th {
     position: sticky;
     top: var(--prm-th-top, 0px);
     z-index: 20;
@@ -1864,39 +1624,18 @@ const PRM_STYLES = `
     min-width: 1220px !important;
     max-width: none !important;
   }
-  .prm-table-scroll > .prm-qaf10-grid {
-    width: 1080px !important;
-    min-width: 1080px !important;
-    max-width: none !important;
-  }
-  .prm-table-scroll > .prm-num-grid,
-  .prm-table-scroll > .prm-disposal-grid {
-    width: 1320px !important;
-    min-width: 1320px !important;
-    max-width: none !important;
-  }
   .prm-table-scroll > .prm-input-sheet {
     width: max-content !important;
     max-width: none !important;
   }
   .prm-grid th,
-  .prm-grid td,
-  .prm-num-grid th,
-  .prm-num-grid td,
-  .prm-qaf10-grid th,
-  .prm-qaf10-grid td {
+  .prm-grid td {
     white-space: nowrap;
   }
   .prm-grid td.prm-name-cell,
   .prm-grid td.prm-reason-cell,
   .prm-grid td.prm-remarks-cell,
-  .prm-grid td.prm-input-cell,
-  .prm-num-grid td.prm-num-name,
-  .prm-num-grid td.prm-num-defect,
-  .prm-qaf10-grid td.prm-qaf10-name,
-  .prm-qaf10-grid td.prm-qaf10-reason,
-  .prm-qaf10-grid td.prm-qaf10-remarks,
-  .prm-disposal-grid td.prm-disposal-defects {
+  .prm-grid td.prm-input-cell {
     white-space: normal;
     word-break: normal;
     overflow-wrap: break-word;
@@ -1937,58 +1676,11 @@ const PRM_STYLES = `
     z-index: 30;
     background: #D6E4FF;
   }
-
-  .prm-qaf10-grid th:nth-child(1),
-  .prm-qaf10-grid td:nth-child(1) {
-    position: sticky;
-    left: 0;
-    z-index: 6;
-    min-width: 52px;
-    background: #ffffff;
-  }
-  .prm-qaf10-grid th:nth-child(2),
-  .prm-qaf10-grid td:nth-child(2) {
-    position: sticky;
-    left: 52px;
-    z-index: 6;
-    min-width: 170px;
-    background: #ffffff;
-  }
-  .prm-qaf10-grid thead th:nth-child(1),
-  .prm-qaf10-grid thead th:nth-child(2) {
-    z-index: 30;
-    background: #dce6f1;
-  }
-  .prm-qaf10-grid td.prm-qaf10-mc { background: #ffffff !important; }
-
-  .prm-num-grid th:nth-child(1),
-  .prm-num-grid td:nth-child(1) {
-    position: sticky;
-    left: 0;
-    z-index: 6;
-    min-width: 52px;
-    background: #ffffff;
-  }
-  .prm-num-grid th:nth-child(2),
-  .prm-num-grid td:nth-child(2) {
-    position: sticky;
-    left: 52px;
-    z-index: 6;
-    min-width: 180px;
-    background: #ffffff;
-  }
-  .prm-num-grid thead th:nth-child(1),
-  .prm-num-grid thead th:nth-child(2) {
-    z-index: 30;
-    background: #dce6f1;
-  }
-  .prm-num-grid td.prm-num-mc { background: #ffffff !important; }
 }
 
 @media screen and (max-width: 767px) {
   .prm-root { padding: 8px 6px 24px; }
   .prm-filter-bar { position: static; box-shadow: none; }
-  .prm-qaf10-bar { position: static; box-shadow: none; }
   .prm-sheet { padding: 10px 8px 14px; }
   .prm-table-scroll { max-height: calc(100dvh - var(--prm-toolbar-top, 56px) - 96px); }
   .prm-pagination { padding: 0.5rem 0.25rem !important; }
@@ -2012,43 +1704,18 @@ const PRM_STYLES = `
 @media print {
   .prm-root { padding: 10mm !important; max-width: none !important; margin: 0 !important; }
   /* Never let sticky offsets leak into the printed / PDF sheet. */
-  .prm-toolbar, .prm-filter-bar, .prm-qaf10-bar,
-  .prm-grid thead, .prm-grid thead th,
-  .prm-num-grid thead, .prm-num-grid thead th,
-  .prm-qaf10-grid thead, .prm-qaf10-grid thead th {
+  .prm-toolbar, .prm-filter-bar,
+  .prm-grid thead, .prm-grid thead th {
     position: static !important;
     top: auto !important;
     box-shadow: none !important;
   }
-  .prm-toolbar, .prm-status, .prm-sheet-caption, .prm-filter-bar, .prm-qaf10-bar, .prm-date-popover,
+  .prm-toolbar, .prm-status, .prm-sheet-caption, .prm-filter-bar, .prm-date-popover,
   .prm-date-clear, .prm-date-value svg { display: none !important; }
   .prm-sheet {
     border: 0 !important; border-radius: 0 !important; box-shadow: none !important;
     padding: 0 !important; overflow: visible !important;
   }
-  .prm-qaf10-sheet {
-    display: flex !important; flex-direction: column !important;
-    min-height: calc(100vh - 21mm) !important;
-  }
-  .prm-qaf10-grid { font-size: 8.5pt !important; line-height: 1.2 !important; }
-  .prm-qaf10-grid th, .prm-qaf10-grid td {
-    border-color: #000000 !important; padding: 3px 4px !important;
-  }
-  .prm-qaf10-title { font-size: 12.5pt !important; }
-  .prm-qaf10-subtitle, .prm-qaf10-date, .prm-qaf10-code { font-size: 9pt !important; }
-  .prm-qaf10-bottle-gap td { height: 16px !important; padding: 0 !important; }
-  .prm-qaf10-mc-gap td { height: 24px !important; padding: 0 !important; }
-  .prm-qaf10-section-gap td { height: 36px !important; padding: 0 !important; border: 0 !important; }
-  .prm-qaf10-signatures { margin-top: 18px !important; break-inside: avoid; page-break-inside: avoid; }
-  .prm-qaf10-cc { margin-top: auto !important; padding-top: 10px !important; break-inside: avoid; page-break-inside: avoid; }
-  .prm-qaf10-grid tr { break-inside: avoid; page-break-inside: avoid; }
-  .prm-num-caption { font-size: 9pt !important; margin-bottom: 4px !important; }
-  .prm-num-grid { font-size: 7.5pt !important; line-height: 1.15 !important; }
-  .prm-num-grid th, .prm-num-grid td { border-color: #000000 !important; padding: 2px 3px !important; }
-  .prm-num-title { font-size: 11pt !important; padding: 3px 6px !important; }
-  .prm-num-bottle-gap td { height: 14px !important; padding: 0 !important; }
-  .prm-num-mc-gap td { height: 22px !important; padding: 0 !important; }
-  .prm-num-grid tr { break-inside: avoid; page-break-inside: avoid; }
   .prm-report-header {
     display: block !important;
     margin-bottom: 8px !important; padding: 8px 10px !important;
@@ -2108,18 +1775,19 @@ const aggregateSqc = (
     const machineNo = asNum(entry.machine_no) as MachineNo;
     if (!byMachine.has(machineNo)) continue;
 
-    const productionDate = asText(entry.production_date);
+    const productionDate = normalizeIsoDate(entry.production_date) || asText(entry.production_date);
     const jobName = bottleNameFor(entry, lookup);
     const shift = asNum(entry.shift) || 1;
     const lotNo = asText(entry.lot_no);
+    const pcsPerPack = asNum(entry.pcs_per_pack);
     const packType = packTypeOf(entry);
     const reasonKey = normalizedReasonKey(entry);
     const cavKey = normalizedCavKey(entry);
     const key = mergedRowKey(
-      productionDate, machineNo, jobName, shift, lotNo, packType, reasonKey, cavKey
+      productionDate, machineNo, jobName, shift, lotNo, pcsPerPack, packType, reasonKey, cavKey
     );
     const sourceKey = sqcBatchSourceKey(
-      productionDate, machineNo, jobName, shift, lotNo, packType, reasonKey, cavKey
+      productionDate, machineNo, jobName, shift, lotNo, pcsPerPack, packType, reasonKey, cavKey
     );
 
     const rows = byMachine.get(machineNo)!;
@@ -2135,7 +1803,7 @@ const aggregateSqc = (
         jobName,
         shift,
         lotNo,
-        pcsPerPack: asNum(entry.pcs_per_pack),
+        pcsPerPack,
         packType,
         packs: 0,
         looseBottles: 0,
@@ -2193,20 +1861,21 @@ const aggregateNumbering = (
     const machineNo = asNum(entry.machine_no) as MachineNo;
     if (!byMachine.has(machineNo)) continue;
 
-    const productionDate = asText(entry.production_date);
+    const productionDate = normalizeIsoDate(entry.production_date) || asText(entry.production_date);
     const jobName = bottleNameFor(entry, lookup);
     const shift = asNum(entry.shift) || 1;
     // Numbering entries have no lot column; keep the slot empty so it never
     // collides with a real SQC lot and still participates in the exact key.
     const lotNo = '';
+    const pcsPerPack = asNum(entry.pcs_per_pack);
     const packType = packTypeOf(entry);
     const reasonKey = normalizedReasonKey(entry);
     const cavKey = normalizedCavKey(entry);
     const key = mergedRowKey(
-      productionDate, machineNo, jobName, shift, lotNo, packType, reasonKey, cavKey
+      productionDate, machineNo, jobName, shift, lotNo, pcsPerPack, packType, reasonKey, cavKey
     );
     const sourceKey = numberingBatchSourceKey(
-      productionDate, machineNo, jobName, shift, lotNo, packType, reasonKey, cavKey
+      productionDate, machineNo, jobName, shift, lotNo, pcsPerPack, packType, reasonKey, cavKey
     );
 
     const rows = byMachine.get(machineNo)!;
@@ -2221,7 +1890,7 @@ const aggregateNumbering = (
         jobName,
         shift,
         lotNo,
-        pcsPerPack: asNum(entry.pcs_per_pack),
+        pcsPerPack,
         packType,
         packs: 0,
         looseBottles: 0,
@@ -2262,49 +1931,6 @@ const aggregateNumbering = (
   return byMachine;
 };
 
-/** Blank for empty/unpopulated cells; a genuine `0` string is preserved. */
-const blankOr = (value: string | number | null | undefined): string =>
-  value === null || value === undefined || value === '' ? '' : String(value);
-
-/**
- * Displays the same defect text used for aggregation/export, but colours each
- * name with the category from the live defect master. `Other` (and any future
- * category) gets the neutral tag style automatically; unknown names stay plain.
- */
-const DefectTags: React.FC<{
-  value: string;
-  categoryByName: Map<string, string>;
-}> = ({ value, categoryByName }) => {
-  const names = value.split(',').map((n) => asText(n)).filter(Boolean);
-  if (names.length === 0) return null;
-  return (
-    <>
-      {names.map((name, idx) => {
-        const category = categoryByName.get(name.toLowerCase());
-        const s = styleForDefectCategory(category);
-        return (
-          <React.Fragment key={`${name}-${idx}`}>
-            {idx > 0 ? ', ' : null}
-            <span
-              title={category || undefined}
-              style={{
-                display: 'inline-block',
-                padding: '0 3px',
-                borderRadius: '3px',
-                backgroundColor: s.bg,
-                color: s.color,
-                border: `1px solid ${s.border}`,
-              }}
-            >
-              {name}
-            </span>
-          </React.Fragment>
-        );
-      })}
-    </>
-  );
-};
-
 /**
  * Equivalent merged identity for QC HOLD entries. Defects fill Reason while the
  * saved mould and section fill their own columns; checker, QA name and remarks
@@ -2320,18 +1946,19 @@ const aggregateQcHolds = (
     const machineNo = asNum(entry.machine_no) as MachineNo;
     if (!MACHINE_NUMBERS.includes(machineNo)) continue;
 
-    const productionDate = asText(entry.production_date);
+    const productionDate = normalizeIsoDate(entry.production_date) || asText(entry.production_date);
     const jobName = bottleNameFor(entry, lookup);
     const shift = asNum(entry.shift) || 1;
     const lotNo = asText(entry.lot_no); // Genuine `0` stays visible as text.
+    const pcsPerPack = asNum(entry.pcs_per_pack);
     const packType = packTypeOf(entry);
     const defectsKey = normalizedReasonKey(entry);
     const mouldKey = normalizedCavKey(entry);
     const key = mergedRowKey(
-      productionDate, machineNo, jobName, shift, lotNo, packType, defectsKey, mouldKey
+      productionDate, machineNo, jobName, shift, lotNo, pcsPerPack, packType, defectsKey, mouldKey
     );
     const sourceKey = qcBatchSourceKey(
-      productionDate, machineNo, jobName, shift, lotNo, packType, defectsKey, mouldKey
+      productionDate, machineNo, jobName, shift, lotNo, pcsPerPack, packType, defectsKey, mouldKey
     );
 
     const mould = dedupe([asText(entry.mould)]);
@@ -2349,7 +1976,7 @@ const aggregateQcHolds = (
         jobName,
         shift,
         lotNo,
-        pcsPerPack: asNum(entry.pcs_per_pack),
+        pcsPerPack,
         packType,
         packs: 0,
         qty: 0,
@@ -2371,111 +1998,6 @@ const aggregateQcHolds = (
     if (remark) group.remarks = dedupe([...group.remarks.split(', '), remark]);
   }
   return rows.filter((row) => row.qty > 0 || row.packs > 0 || row.looseBottles > 0 || !!row.defects);
-};
-
-/**
- * One merged SQC / QC HOLD database line as a row of the right-hand detail
- * table. `sourceKey` is the exact grouping key, so progress always attaches to
- * the row the user sees and to no other row.
- */
-interface ResortingDetailRow {
-  key: string;
-  kind: ResortingKind;
-  sourceKey: string;
-  machineNo: MachineNo;
-  productionDate: string;
-  /** Display-only Job / Batch ID carried from the first source entry. */
-  jobId: string;
-  bottleName: string;
-  shift: number;
-  lotNo: string;
-  pcsPerPack: number;
-  packType: string;
-  packs: number;
-  qty: number;
-  /** User-entered defective bottle count (SQC/QC Hold/Numbering form value). */
-  looseBottles: number;
-  reason: string;
-  cav: string;
-  section: string;
-  notes: string;
-}
-
-const detailRowFromSqcGroup = (group: MergedGroupRow): ResortingDetailRow => ({
-  key: group.sourceKey,
-  kind: 'sqc',
-  sourceKey: group.sourceKey,
-  machineNo: group.machineNo,
-  productionDate: group.productionDate,
-  jobId: group.jobId,
-  bottleName: group.jobName,
-  shift: group.shift,
-  lotNo: group.lotNo,
-  pcsPerPack: group.pcsPerPack,
-  packType: group.packType,
-  packs: group.packs,
-  qty: group.qty,
-  looseBottles: group.looseBottles,
-  reason: group.reason,
-  cav: group.cav,
-  section: group.sec,
-  notes: group.remarks,
-});
-
-const detailRowFromQcGroup = (group: QcHoldGroupRow): ResortingDetailRow => ({
-  key: group.sourceKey,
-  kind: 'qc',
-  sourceKey: group.sourceKey,
-  machineNo: group.machineNo,
-  productionDate: group.productionDate,
-  jobId: group.jobId,
-  bottleName: group.jobName,
-  shift: group.shift,
-  lotNo: group.lotNo,
-  pcsPerPack: group.pcsPerPack,
-  packType: group.packType,
-  packs: group.packs,
-  qty: group.qty,
-  looseBottles: group.looseBottles,
-  reason: group.defects,
-  cav: group.mould,
-  section: group.section,
-  notes: group.remarks,
-});
-
-const detailRowFromNumberingGroup = (group: MergedGroupRow): ResortingDetailRow => ({
-  key: group.sourceKey,
-  kind: 'numbering',
-  sourceKey: group.sourceKey,
-  machineNo: group.machineNo,
-  productionDate: group.productionDate,
-  jobId: group.jobId,
-  bottleName: group.jobName,
-  shift: group.shift,
-  lotNo: group.lotNo,
-  pcsPerPack: group.pcsPerPack,
-  packType: group.packType,
-  packs: group.packs,
-  qty: group.qty,
-  looseBottles: group.looseBottles,
-  reason: group.reason,
-  cav: group.cav,
-  section: group.sec,
-  notes: group.remarks,
-});
-
-/**
- * Display-only Job / Batch ID. Legacy source rows can carry the bottle name in
- * job_id, so that duplicate is suppressed instead of being shown twice.
- */
-const jobIdForDisplay = (row: Pick<ResortingDetailRow, 'jobId' | 'bottleName'>): string => {
-  const id = asText(row.jobId).trim();
-  return id && id.toLowerCase() !== row.bottleName.trim().toLowerCase() ? id : '';
-};
-/** Bottle Name cell text, used by both the on-screen grid and Excel export. */
-const bottleNameWithJobId = (row: Pick<ResortingDetailRow, 'jobId' | 'bottleName'>): string => {
-  const id = jobIdForDisplay(row);
-  return id ? `${row.bottleName} (${id})` : row.bottleName;
 };
 
 /** One working batch per merged detail row, clamped to its combined packs. */
@@ -2509,18 +2031,6 @@ interface KindTotals {
   rejected: number;
   balance: number;
   balanceQty: number;
-}
-
-interface ProgressSnapshot {
-  okQty: number;
-  rejected: number;
-  balance: number;
-}
-
-/** Progress entered on one linked continuation row, saved at depth >= 1. */
-interface ChildProgressState {
-  okQty: number;
-  rejected: number;
 }
 
 /**
@@ -2642,1101 +2152,6 @@ const renderColumnHeader = (label: string): React.ReactNode => {
   );
 };
 
-interface QaF10BottleGroup {
-  bottleKey: string;
-  rows: MergedGroupRow[];
-}
-
-const groupSqcRowsByBottleForMachine = (rows: MergedGroupRow[]): QaF10BottleGroup[] => {
-  const sorted = [...rows].sort((a, b) => {
-    const shiftDiff = (a.shift || 99) - (b.shift || 99);
-    if (shiftDiff !== 0) return shiftDiff;
-    const lotDiff = asText(a.lotNo).localeCompare(asText(b.lotNo), undefined, { numeric: true });
-    if (lotDiff !== 0) return lotDiff;
-    return a.key.localeCompare(b.key);
-  });
-  const groups: QaF10BottleGroup[] = [];
-  const byKey = new Map<string, QaF10BottleGroup>();
-  for (const row of sorted) {
-    const bottleKey = asText(row.jobName).toLowerCase() || `__empty_${row.key}`;
-    let group = byKey.get(bottleKey);
-    if (!group) {
-      group = { bottleKey, rows: [] };
-      byKey.set(bottleKey, group);
-      groups.push(group);
-    }
-    group.rows.push(row);
-  }
-  return groups;
-};
-
-const shiftIsoByDays = (iso: string, deltaDays: number): string => {
-  const parts = parseLocalDayParts(iso);
-  const base = parts
-    ? new Date(parts.year, parts.month - 1, parts.day)
-    : new Date();
-  base.setDate(base.getDate() + deltaDays);
-  return localIsoDate(base);
-};
-
-const QAF10_COLUMNS: ReadonlyArray<{ label: string; width: string }> = [
-  { label: 'M/c.', width: '5.5%' },
-  { label: 'Bottle Name', width: '16%' },
-  { label: 'Shift', width: '4.5%' },
-  { label: 'Lot', width: '5.5%' },
-  { label: 'Pcs / Pack', width: '6.5%' },
-  { label: 'Packs', width: '5.5%' },
-  { label: 'Qty', width: '6.5%' },
-  { label: 'Reason', width: '21%' },
-  { label: 'Cav.', width: '6.5%' },
-  { label: 'Sec', width: '6.5%' },
-  { label: 'Remarks', width: '16%' },
-];
-
-type ReportSubTab = 'sqc_qc' | 'daily_numbering' | 'disposal' | 'disposal_numbering';
-
-const QAF24_COLUMNS: ReadonlyArray<{ label: string; width: string }> = [
-  { label: 'Sr.', width: '3.5%' },
-  { label: 'Date', width: '8%' },
-  { label: 'Items', width: '14%' },
-  { label: 'SQC / Stock', width: '5.5%' },
-  { label: 'Pack Type', width: '5.5%' },
-  { label: 'Pcs/ pack', width: '4.5%' },
-  { label: 'Total Box', width: '5%' },
-  { label: 'Total Qty.', width: '6%' },
-  { label: 'OK Box', width: '4.5%' },
-  { label: 'OK Qty.', width: '6%' },
-  { label: 'Rej Box', width: '4.5%' },
-  { label: 'Rej. Qty.', width: '6%' },
-  { label: 'Completed', width: '5.5%' },
-  { label: '% Rej.', width: '5%' },
-  { label: 'Defects', width: '16%' },
-];
-
-const DISPOSAL_NUMBERING_COLUMNS: ReadonlyArray<{ label: string; width: string }> =
-  QAF24_COLUMNS.map((col, idx) => (idx === 3 ? { ...col, label: 'Numbering' } : col));
-
-interface DisposalReportRow {
-  key: string;
-  sr: number;
-  date: string;
-  item: string;
-  sqcStock: string;
-  packType: string;
-  pcsPerPack: number;
-  totalBox: number;
-  totalQty: number;
-  okBox: number;
-  okQty: number;
-  rejBox: number;
-  rejQty: number;
-  /** Cartons disposed in this session (OK Box + Rej Box). */
-  completedCartons: number;
-  rejPct: number;
-  defects: string;
-}
-
-const isValidMonth = (value: string): boolean => /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
-const monthStartIso = (month: string): string => `${month}-01`;
-const monthEndIso = (month: string): string => {
-  const [year, mon] = month.split('-').map(Number);
-  const last = new Date(year, mon, 0).getDate();
-  return `${month}-${String(last).padStart(2, '0')}`;
-};
-const shiftMonthBy = (month: string, deltaMonths: number): string => {
-  const [year, mon] = isValidMonth(month) ? month.split('-').map(Number) : [new Date().getFullYear(), new Date().getMonth() + 1];
-  const d = new Date(year, mon - 1 + deltaMonths, 1);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-};
-const formatMonthLabel = (month: string): string => {
-  if (!isValidMonth(month)) return month;
-  const [year, mon] = month.split('-').map(Number);
-  const d = new Date(year, mon - 1, 1);
-  return `${d.toLocaleString('en-US', { month: 'long' })} - ${year}`;
-};
-
-/** Rounds a quantity to 2 decimal places for display and totals. */
-const roundTo2 = (value: number): number => Math.round(value * 100) / 100;
-
-interface DisposalSessionInput {
-  key: string;
-  date: string;
-  opening: number;
-  okBox: number;
-  rejBox: number;
-}
-
-const createDisposalReportBuilder = (
-  reportMonth: string,
-  savedResortingLogs: ResortingLogRecord[],
-  kinds: ReadonlySet<ResortingKind>
-) => {
-  const month = isValidMonth(reportMonth) ? reportMonth : todayIsoDate().slice(0, 7);
-  const start = monthStartIso(month);
-  const end = monthEndIso(month);
-  const rows: DisposalReportRow[] = [];
-
-  const savedBySource = new Map<string, Map<number, ResortingLogRecord>>();
-  for (const rec of savedResortingLogs) {
-    if (!kinds.has(rec.kind)) continue;
-    const mapKey = `${rec.kind}|${rec.source_key}`;
-    let byDepth = savedBySource.get(mapKey);
-    if (!byDepth) {
-      byDepth = new Map<number, ResortingLogRecord>();
-      savedBySource.set(mapKey, byDepth);
-    }
-    byDepth.set(rec.depth, rec);
-  }
-
-  const emitSessions = (
-    item: string,
-    stock: string,
-    packType: string,
-    pcsPerPack: number,
-    sessions: DisposalSessionInput[],
-    defects: string
-  ) => {
-    const merged: DisposalSessionInput[] = [];
-    for (const session of sessions) {
-      const sameDate = merged.find((entry) => entry.date === session.date);
-      if (sameDate) {
-        sameDate.okBox += session.okBox;
-        sameDate.rejBox += session.rejBox;
-      } else {
-        merged.push({ ...session });
-      }
-    }
-    for (const session of merged) {
-      if (!matchesDateRange(session.date, start, end)) continue;
-      const totalBox = Math.max(0, session.opening);
-      if (totalBox <= 0) continue;
-      const okBox = Math.min(Math.max(0, session.okBox), totalBox);
-      const rejBox = Math.min(Math.max(0, session.rejBox), Math.max(0, totalBox - okBox));
-      const totalQty = totalBox * pcsPerPack;
-      const okQty = okBox * pcsPerPack;
-      const rejQty = rejBox * pcsPerPack;
-      const denom = okQty + rejQty;
-      rows.push({
-        key: session.key,
-        sr: 0,
-        date: session.date,
-        item,
-        sqcStock: stock,
-        packType,
-        pcsPerPack,
-        totalBox,
-        totalQty,
-        okBox,
-        okQty,
-        rejBox,
-        rejQty,
-        completedCartons: okBox + rejBox,
-        rejPct: denom > 0 ? (rejQty / denom) * 100 : 0,
-        defects,
-      });
-    }
-  };
-
-  const pushResortingSessions = (
-    row: ResortingDetailRow,
-    stockLabel?: string,
-    requireCompleted = true
-  ) => {
-    if (row.packs <= 0 && row.qty <= 0) return;
-    const byDepth = savedBySource.get(`${row.kind}|${row.sourceKey}`);
-    const ordered: ResortingLogRecord[] = [];
-    for (let depth = 0; ; depth += 1) {
-      const rec = byDepth?.get(depth);
-      if (!rec) break;
-      ordered.push(rec);
-      const bal = Math.max(0, asNum(rec.opening_packs) - asNum(rec.ok_qty) - asNum(rec.rejected));
-      if (bal === 0) break;
-    }
-    if (requireCompleted) {
-      if (ordered.length === 0) return;
-      const leaf = ordered[ordered.length - 1];
-      const finalBalance = Math.max(0, asNum(leaf.opening_packs) - asNum(leaf.ok_qty) - asNum(leaf.rejected));
-      if (finalBalance > 0) return;
-    }
-    const sessions: DisposalSessionInput[] = [];
-    if (ordered.length > 0) {
-      let previousDate = row.productionDate;
-      for (const rec of ordered) {
-        const sessionDate = rec.resorting_date || previousDate;
-        sessions.push({
-          key: `${row.sourceKey}#d${rec.depth}`,
-          date: sessionDate,
-          opening: Math.max(0, asNum(rec.opening_packs)),
-          okBox: Math.max(0, asNum(rec.ok_qty)),
-          rejBox: Math.max(0, asNum(rec.rejected)),
-        });
-        previousDate = sessionDate;
-      }
-    } else if (!requireCompleted) {
-      sessions.push({
-        key: `${row.sourceKey}#d0`,
-        date: row.productionDate,
-        opening: Math.max(0, asNum(row.packs)),
-        okBox: 0,
-        rejBox: 0,
-      });
-    }
-    emitSessions(
-      bottleNameWithJobId(row),
-      stockLabel ?? asText(row.lotNo),
-      asText(row.packType),
-      Math.max(0, asNum(row.pcsPerPack)),
-      sessions,
-      asText(row.reason)
-    );
-  };
-
-  const finalize = (): DisposalReportRow[] => {
-    const keyParts = (key: string): { base: string; depth: number } => {
-      const marker = key.lastIndexOf('#d');
-      if (marker < 0) return { base: key, depth: 0 };
-      return { base: key.slice(0, marker), depth: Number(key.slice(marker + 2)) || 0 };
-    };
-    rows.sort((a, b) => {
-      const d = a.date.localeCompare(b.date);
-      if (d !== 0) return d;
-      const i = a.item.localeCompare(b.item);
-      if (i !== 0) return i;
-      const aKey = keyParts(a.key);
-      const bKey = keyParts(b.key);
-      const k = aKey.base.localeCompare(bKey.base);
-      if (k !== 0) return k;
-      return aKey.depth - bKey.depth;
-    });
-    return rows.map((row, idx) => ({ ...row, sr: idx + 1 }));
-  };
-
-  return { emitSessions, pushResortingSessions, finalize };
-};
-
-const qaf10BottleLabel = (row: MergedGroupRow): string =>
-  bottleNameWithJobId({ jobId: row.jobId, bottleName: row.jobName });
-
-const ReportControlBar: React.FC<{
-  subTab: ReportSubTab;
-  onSubTabChange: (next: ReportSubTab) => void;
-  reportDate: string;
-  onReportDateChange: (nextIso: string) => void;
-  reportMonth?: string;
-  onReportMonthChange?: (nextMonth: string) => void;
-  summaryText: string;
-}> = ({ subTab, onSubTabChange, reportDate, onReportDateChange, reportMonth = '', onReportMonthChange, summaryText }) => (
-  <div className="prm-qaf10-bar print:hidden">
-    <div className="prm-qaf10-bar-left">
-      <div className="prm-qaf10-subtabs" role="group" aria-label="Report type">
-        <button
-          type="button"
-          aria-pressed={subTab === 'sqc_qc'}
-          onClick={() => onSubTabChange('sqc_qc')}
-          className={`prm-qaf10-subtab${subTab === 'sqc_qc' ? ' prm-qaf10-subtab--active' : ''}`}
-        >
-          SQC / QC Hold
-        </button>
-        <button
-          type="button"
-          aria-pressed={subTab === 'daily_numbering'}
-          onClick={() => onSubTabChange('daily_numbering')}
-          className={`prm-qaf10-subtab${subTab === 'daily_numbering' ? ' prm-qaf10-subtab--active' : ''}`}
-        >
-          Daily Numbering
-        </button>
-        <button
-          type="button"
-          aria-pressed={subTab === 'disposal'}
-          onClick={() => onSubTabChange('disposal')}
-          className={`prm-qaf10-subtab${subTab === 'disposal' ? ' prm-qaf10-subtab--active' : ''}`}
-        >
-          Disposal of Non Conformity
-        </button>
-        <button
-          type="button"
-          aria-pressed={subTab === 'disposal_numbering'}
-          onClick={() => onSubTabChange('disposal_numbering')}
-          className={`prm-qaf10-subtab${subTab === 'disposal_numbering' ? ' prm-qaf10-subtab--active' : ''}`}
-        >
-          Disposal of Numbering
-        </button>
-      </div>
-      {subTab === 'disposal' || subTab === 'disposal_numbering' ? (
-        <>
-          <label htmlFor="prm-qaf24-month-picker" className="prm-qaf10-bar-label">
-            Production Month
-          </label>
-          <button
-            type="button"
-            className="prm-qaf10-nav-btn prm-qaf10-nav-arrow"
-            title="Previous month"
-            aria-label="Previous month"
-            onClick={() => onReportMonthChange?.(shiftMonthBy(reportMonth, -1))}
-          >
-            ‹
-          </button>
-          <input
-            id="prm-qaf24-month-picker"
-            type="month"
-            className="prm-qaf10-date-input"
-            value={reportMonth}
-            onChange={(e) => {
-              if (isValidMonth(e.target.value)) onReportMonthChange?.(e.target.value);
-            }}
-          />
-          <button
-            type="button"
-            className="prm-qaf10-nav-btn prm-qaf10-nav-arrow"
-            title="Next month"
-            aria-label="Next month"
-            onClick={() => onReportMonthChange?.(shiftMonthBy(reportMonth, 1))}
-          >
-            ›
-          </button>
-          <button
-            type="button"
-            className="prm-qaf10-nav-btn"
-            onClick={() => onReportMonthChange?.(todayIsoDate().slice(0, 7))}
-          >
-            This Month
-          </button>
-        </>
-      ) : (
-        <>
-          <label htmlFor="prm-qaf10-date-picker" className="prm-qaf10-bar-label">
-            Production Date
-          </label>
-          <button
-            type="button"
-            className="prm-qaf10-nav-btn prm-qaf10-nav-arrow"
-            title="Previous day"
-            aria-label="Previous day"
-            onClick={() => onReportDateChange(shiftIsoByDays(reportDate, -1))}
-          >
-            ‹
-          </button>
-          <input
-            id="prm-qaf10-date-picker"
-            type="date"
-            className="prm-qaf10-date-input"
-            value={reportDate}
-            onChange={(e) => {
-              if (isValidIso(e.target.value)) onReportDateChange(e.target.value);
-            }}
-          />
-          <button
-            type="button"
-            className="prm-qaf10-nav-btn prm-qaf10-nav-arrow"
-            title="Next day"
-            aria-label="Next day"
-            onClick={() => onReportDateChange(shiftIsoByDays(reportDate, 1))}
-          >
-            ›
-          </button>
-          <button
-            type="button"
-            className="prm-qaf10-nav-btn"
-            onClick={() => onReportDateChange(todayIsoDate())}
-          >
-            Today
-          </button>
-        </>
-      )}
-    </div>
-    <div className="prm-qaf10-summary">{summaryText}</div>
-  </div>
-);
-
-const QaF10ReportSheet: React.FC<{
-  subTab: ReportSubTab;
-  onSubTabChange: (next: ReportSubTab) => void;
-  reportDate: string;
-  onReportDateChange: (nextIso: string) => void;
-  machineGroups: Map<MachineNo, QaF10BottleGroup[]>;
-  qcHolds: QcHoldGroupRow[];
-  totalPacks: number;
-  totalQty: number;
-  sqcCount: number;
-  defectCategoryByName: Map<string, string>;
-  loading: boolean;
-  loadError: string;
-}> = ({
-  subTab,
-  onSubTabChange,
-  reportDate,
-  onReportDateChange,
-  machineGroups,
-  qcHolds,
-  totalPacks,
-  totalQty,
-  sqcCount,
-  defectCategoryByName,
-  loading,
-  loadError,
-}) => {
-  const displayDate = toDisplayDate(reportDate);
-  const visibleSqcMachines = MACHINE_NUMBERS.filter(
-    (machineNo) => (machineGroups.get(machineNo)?.length ?? 0) > 0
-  );
-  const hasAnyEntries = visibleSqcMachines.length > 0 || qcHolds.length > 0;
-  return (
-    <div className="prm-qaf10-sheet">
-      <ReportControlBar
-        subTab={subTab}
-        onSubTabChange={onSubTabChange}
-        reportDate={reportDate}
-        onReportDateChange={onReportDateChange}
-        summaryText={`Date: ${displayDate} · SQC Rows: ${sqcCount} · QC Hold: ${qcHolds.length} · Total Packs: ${totalPacks} · Total Qty: ${totalQty}`}
-      />
-
-      {loading ? (
-        <p className="prm-status">Loading saved SQC / QC HOLD entries…</p>
-      ) : loadError ? (
-        <p className="prm-status prm-status--error">{loadError}</p>
-      ) : null}
-
-      <div className="prm-table-scroll">
-      <table className="prm-qaf10-grid">
-        <colgroup>
-          {QAF10_COLUMNS.map((col, idx) => (
-            <col key={`qaf10-col-${idx}`} style={{ width: col.width }} />
-          ))}
-        </colgroup>
-        <thead>
-          <tr>
-            <th className="prm-qaf10-title" colSpan={10}>
-              REPORT OF NON CONFORMING MATERIALS
-            </th>
-            <th className="prm-qaf10-code">QA-F-10</th>
-          </tr>
-          <tr>
-            <th className="prm-qaf10-subtitle" colSpan={10}>
-              Material kept aside for Resorting. ( SQC/QC Hold).
-            </th>
-            <th className="prm-qaf10-date">{displayDate}</th>
-          </tr>
-          <tr>
-            {QAF10_COLUMNS.map((col) => (
-              <th key={`qaf10-head-${col.label}`}>{col.label}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {!hasAnyEntries ? (
-            <tr>
-              <td colSpan={QAF10_COLUMNS.length} style={{ textAlign: 'center', padding: '16px 8px', fontWeight: 700 }}>
-                no data entries for today
-              </td>
-            </tr>
-          ) : (
-            <>
-              {visibleSqcMachines.map((machineNo) => {
-                const bottleGroups = machineGroups.get(machineNo) ?? [];
-                const totalMachineRows = bottleGroups.reduce((sum, g) => sum + g.rows.length, 0);
-
-                return (
-                  <React.Fragment key={`qaf10-mc-${machineNo}`}>
-                    {bottleGroups.map((group, groupIdx) => (
-                      <React.Fragment key={`qaf10-mc-${machineNo}-bg-${groupIdx}`}>
-                        {group.rows.map((row, rowIdx) => {
-                          const isFirstOfMachine = groupIdx === 0 && rowIdx === 0;
-                          const active = !row.isZero && (row.packs > 0 || row.qty > 0);
-                          return (
-                            <tr key={`qaf10-mc-${machineNo}-${row.sourceKey}-${rowIdx}`}>
-                              {isFirstOfMachine && (
-                                <td className="prm-qaf10-mc" rowSpan={totalMachineRows}>
-                                  {machineNo}
-                                </td>
-                              )}
-                              <td className="prm-qaf10-name">
-                                {qaf10BottleLabel(row) || '\u00a0'}
-                              </td>
-                              <td>
-                                {active && row.shift ? ROMAN_SHIFT[row.shift] || String(row.shift) : '\u00a0'}
-                              </td>
-                              <td>{!row.isZero ? blankOr(row.lotNo) || '\u00a0' : '\u00a0'}</td>
-                              <td>{active && row.pcsPerPack > 0 ? row.pcsPerPack : '\u00a0'}</td>
-                              <td>{active && row.packs > 0 ? row.packs : '\u00a0'}</td>
-                              <td>{active && row.qty > 0 ? row.qty : '\u00a0'}</td>
-                              <td className="prm-qaf10-reason">
-                                {!row.isZero && row.reason ? (
-                                  <DefectTags value={row.reason} categoryByName={defectCategoryByName} />
-                                ) : '\u00a0'}
-                              </td>
-                              <td>{!row.isZero && row.cav ? row.cav : '\u00a0'}</td>
-                              <td>{!row.isZero && row.sec ? row.sec : '\u00a0'}</td>
-                              <td className="prm-qaf10-remarks">
-                                {!row.isZero && row.remarks ? row.remarks : '\u00a0'}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </React.Fragment>
-                    ))}
-                  </React.Fragment>
-                );
-              })}
-
-              <tr className="prm-qaf10-total">
-                <td className="prm-name-cell" colSpan={5}>Total</td>
-                <td>{totalPacks > 0 ? totalPacks : 0}</td>
-                <td>{totalQty > 0 ? totalQty : 0}</td>
-                <td>&nbsp;</td>
-                <td>&nbsp;</td>
-                <td>&nbsp;</td>
-                <td>&nbsp;</td>
-              </tr>
-
-              <tr className="prm-qaf10-section-gap" aria-hidden="true">
-                <td colSpan={QAF10_COLUMNS.length}>&nbsp;</td>
-              </tr>
-
-              <tr className="prm-qaf10-qchold-banner">
-                <td colSpan={QAF10_COLUMNS.length}>QC HOLD</td>
-              </tr>
-
-              {qcHolds.length === 0 ? (
-                <tr>
-                  <td colSpan={QAF10_COLUMNS.length} className="prm-qaf10-qchold-empty">Nil</td>
-                </tr>
-              ) : (
-                qcHolds.map((hold, idx) => (
-                  <tr key={`qaf10-qchold-${hold.sourceKey}-${idx}`}>
-                    <td className="prm-qaf10-mc">{hold.machineNo}</td>
-                    <td className="prm-qaf10-name">{hold.jobName || '\u00a0'}</td>
-                    <td>{hold.shift ? ROMAN_SHIFT[hold.shift] || String(hold.shift) : '\u00a0'}</td>
-                    <td>{blankOr(hold.lotNo) || '\u00a0'}</td>
-                    <td>{hold.pcsPerPack > 0 ? hold.pcsPerPack : '\u00a0'}</td>
-                    <td>{hold.packs > 0 ? hold.packs : '\u00a0'}</td>
-                    <td>{hold.qty > 0 ? hold.qty : '\u00a0'}</td>
-                    <td className="prm-qaf10-reason">
-                      {hold.defects ? (
-                        <DefectTags value={hold.defects} categoryByName={defectCategoryByName} />
-                      ) : '\u00a0'}
-                    </td>
-                    <td>{hold.mould || '\u00a0'}</td>
-                    <td>{hold.section || '\u00a0'}</td>
-                    <td className="prm-qaf10-remarks">{hold.remarks || '\u00a0'}</td>
-                  </tr>
-                ))
-              )}
-            </>
-          )}
-
-          <tr className="prm-qaf10-note-row">
-            <td colSpan={QAF10_COLUMNS.length}>
-              Note : Amber colour of the bottle is within specification.
-            </td>
-          </tr>
-        </tbody>
-      </table>
-      </div>
-
-      <div className="prm-qaf10-signatures">
-        <div className="prm-qaf10-signature">Q.A. Executive</div>
-        <div className="prm-qaf10-signature">HOD QA</div>
-      </div>
-      <div className="prm-qaf10-cc">
-        cc : Director / Design &amp; Dev. / Mould Workshop / Costing / Warehouse / Glass.
-      </div>
-    </div>
-  );
-};
-
-interface NumberingReportBottleRow {
-  key: string;
-  bottleName: string;
-  pcsPerPack: number;
-  /** Deduped defect names reported for this bottle on the report date. */
-  defect: string;
-  /** Cartons entering the report-date sorting session(s). */
-  openingBalancePack: number;
-  shift1Pack: number;
-  shift1Qty: number;
-  shift2Pack: number;
-  shift2Qty: number;
-  shift3Pack: number;
-  shift3Qty: number;
-  totalQty: number;
-  prevBalanceQty: number;
-  todayOkPack: number;
-  todayOkQty: number;
-  todayRejPack: number;
-  todayRejQty: number;
-  /** Cartons completed on the report date (Today OK Pack + Today Rej. Pack). */
-  completedPack: number;
-  rejPct: number | null;
-  cummBalanceQty: number;
-  /** True when populated only from running production bottles (no Numbering entry on date). */
-  isFallback?: boolean;
-}
-
-interface NumberingReportMachineData {
-  bottleRows: NumberingReportBottleRow[];
-}
-
-interface NumberingReportTotals {
-  shift1Pack: number;
-  shift1Qty: number;
-  shift2Pack: number;
-  shift2Qty: number;
-  shift3Pack: number;
-  shift3Qty: number;
-  totalQty: number;
-  prevBalanceQty: number;
-  todayOkPack: number;
-  todayOkQty: number;
-  todayRejPack: number;
-  todayRejQty: number;
-  openingBalancePack: number;
-  completedPack: number;
-  rejPct: number | null;
-  cummBalanceQty: number;
-}
-
-const NUMBERING_REPORT_COLUMNS: ReadonlyArray<{ label: string; width: string }> = [
-  { label: 'M/c.', width: '3.5%' },
-  { label: 'Bottle Name', width: '13.5%' },
-  { label: 'Pcs / pack', width: '4.5%' },
-  { label: 'Pack I', width: '4.5%' },
-  { label: 'Qty. I', width: '5%' },
-  { label: 'Pack II', width: '4.5%' },
-  { label: 'Qty. II', width: '5%' },
-  { label: 'Pack III', width: '4.5%' },
-  { label: 'Qty. III', width: '5%' },
-  { label: 'Defect', width: '12%' },
-  { label: 'Total Qty.', width: '4.5%' },
-  { label: 'Previous Balance Qty.', width: '5%' },
-  { label: 'Today OK Pack', width: '4.5%' },
-  { label: 'Today OK Qty', width: '5%' },
-  { label: 'Today Rej. Pack', width: '4.5%' },
-  { label: 'Today Rej. Qty', width: '5%' },
-  { label: '%', width: '4%' },
-  { label: 'Cumm. Balance Qty.', width: '5.5%' },
-];
-
-const DAILY_NUMBERING_REPORT_COLUMNS: ReadonlyArray<{ label: string; width: string }> = [
-  { label: 'M/c.', width: '3.5%' },
-  { label: 'Bottle Name', width: '14%' },
-  { label: 'Pcs / pack', width: '4%' },
-  { label: 'Defect', width: '15%' },
-  { label: 'Opening balance', width: '6.5%' },
-  { label: 'Total Qty.', width: '6%' },
-  { label: 'Previous Balance Qty.', width: '7%' },
-  { label: 'Today OK Pack', width: '6%' },
-  { label: 'Today OK Qty', width: '6.5%' },
-  { label: 'Today Rej. Pack', width: '6%' },
-  { label: 'Today Rej. Qty', width: '6.5%' },
-  { label: 'Completed', width: '6%' },
-  { label: '%', width: '5%' },
-  { label: 'Cumm. Balance Qty.', width: '8%' },
-];
-
-const numDisplay = (value: number): React.ReactNode => (value > 0 ? value : '\u00a0');
-
-const NumberingReportSheet: React.FC<{
-  subTab: ReportSubTab;
-  onSubTabChange: (next: ReportSubTab) => void;
-  reportDate: string;
-  onReportDateChange: (nextIso: string) => void;
-  machines: Map<MachineNo, NumberingReportMachineData>;
-  totals: NumberingReportTotals;
-  bottleCount: number;
-  defectCategoryByName: Map<string, string>;
-  loading: boolean;
-  loadError: string;
-  /** When false, hides the shift-wise (I/II/III Pack/Qty) columns. */
-  showShifts?: boolean;
-}> = ({
-  subTab,
-  onSubTabChange,
-  reportDate,
-  onReportDateChange,
-  machines,
-  totals,
-  bottleCount,
-  defectCategoryByName,
-  loading,
-  loadError,
-  showShifts = true,
-}) => {
-  const displayDate = toDisplayDate(reportDate);
-  const columns = showShifts ? NUMBERING_REPORT_COLUMNS : DAILY_NUMBERING_REPORT_COLUMNS;
-  const colCount = columns.length;
-  const title = showShifts ? 'NUMBERING REPORT' : 'DAILY NUMBERING REPORT';
-  const visibleMachines = showShifts
-    ? MACHINE_NUMBERS
-    : MACHINE_NUMBERS.filter((machineNo) => (machines.get(machineNo)?.bottleRows.length ?? 0) > 0);
-  return (
-    <div className="prm-qaf10-sheet">
-      <style>{'@page { size: A4 landscape; margin: 0; }'}</style>
-      <ReportControlBar
-        subTab={subTab}
-        onSubTabChange={onSubTabChange}
-        reportDate={reportDate}
-        onReportDateChange={onReportDateChange}
-        summaryText={`Date: ${displayDate} · Bottles: ${bottleCount} · Total Qty: ${totals.totalQty} · Today OK: ${totals.todayOkQty} · Today Rej: ${totals.todayRejQty} · Cumm. Bal: ${totals.cummBalanceQty}`}
-      />
-
-      {loading ? (
-        <p className="prm-status">Loading saved NUMBERING entries…</p>
-      ) : loadError ? (
-        <p className="prm-status prm-status--error">{loadError}</p>
-      ) : null}
-
-      <div className="prm-num-caption">
-        <span>Please find below the Daily Report of Bottles kept aside for Pallet Sorting. ( Numbering).</span>
-        <span>Date : {displayDate}</span>
-      </div>
-
-      <div className="prm-table-scroll">
-      <table className="prm-num-grid prm-num-report-grid">
-        <colgroup>
-          {columns.map((col, idx) => (
-            <col key={`num-rep-col-${idx}`} style={{ width: col.width }} />
-          ))}
-        </colgroup>
-        <thead>
-          <tr>
-            <th className="prm-num-title prm-num-report-title" colSpan={colCount}>{title}</th>
-          </tr>
-          {showShifts ? (
-            <>
-              <tr>
-                <th rowSpan={3}>M/c.</th>
-                <th rowSpan={3}>Bottle Name</th>
-                <th rowSpan={3}>Pcs /<br />pack</th>
-                <th colSpan={6}>Shift wise ( Packets and Qty.)</th>
-                <th rowSpan={3}>Defect</th>
-                <th rowSpan={3}>Total<br />Qty.</th>
-                <th rowSpan={3}>Previous<br />Balance<br />Qty.</th>
-                <th rowSpan={3}>Today<br />OK Pack</th>
-                <th rowSpan={3}>Today<br />OK Qty</th>
-                <th rowSpan={3}>Today<br />Rej. Pack</th>
-                <th rowSpan={3}>Today<br />Rej. Qty</th>
-                <th rowSpan={3}>%</th>
-                <th rowSpan={3}>Cumm.<br />Balance<br />Qty.</th>
-              </tr>
-              <tr>
-                <th colSpan={2}>I</th>
-                <th colSpan={2}>II</th>
-                <th colSpan={2}>III</th>
-              </tr>
-              <tr>
-                <th>Pack</th>
-                <th>Qty.</th>
-                <th>Pack</th>
-                <th>Qty.</th>
-                <th>Pack</th>
-                <th>Qty.</th>
-              </tr>
-            </>
-          ) : (
-            <tr>
-              <th>M/c.</th>
-              <th>Bottle Name</th>
-              <th>Pcs /<br />pack</th>
-              <th>Defect</th>
-              <th>Opening<br />balance</th>
-              <th>Total<br />Qty.</th>
-              <th>Previous<br />Balance<br />Qty.</th>
-              <th>Today<br />OK Pack</th>
-              <th>Today<br />OK Qty</th>
-              <th>Today<br />Rej. Pack</th>
-              <th>Today<br />Rej. Qty</th>
-              <th>Completed</th>
-              <th>%</th>
-              <th>Cumm.<br />Balance<br />Qty.</th>
-            </tr>
-          )}
-        </thead>
-        <tbody>
-          {!showShifts && visibleMachines.length === 0 ? (
-            <tr>
-              <td colSpan={colCount} style={{ textAlign: 'center', padding: '16px 8px', fontWeight: 700 }}>
-                no data entries for today
-              </td>
-            </tr>
-          ) : visibleMachines.map((machineNo, machineIdx) => {
-            const machineData = machines.get(machineNo) ?? { bottleRows: [] };
-            const bottleRows = machineData.bottleRows;
-            // Shift-wise report keeps spacer rows for readability; Daily Numbering removes them.
-            const rowSpan = bottleRows.length * (showShifts ? 2 : 1);
-
-            return (
-              <React.Fragment key={`num-rep-mc-${machineNo}`}>
-                {bottleRows.length === 0 ? (
-                  <tr>
-                    <td className="prm-num-mc">{machineNo}</td>
-                    <td className="prm-num-name">&nbsp;</td>
-                    {Array.from({ length: colCount - 2 }, (_, idx) => (
-                      <td key={`num-rep-mc-${machineNo}-empty-${idx}`}>&nbsp;</td>
-                    ))}
-                  </tr>
-                ) : bottleRows.map((row, rowIdx) => (
-                  <React.Fragment key={`num-rep-mc-${machineNo}-${row.key}`}>
-                    <tr>
-                      {rowIdx === 0 && (
-                        <td className="prm-num-mc" rowSpan={rowSpan}>{machineNo}</td>
-                      )}
-                      <td className="prm-num-name">{row.bottleName || '\u00a0'}</td>
-                      <td>{numDisplay(row.pcsPerPack)}</td>
-                      {showShifts && (
-                        <>
-                          <td>{numDisplay(row.shift1Pack)}</td>
-                          <td>{numDisplay(row.shift1Qty)}</td>
-                          <td>{numDisplay(row.shift2Pack)}</td>
-                          <td>{numDisplay(row.shift2Qty)}</td>
-                          <td>{numDisplay(row.shift3Pack)}</td>
-                          <td>{numDisplay(row.shift3Qty)}</td>
-                        </>
-                      )}
-                      <td className="prm-num-defect">
-                        {row.defect ? (
-                          <DefectTags value={row.defect} categoryByName={defectCategoryByName} />
-                        ) : '\u00a0'}
-                      </td>
-                      {!showShifts && <td>{numDisplay(row.openingBalancePack)}</td>}
-                      <td>{numDisplay(row.totalQty)}</td>
-                      <td>{numDisplay(row.prevBalanceQty)}</td>
-                      <td>{numDisplay(row.todayOkPack)}</td>
-                      <td>{numDisplay(row.todayOkQty)}</td>
-                      <td>{numDisplay(row.todayRejPack)}</td>
-                      <td>{numDisplay(row.todayRejQty)}</td>
-                      {!showShifts && <td>{numDisplay(row.completedPack)}</td>}
-                      <td>{row.rejPct !== null ? `${row.rejPct.toFixed(1)}%` : '\u00a0'}</td>
-                      <td>{row.isFallback ? '\u00a0' : row.cummBalanceQty > 0 ? row.cummBalanceQty : '0'}</td>
-                    </tr>
-                    {showShifts && (
-                      <tr className="prm-num-bottle-gap">
-                        <td colSpan={colCount - 1}>&nbsp;</td>
-                      </tr>
-                    )}
-                  </React.Fragment>
-                ))}
-
-                {showShifts && machineIdx < visibleMachines.length - 1 && (
-                  <tr className="prm-num-mc-gap">
-                    <td colSpan={colCount}>&nbsp;</td>
-                  </tr>
-                )}
-              </React.Fragment>
-            );
-          })}
-
-          <tr className="prm-num-total">
-            <td>&nbsp;</td>
-            <td className="prm-num-name">Total</td>
-            <td>&nbsp;</td>
-            {showShifts && (
-              <>
-                <td>{totals.shift1Pack}</td>
-                <td>{totals.shift1Qty}</td>
-                <td>{totals.shift2Pack}</td>
-                <td>{totals.shift2Qty}</td>
-                <td>{totals.shift3Pack}</td>
-                <td>{totals.shift3Qty}</td>
-              </>
-            )}
-            <td>&nbsp;</td>
-            {!showShifts && <td>{totals.openingBalancePack}</td>}
-            <td>{totals.totalQty}</td>
-            <td>{totals.prevBalanceQty}</td>
-            <td>{totals.todayOkPack}</td>
-            <td>{totals.todayOkQty}</td>
-            <td>{totals.todayRejPack}</td>
-            <td>{totals.todayRejQty}</td>
-            {!showShifts && <td>{totals.completedPack}</td>}
-            <td>{totals.rejPct !== null ? `${totals.rejPct.toFixed(1)}%` : '0.0%'}</td>
-            <td>{totals.cummBalanceQty}</td>
-          </tr>
-        </tbody>
-      </table>
-      </div>
-
-      <div className="prm-qaf10-signatures">
-        <div className="prm-qaf10-signature">Q.A. Executive</div>
-        <div className="prm-qaf10-signature">HOD QA</div>
-      </div>
-      <div className="prm-qaf10-cc">
-        cc : Director / Design &amp; Dev. / Mould Workshop / Costing / Warehouse / Glass.
-      </div>
-    </div>
-  );
-};
-
-const DisposalOfNonConformityReportSheet: React.FC<{
-  subTab: ReportSubTab;
-  onSubTabChange: (next: ReportSubTab) => void;
-  reportDate: string;
-  onReportDateChange: (nextIso: string) => void;
-  reportMonth: string;
-  onReportMonthChange: (next: string) => void;
-  rows: DisposalReportRow[];
-  defectCategoryByName: Map<string, string>;
-  loading: boolean;
-  loadError: string;
-  columns?: ReadonlyArray<{ label: string; width: string }>;
-  titlePrefix?: string;
-  captionText?: string;
-  loadingText?: string;
-  emptyText?: string;
-}> = ({
-  subTab,
-  onSubTabChange,
-  reportDate,
-  onReportDateChange,
-  reportMonth,
-  onReportMonthChange,
-  rows,
-  defectCategoryByName,
-  loading,
-  loadError,
-  columns = QAF24_COLUMNS,
-  titlePrefix = 'DISPOSAL OF NON CONFORMITY',
-  captionText = 'Disposal of Non Conformity (QA-F-24) — SQC / QC Hold / PDI entries.',
-  loadingText = 'Loading saved SQC / QC HOLD entries…',
-  emptyText,
-}) => {
-  const monthLabel = formatMonthLabel(reportMonth);
-  const resolvedEmptyText = emptyText ?? `No SQC / QC Hold / PDI entries for ${monthLabel}.`;
-  const totalBoxes = rows.reduce((s, r) => s + r.totalBox, 0);
-  const totalQty = rows.reduce((s, r) => s + r.totalQty, 0);
-  const okBoxes = rows.reduce((s, r) => s + r.okBox, 0);
-  const okQty = rows.reduce((s, r) => s + r.okQty, 0);
-  const rejBoxes = rows.reduce((s, r) => s + r.rejBox, 0);
-  const rejQty = rows.reduce((s, r) => s + r.rejQty, 0);
-  const totalCompletedCartons = roundTo2(rows.reduce((s, r) => s + r.completedCartons, 0));
-  const denom = okQty + rejQty;
-  const totalRejPct = denom > 0 ? (rejQty / denom) * 100 : 0;
-  const fmtPct = (pct: number, hasData: boolean) => (!hasData ? '-' : pct.toFixed(2));
-
-  // Comfortable on-screen density.
-  const n = rows.length;
-  const fontSize = n <= 18 ? 9.5 : n <= 28 ? 8.8 : n <= 40 ? 8.0 : n <= 55 ? 7.2 : n <= 70 ? 6.4 : n <= 90 ? 5.8 : 5.2;
-  const cellPadY = n <= 18 ? 4 : n <= 28 ? 3 : n <= 40 ? 2.5 : n <= 55 ? 2 : n <= 70 ? 1.5 : 1;
-  const cellPadX = n <= 40 ? 4 : n <= 70 ? 3 : 2;
-  const rowH = n <= 18 ? 22 : n <= 28 ? 20 : n <= 40 ? 18 : n <= 55 ? 16 : n <= 70 ? 14 : 12;
-  const headH = Math.max(rowH, 20);
-
-  // Aggressive print density: ~520px of usable A4-landscape height for rows.
-  const printRowH = Math.max(7, Math.min(21, 520 / Math.max(n, 1)));
-  const printFont = Math.max(4.6, Math.min(9.2, printRowH * 0.58));
-  const printPadY = Math.max(0, Math.min(2, printRowH * 0.07));
-  const printPadX = Math.max(0.5, Math.min(3, cellPadX * 0.6));
-
-  return (
-    <div className="prm-qaf10-sheet prm-disposal-sheet">
-      <style>{`@page { size: A4 landscape; margin: 0; }
-@media print {
-  .prm-disposal-sheet { min-height: 0 !important; }
-  .prm-disposal-caption { font-size: ${Math.max(printFont - 0.3, 5)}pt !important; margin-bottom: 2px !important; }
-  .prm-disposal-grid { font-size: ${printFont}pt !important; line-height: 1.05 !important; width: 100% !important; table-layout: fixed !important; }
-  .prm-disposal-grid th, .prm-disposal-grid td {
-    font-size: ${printFont}pt !important;
-    padding: ${printPadY}px ${printPadX}px !important;
-    line-height: 1.05 !important;
-    border-color: #000 !important;
-  }
-  .prm-disposal-grid thead th { padding: ${printPadY + 0.5}px ${printPadX}px !important; }
-  .prm-disposal-grid tbody tr { height: ${printRowH}px !important; }
-  .prm-disposal-grid tr { break-inside: avoid; page-break-inside: avoid; }
-}`}</style>
-      <ReportControlBar
-        subTab={subTab}
-        onSubTabChange={onSubTabChange}
-        reportDate={reportDate}
-        onReportDateChange={onReportDateChange}
-        reportMonth={reportMonth}
-        onReportMonthChange={onReportMonthChange}
-        summaryText={`Month: ${monthLabel} · Rows: ${rows.length} · Total Qty: ${totalQty} · OK Qty: ${okQty} · Rej Qty: ${rejQty}`}
-      />
-
-      {loading ? (
-        <p className="prm-status">{loadingText}</p>
-      ) : loadError ? (
-        <p className="prm-status prm-status--error">{loadError}</p>
-      ) : null}
-
-      <div className="prm-num-caption prm-disposal-caption">
-        <span>{captionText}</span>
-        <span>Production Month : {monthLabel}</span>
-      </div>
-
-      <div className="prm-table-scroll">
-      <table className="prm-num-grid prm-disposal-grid" style={{ fontSize: `${fontSize}pt`, lineHeight: 1.15 }}>
-        <colgroup>
-          {columns.map((col, idx) => (
-            <col key={`qaf24-col-${idx}`} style={{ width: col.width }} />
-          ))}
-        </colgroup>
-        <thead>
-          <tr>
-            <th className="prm-num-title" colSpan={columns.length} style={{ padding: `${cellPadY + 2}px ${cellPadX}px` }}>
-              {titlePrefix} — {monthLabel}
-            </th>
-          </tr>
-          <tr>
-            {columns.map((col) => (
-              <th key={col.label} style={{ padding: `${cellPadY}px ${cellPadX}px`, height: headH }}>{col.label}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.length === 0 ? (
-            <tr>
-              <td colSpan={columns.length} style={{ textAlign: 'center', padding: '16px 8px', fontWeight: 700 }}>
-                {resolvedEmptyText}
-              </td>
-            </tr>
-          ) : rows.map((row) => (
-            <tr key={row.key} style={{ height: rowH }}>
-              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.sr}</td>
-              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', whiteSpace: 'nowrap' }}>{toDisplayDate(row.date)}</td>
-              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'left', whiteSpace: 'normal', overflowWrap: 'anywhere', overflow: 'visible' }} title={row.item}>{row.item}</td>
-              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.sqcStock}</td>
-              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.packType || ''}</td>
-              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.pcsPerPack || ''}</td>
-              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.totalBox || ''}</td>
-              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.totalQty || ''}</td>
-              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.okBox || ''}</td>
-              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.okQty || ''}</td>
-              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.rejBox || ''}</td>
-              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.rejQty || ''}</td>
-              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{row.completedCartons || ''}</td>
-              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{fmtPct(row.rejPct, row.okQty + row.rejQty > 0)}</td>
-              <td className="prm-disposal-defects" style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'left', whiteSpace: 'normal', overflowWrap: 'anywhere', overflow: 'visible' }} title={row.defects}>
-                {row.defects
-                  ? <DefectTags value={row.defects} categoryByName={defectCategoryByName} />
-                  : '-'}
-              </td>
-            </tr>
-          ))}
-          <tr className="prm-num-total" style={{ height: rowH }}>
-            <td style={{ padding: `${cellPadY}px ${cellPadX}px` }}></td>
-            <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'left' }}>Total</td>
-            <td style={{ padding: `${cellPadY}px ${cellPadX}px` }}></td>
-            <td style={{ padding: `${cellPadY}px ${cellPadX}px` }}></td>
-            <td style={{ padding: `${cellPadY}px ${cellPadX}px` }}></td>
-            <td style={{ padding: `${cellPadY}px ${cellPadX}px` }}></td>
-            <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{totalBoxes}</td>
-            <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{totalQty}</td>
-            <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{okBoxes}</td>
-            <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{okQty}</td>
-            <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{rejBoxes}</td>
-            <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{rejQty}</td>
-            <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{totalCompletedCartons}</td>
-            <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center' }}>{fmtPct(totalRejPct, denom > 0)}</td>
-            <td style={{ padding: `${cellPadY}px ${cellPadX}px` }}></td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-    </div>
-  );
-};
-
 /** Shared detail sheet for SQC, QC HOLD and NUMBERING selections. */
 const DetailTable: React.FC<{
   kind: ResortingKind;
@@ -3793,7 +2208,7 @@ const DetailTable: React.FC<{
           machineNo,
           rows: rows
             .filter((row) => row.machineNo === machineNo)
-            .sort((a, b) => b.productionDate.localeCompare(a.productionDate)),
+            .sort(compareDetailDisplayOrder),
         }))
         .filter((block) => block.rows.length > 0)
     : [];
@@ -3877,8 +2292,8 @@ const DetailTable: React.FC<{
         </td>
         <td>{!row.isChild && row.shift ? ROMAN_SHIFT[row.shift] || String(row.shift) : ''}</td>
         {showLot && <td>{row.isChild ? '' : blankOr(row.lotNo)}</td>}
-        <td>{!row.isChild && row.pcsPerPack > 0 ? row.pcsPerPack : ''}</td>
         <td>{row.isChild ? '' : row.packType || '—'}</td>
+        <td>{!row.isChild && row.pcsPerPack > 0 ? row.pcsPerPack : ''}</td>
         <td>{!row.isChild && row.packs > 0 ? row.packs : ''}</td>
         <td>{!row.isChild && row.pcsPerPack > 0 && row.packs > 0 ? row.pcsPerPack * row.packs : ''}</td>
         <td className="prm-reason-cell">
@@ -4783,150 +3198,190 @@ export const ResortingModule: React.FC = () => {
   // The report is date-independent: one combined fetch returns every saved
   // numbering and SQC / QC HOLD entry on every date. The Status Filter is the
   // only visibility control here.
+  const hydratedRowBottleIdsRef = useRef<Map<string, number>>(new Map());
   useEffect(() => {
     let active = true;
     setLoading(true);
     setLoadError('');
     setAllDataLoaded(false);
 
-    Promise.all([
+    Promise.allSettled([
       repackingRepository.getAllRepackingData(),
       repackingRepository.getResortingLogs(),
-      repackingRepository
-        .getPackingConversions({ status: 'all', page_size: 500 })
-        .catch((err) => {
-          console.error('Failed to load packing conversions:', err);
-          return null;
-        }),
-      repackingRepository
-        .getReturnedStock({ status: 'all', page_size: 2000 })
-        .catch((err) => {
-          console.error('Failed to load returned stock:', err);
-          return null;
-        }),
-      repackingRepository
-        .getPdiRecords({ status: 'all', page_size: 2000 })
-        .catch((err) => {
-          console.error('Failed to load PDI records:', err);
-          return null;
-        }),
-      repackingRepository
-        .getRepackingEntries()
-        .catch((err) => {
-          console.error('Failed to load repacking entries:', err);
-          return null;
-        }),
-    ])
-      .then(([{ numbering, sqc, bottleNames: names }, resortingLogs, packingConversionsRes, returnedStockRes, pdiRes, repackingRes]) => {
-        if (!active) return;
-        const nextBottles = Array.isArray(names) ? names : [];
-        setEntries(Array.isArray(sqc) ? sqc : []);
-        setNumberingEntries(Array.isArray(numbering) ? numbering : []);
+      repackingRepository.getPackingConversions({ status: 'all', page_size: 500 }),
+      repackingRepository.getReturnedStock({ status: 'all', page_size: 2000 }),
+      repackingRepository.getPdiRecords({ status: 'all', page_size: 2000 }),
+      repackingRepository.getRepackingEntries(),
+    ]).then((results) => {
+      if (!active) return;
+
+      const [repackingRes, logsRes, packingConvResult, returnedStockResult, pdiResult, entriesResult] = results;
+      const loadErrors: string[] = [];
+
+      const bottleNameMap = new Map<string, string>();
+      for (const b of bottles) {
+        const id = asText(b.id);
+        if (id) bottleNameMap.set(id, asText(b.name));
+      }
+
+      if (repackingRes.status === 'fulfilled') {
+        const sqcList = asArray<RepackingSqcQcHoldEntry>(repackingRes.value?.sqc);
+        const numberingList = asArray<RepackingNumberingEntry>(repackingRes.value?.numbering);
+        const nextBottles = asArray<BottleNameItem>(repackingRes.value?.bottleNames);
+        setEntries(sqcList);
+        setNumberingEntries(numberingList);
         setBottleNames(nextBottles);
-        setSavedResortingLogs([
-          ...(resortingLogs?.sqc ?? []),
-          ...(resortingLogs?.qc ?? []),
-          ...(resortingLogs?.numbering ?? []),
-        ]);
-        const bottleNameMap = new Map<string, string>();
-        for (const b of bottles) {
-          const id = asText(b.id);
-          if (id) bottleNameMap.set(id, asText(b.name));
-        }
         for (const b of nextBottles) {
           bottleNameMap.set(String(b.bottle_id), asText(b.bottle_name));
         }
-        if (packingConversionsRes && Array.isArray(packingConversionsRes.items)) {
-          const hydrated = hydratePackingConversions(packingConversionsRes.items, bottleNameMap);
-          setPackingConversionRows(hydrated.rows);
-          setPackingSplitRows(hydrated.splits);
-          setPackingAutoById({});
-          setInputBaselines((prev) => ({
-            ...prev,
-            packingConversion: {
-              rows: JSON.stringify(hydrated.rows),
-              continuation: '',
-              extras: JSON.stringify({ splits: hydrated.splits, auto: {} }),
-            },
-          }));
-        }
-        const hydratedRfc = returnedStockRes && Array.isArray(returnedStockRes.items)
-          ? hydrateReturnedStock(returnedStockRes.items, bottleNameMap)
-          : null;
-        const hydratedPdi = pdiRes && Array.isArray(pdiRes.items)
-          ? hydratePdiRows(pdiRes.items, bottleNameMap)
-          : null;
-        const hydratedRepacking = Array.isArray(repackingRes)
-          ? hydrateRepackingRows(repackingRes, bottleNameMap)
-          : null;
-
-        if (hydratedRfc) setRfcRows(hydratedRfc.rows);
-        if (hydratedPdi) setPdiRows(hydratedPdi.rows);
-        if (hydratedRepacking) setRepackingRows(hydratedRepacking.rows);
-
-        if (hydratedRfc || hydratedPdi || hydratedRepacking) {
-          setInputContinuationById((prev) => {
-            const next = { ...prev };
-            const stripPrefix = (prefix: string) => {
-              for (const key of Object.keys(next)) {
-                if (key.startsWith(prefix)) delete next[key];
-              }
-            };
-            if (hydratedRfc) {
-              stripPrefix(INPUT_SHEET_ID_PREFIX.rfc);
-              Object.assign(next, hydratedRfc.continuations);
-            }
-            if (hydratedPdi) {
-              stripPrefix(INPUT_SHEET_ID_PREFIX.pdi);
-              Object.assign(next, hydratedPdi.continuations);
-            }
-            if (hydratedRepacking) {
-              stripPrefix(INPUT_SHEET_ID_PREFIX.repacking);
-              Object.assign(next, hydratedRepacking.continuations);
-            }
-            return next;
-          });
-          setInputBaselines((prev) => ({
-            ...prev,
-            ...(hydratedRfc
-              ? {
-                  rfc: {
-                    rows: JSON.stringify(hydratedRfc.rows),
-                    continuation: continuationSnapshot(hydratedRfc.continuations, 'rfc'),
-                  },
-                }
-              : {}),
-            ...(hydratedPdi
-              ? {
-                  pdi: {
-                    rows: JSON.stringify(hydratedPdi.rows),
-                    continuation: continuationSnapshot(hydratedPdi.continuations, 'pdi'),
-                  },
-                }
-              : {}),
-            ...(hydratedRepacking
-              ? {
-                  repacking: {
-                    rows: JSON.stringify(hydratedRepacking.rows),
-                    continuation: continuationSnapshot(hydratedRepacking.continuations, 'repacking'),
-                  },
-                }
-              : {}),
-          }));
-        }
-        setResortingHydrationToken((token) => token + 1);
-        setAllDataLoaded(true);
-        setLoading(false);
-      })
-      .catch((err) => {
-        if (!active) return;
-        console.error('Failed to load resorting report data:', err);
+      } else {
+        console.error('Failed to load SQC / QC HOLD / Numbering data:', repackingRes.reason);
         setEntries([]);
         setNumberingEntries([]);
+        loadErrors.push(`SQC / QC / Numbering: ${errorMessageOf(repackingRes.reason, 'Request failed')}`);
+      }
+
+      if (logsRes.status === 'fulfilled') {
+        const normalizedLogs = [
+          ...asArray<ResortingLogRecord>(logsRes.value?.sqc),
+          ...asArray<ResortingLogRecord>(logsRes.value?.qc),
+          ...asArray<ResortingLogRecord>(logsRes.value?.numbering),
+        ].map((rec) => ({
+          ...rec,
+          resorting_date: normalizeIsoDate(rec.resorting_date) || asText(rec.resorting_date),
+        }));
+        setSavedResortingLogs(normalizedLogs);
+      } else {
+        console.error('Failed to load resorting logs:', logsRes.reason);
         setSavedResortingLogs([]);
-        setLoadError('Could not load saved NUMBERING / SQC / QC HOLD entries or resorting logs.');
-        setLoading(false);
-      });
+        loadErrors.push(`Resorting logs: ${errorMessageOf(logsRes.reason, 'Request failed')}`);
+      }
+
+      const nextRowBottleIds = new Map<string, number>();
+
+      if (packingConvResult.status === 'fulfilled') {
+        const items = asArray<PackingConversionRecord>(packingConvResult.value);
+        for (const rec of items) {
+          if (rec.bottle_id != null) nextRowBottleIds.set(`rpk-db-${rec.id}`, Number(rec.bottle_id));
+        }
+        const hydrated = hydratePackingConversions(items, bottleNameMap);
+        setPackingConversionRows(hydrated.rows);
+        setPackingSplitRows(hydrated.splits);
+        setPackingAutoById({});
+        setInputBaselines((prev) => ({
+          ...prev,
+          packingConversion: {
+            rows: JSON.stringify(hydrated.rows),
+            continuation: '',
+            extras: JSON.stringify({ splits: hydrated.splits, auto: {} }),
+          },
+        }));
+      } else {
+        console.error('Failed to load packing conversions:', packingConvResult.reason);
+        loadErrors.push(`Packing Conversion: ${errorMessageOf(packingConvResult.reason, 'Request failed')}`);
+      }
+
+      let hydratedRfc: { rows: RfcRow[]; continuations: Record<string, InputContinuationState> } | null = null;
+      if (returnedStockResult.status === 'fulfilled') {
+        const items = asArray<ReturnedStockRecord>(returnedStockResult.value);
+        for (const rec of items) {
+          if (rec.bottle_id != null) nextRowBottleIds.set(`rfc-db-${rec.id}`, Number(rec.bottle_id));
+        }
+        hydratedRfc = hydrateReturnedStock(items, bottleNameMap);
+        setRfcRows(hydratedRfc.rows);
+      } else {
+        console.error('Failed to load returned stock:', returnedStockResult.reason);
+        loadErrors.push(`Returned Stock: ${errorMessageOf(returnedStockResult.reason, 'Request failed')}`);
+      }
+
+      let hydratedPdi: { rows: PdiRow[]; continuations: Record<string, InputContinuationState> } | null = null;
+      if (pdiResult.status === 'fulfilled') {
+        const items = asArray<PdiRecord>(pdiResult.value);
+        for (const rec of items) {
+          if (rec.bottle_id != null) nextRowBottleIds.set(`pdi-db-${rec.id}`, Number(rec.bottle_id));
+        }
+        hydratedPdi = hydratePdiRows(items, bottleNameMap);
+        setPdiRows(hydratedPdi.rows);
+      } else {
+        console.error('Failed to load PDI records:', pdiResult.reason);
+        loadErrors.push(`PDI: ${errorMessageOf(pdiResult.reason, 'Request failed')}`);
+      }
+
+      let hydratedRepacking: { rows: RepackingRow[]; continuations: Record<string, InputContinuationState> } | null = null;
+      if (entriesResult.status === 'fulfilled') {
+        const items = asArray<RepackingEntryRecord>(entriesResult.value);
+        for (const rec of items) {
+          if (rec.bottle_id != null) nextRowBottleIds.set(`rep-db-${rec.id}`, Number(rec.bottle_id));
+        }
+        hydratedRepacking = hydrateRepackingRows(items, bottleNameMap);
+        setRepackingRows(hydratedRepacking.rows);
+      } else {
+        console.error('Failed to load repacking entries:', entriesResult.reason);
+        loadErrors.push(`Repacking: ${errorMessageOf(entriesResult.reason, 'Request failed')}`);
+      }
+
+      for (const [rowId, bottleId] of nextRowBottleIds) {
+        hydratedRowBottleIdsRef.current.set(rowId, bottleId);
+      }
+
+      if (hydratedRfc || hydratedPdi || hydratedRepacking) {
+        setInputContinuationById((prev) => {
+          const next = { ...prev };
+          const stripPrefix = (prefix: string) => {
+            for (const key of Object.keys(next)) {
+              if (key.startsWith(prefix)) delete next[key];
+            }
+          };
+          if (hydratedRfc) {
+            stripPrefix(INPUT_SHEET_ID_PREFIX.rfc);
+            Object.assign(next, hydratedRfc.continuations);
+          }
+          if (hydratedPdi) {
+            stripPrefix(INPUT_SHEET_ID_PREFIX.pdi);
+            Object.assign(next, hydratedPdi.continuations);
+          }
+          if (hydratedRepacking) {
+            stripPrefix(INPUT_SHEET_ID_PREFIX.repacking);
+            Object.assign(next, hydratedRepacking.continuations);
+          }
+          return next;
+        });
+        setInputBaselines((prev) => ({
+          ...prev,
+          ...(hydratedRfc
+            ? {
+                rfc: {
+                  rows: JSON.stringify(hydratedRfc.rows),
+                  continuation: continuationSnapshot(hydratedRfc.continuations, 'rfc'),
+                },
+              }
+            : {}),
+          ...(hydratedPdi
+            ? {
+                pdi: {
+                  rows: JSON.stringify(hydratedPdi.rows),
+                  continuation: continuationSnapshot(hydratedPdi.continuations, 'pdi'),
+                },
+              }
+            : {}),
+          ...(hydratedRepacking
+            ? {
+                repacking: {
+                  rows: JSON.stringify(hydratedRepacking.rows),
+                  continuation: continuationSnapshot(hydratedRepacking.continuations, 'repacking'),
+                },
+              }
+            : {}),
+        }));
+      }
+
+      if (loadErrors.length > 0) {
+        setLoadError(`Could not load resorting data: ${loadErrors.join(' | ')}`);
+      }
+      setResortingHydrationToken((token) => token + 1);
+      setAllDataLoaded(true);
+      setLoading(false);
+    });
 
     return () => {
       active = false;
@@ -5101,12 +3556,14 @@ export const ResortingModule: React.FC = () => {
     rec: PdiRecord,
     nameById: Map<string, string>
   ): PdiRow => {
-    const bottleName = rec.bottle_name ?? (rec.bottle_id != null ? nameById.get(String(rec.bottle_id)) ?? '' : '');
+    const bottleName = asText(rec.bottle_name) || (rec.bottle_id != null ? nameById.get(String(rec.bottle_id)) ?? '' : '');
+    const pdiDate = normalizeIsoDate(rec.pdi_date) || asText(rec.pdi_date);
+    const resortingDate = normalizeIsoDate(rec.resorting_date) || pdiDate;
     const row: PdiRow = {
       id: `pdi-db-${rec.id}`,
       dbId: rec.id,
       entryId: rec.entry_id,
-      date: rec.pdi_date,
+      date: pdiDate,
       batchId: rec.batch_id ?? '',
       bottleName,
       packSize: rec.pack_size ?? '',
@@ -5114,7 +3571,7 @@ export const ResortingModule: React.FC = () => {
       cartons: rec.cartons != null ? String(rec.cartons) : '',
       bottles: rec.bottles != null ? String(rec.bottles) : '',
       defect: '',
-      resortingDate: rec.resorting_date || rec.pdi_date,
+      resortingDate,
       shift: '',
       okQty: rec.ok_qty > 0 ? String(rec.ok_qty) : '',
       rejected: rec.rejected > 0 ? String(rec.rejected) : '',
@@ -5132,7 +3589,11 @@ export const ResortingModule: React.FC = () => {
     groupEntryRecords(
       records,
       (day1) => pdiRecordToUi(day1, nameById),
-      (rec, day1) => rec.resorting_date || day1.resorting_date || day1.pdi_date,
+      (rec, day1) =>
+        normalizeIsoDate(rec.resorting_date) ||
+        normalizeIsoDate(day1.resorting_date) ||
+        normalizeIsoDate(day1.pdi_date) ||
+        asText(day1.pdi_date),
       (rec) => rec.ok_qty ?? 0,
       (rec) => rec.rejected ?? 0
     );
@@ -5150,8 +3611,9 @@ export const ResortingModule: React.FC = () => {
     rec: RepackingEntryRecord,
     nameById: Map<string, string>
   ): RepackingRow => {
-    const bottleName = rec.bottle_name ?? (rec.bottle_id != null ? nameById.get(String(rec.bottle_id)) ?? '' : '');
-    const entryDate = rec.entry_date || todayIsoDate();
+    const bottleName = asText(rec.bottle_name) || (rec.bottle_id != null ? nameById.get(String(rec.bottle_id)) ?? '' : '');
+    const entryDate = normalizeIsoDate(rec.entry_date) || todayIsoDate();
+    const resortingDate = normalizeIsoDate(rec.resorting_date) || entryDate;
     const row: RepackingRow = {
       id: `rep-db-${rec.id}`,
       dbId: rec.id,
@@ -5164,7 +3626,7 @@ export const ResortingModule: React.FC = () => {
       cartons: rec.cartons != null ? String(rec.cartons) : '',
       bottles: rec.bottles != null ? String(rec.bottles) : '',
       defect: '',
-      resortingDate: rec.resorting_date || entryDate,
+      resortingDate,
       shift: '',
       okQty: (rec.ok_qty ?? 0) > 0 ? String(rec.ok_qty) : '',
       rejected: (rec.rejected ?? 0) > 0 ? String(rec.rejected) : '',
@@ -5182,7 +3644,11 @@ export const ResortingModule: React.FC = () => {
     groupEntryRecords(
       records,
       (day1) => repackingRecordToUi(day1, nameById),
-      (rec, day1) => rec.resorting_date || day1.resorting_date || day1.entry_date || todayIsoDate(),
+      (rec, day1) =>
+        normalizeIsoDate(rec.resorting_date) ||
+        normalizeIsoDate(day1.resorting_date) ||
+        normalizeIsoDate(day1.entry_date) ||
+        todayIsoDate(),
       (rec) => rec.ok_qty ?? 0,
       (rec) => rec.rejected ?? 0
     );
@@ -5212,13 +3678,14 @@ export const ResortingModule: React.FC = () => {
   ): { row: PackingConversionRow; splits: PackingSplitRow[] } => {
     const rowId = `rpk-db-${rec.id}`;
     const leg1 = rec.legs[0];
+    const entryDate = normalizeIsoDate(rec.entry_date) || asText(rec.entry_date);
     const row: PackingConversionRow = {
       id: rowId,
       dbId: rec.id,
       leg1DbId: leg1?.id,
-      date: rec.entry_date,
+      date: entryDate,
       batchId: rec.batch_id,
-      bottleName: rec.bottle_name || nameById.get(String(rec.bottle_id)) || '',
+      bottleName: asText(rec.bottle_name) || nameById.get(String(rec.bottle_id)) || '',
       packSize: String(rec.pack_size),
       packType: rec.pack_type,
       cartons: String(rec.cartons),
@@ -5238,7 +3705,7 @@ export const ResortingModule: React.FC = () => {
       id: `rpk-split-db-${leg.id}`,
       dbLegId: leg.id,
       parentId: rowId,
-      date: rec.entry_date,
+      date: entryDate,
       repackSize: String(leg.repack_size),
       repackType: leg.repack_type,
       repackCartons: leg.repack_cartons > 0 ? String(leg.repack_cartons) : '',
@@ -5272,12 +3739,14 @@ export const ResortingModule: React.FC = () => {
     rec: ReturnedStockRecord,
     nameById: Map<string, string>
   ): RfcRow => {
-    const bottleName = rec.bottle_name ?? nameById.get(String(rec.bottle_id)) ?? '';
+    const bottleName = asText(rec.bottle_name) || (rec.bottle_id != null ? nameById.get(String(rec.bottle_id)) ?? '' : '');
+    const entryDate = normalizeIsoDate(rec.entry_date) || asText(rec.entry_date);
+    const resortingDate = normalizeIsoDate(rec.resorting_date) || entryDate;
     const row: RfcRow = {
       id: `rfc-db-${rec.id}`,
       dbId: rec.id,
       entryId: rec.entry_id,
-      date: rec.entry_date,
+      date: entryDate,
       batchId: rec.batch_id || '',
       bottleName,
       packSize: String(rec.pack_size),
@@ -5285,7 +3754,7 @@ export const ResortingModule: React.FC = () => {
       cartons: String(rec.cartons),
       bottles: String(rec.bottles),
       defect: (rec.defect_names ?? []).join(', '),
-      resortingDate: rec.resorting_date || rec.entry_date,
+      resortingDate,
       shift: '',
       okQty: rec.ok_cartons > 0 ? String(rec.ok_cartons) : '',
       rejected: rec.rejected_cartons > 0 ? String(rec.rejected_cartons) : '',
@@ -5303,7 +3772,11 @@ export const ResortingModule: React.FC = () => {
     groupEntryRecords(
       records,
       (day1) => rfcRecordToUi(day1, nameById),
-      (rec, day1) => rec.resorting_date || day1.resorting_date || day1.entry_date,
+      (rec, day1) =>
+        normalizeIsoDate(rec.resorting_date) ||
+        normalizeIsoDate(day1.resorting_date) ||
+        normalizeIsoDate(day1.entry_date) ||
+        asText(day1.entry_date),
       (rec) => rec.ok_cartons ?? 0,
       (rec) => rec.rejected_cartons ?? 0
     );
@@ -5457,98 +3930,6 @@ export const ResortingModule: React.FC = () => {
     if (!state) return saved !== undefined;
     return saved !== JSON.stringify(state);
   };
-  /**
-   * UI ids in one report sheet whose resorting date or progress differs from
-   * the last saved log. Used both for the amber badge and for tinting the
-   * exact edited row (parent or `↳` continuation).
-   */
-  const reportEditedUiIdsForKind = (kind: ResortingKind): Set<string> => {
-    const edited = new Set<string>();
-    const savedByUiId = new Map<string, ResortingLogRecord>();
-    for (const rec of savedResortingLogs) {
-      if (rec.kind !== kind) continue;
-      const uiId = rec.depth === 0 ? rec.source_key : `${rec.source_key}#${rec.depth}`;
-      savedByUiId.set(uiId, rec);
-    }
-    for (const [uiId, date] of Object.entries(resortingDateByUiId)) {
-      if (kindFromUiId(uiId) !== kind) continue;
-      const saved = savedByUiId.get(uiId);
-      if (!saved || (saved.resorting_date || '') !== date) edited.add(uiId);
-    }
-    for (const [uiId, rec] of savedByUiId) {
-      if (rec.resorting_date && !(uiId in resortingDateByUiId)) edited.add(uiId);
-    }
-    for (const batch of resortingBatches) {
-      if (batch.kind !== kind) continue;
-      const entry = batch.entries[0];
-      const saved = savedByUiId.get(batch.sourceKey);
-      const okQty = entry?.okQty ?? 0;
-      const rejected = entry?.rejected ?? 0;
-      if (!saved) {
-        if (okQty !== 0 || rejected !== 0) edited.add(batch.sourceKey);
-        continue;
-      }
-      if (okQty !== saved.ok_qty || rejected !== saved.rejected) {
-        edited.add(batch.sourceKey);
-      }
-    }
-    for (const [uiId, progress] of Object.entries(childProgressById)) {
-      if (kindFromUiId(uiId) !== kind) continue;
-      const saved = savedByUiId.get(uiId);
-      if (!saved || saved.ok_qty !== progress.okQty || saved.rejected !== progress.rejected) {
-        edited.add(uiId);
-      }
-    }
-    for (const [uiId, rec] of savedByUiId) {
-      if (rec.depth === 0) continue;
-      const progress = childProgressById[uiId];
-      if (!progress && (rec.ok_qty !== 0 || rec.rejected !== 0)) edited.add(uiId);
-    }
-    return edited;
-  };
-  const reportEditedUiIdsByKind = useMemo(() => {
-    const byKind: Record<ResortingKind, Set<string>> = {
-      sqc: new Set(),
-      qc: new Set(),
-      numbering: new Set(),
-    };
-    // Before the saved rows have been hydrated the editable state is still
-    // empty, which would otherwise look like local edits.
-    if (loading || !allDataLoaded || hydratedReportToken !== resortingHydrationToken) {
-      return byKind;
-    }
-    for (const kind of ['sqc', 'qc', 'numbering'] as const) {
-      byKind[kind] = reportEditedUiIdsForKind(kind);
-    }
-    return byKind;
-  }, [
-    allDataLoaded,
-    childProgressById,
-    hydratedReportToken,
-    loading,
-    resortingBatches,
-    resortingDateByUiId,
-    resortingHydrationToken,
-    savedResortingLogs,
-  ]);
-  const reportKindsWithChanges = useMemo(() => {
-    const next = new Set<ResortingKind>();
-    for (const kind of ['sqc', 'qc', 'numbering'] as const) {
-      if (reportEditedUiIdsByKind[kind].size > 0) next.add(kind);
-    }
-    return next;
-  }, [reportEditedUiIdsByKind]);
-  /** Flat set consumed by the shared detail tables to tint edited rows. */
-  const reportEditedUiIds = useMemo(() => {
-    const next = new Set<string>();
-    for (const kind of ['sqc', 'qc', 'numbering'] as const) {
-      for (const uiId of reportEditedUiIdsByKind[kind]) next.add(uiId);
-    }
-    return next;
-  }, [reportEditedUiIdsByKind]);
-  /** Report-sheet edits and input-sheet edits share the one amber warning. */
-  const hasUnsavedChanges = reportKindsWithChanges.size > 0 || dirtyInputKinds.size > 0;
-
   const batchLookup = useMemo(() => {
     const map = new Map<string, { bottleName: string; packSize: string; packType: string; bottles: string }>();
     const add = (jobId: unknown, bottleName: unknown, packSize: unknown, packType: unknown, bottles: unknown) => {
@@ -6153,10 +4534,47 @@ export const ResortingModule: React.FC = () => {
     return rows;
   }, [sqcGroupsByMachine, qcGroups, numberingGroupsByMachine]);
 
+  /** Reconcile 9-part sourceKey rows with unambiguous legacy 8-part saved logs. */
+  const effectiveSavedResortingLogs = useMemo(() => {
+    const exactDetailKeys = new Set(allDetailRows.map((d) => `${d.kind}|${d.sourceKey}`));
+    const detailsByLegacyKey = new Map<string, ResortingDetailRow[]>();
+    for (const detail of allDetailRows) {
+      const legacy = stripPcsFromSourceKey(detail.sourceKey);
+      if (!legacy) continue;
+      const key = `${detail.kind}|${legacy}`;
+      const list = detailsByLegacyKey.get(key) ?? [];
+      list.push(detail);
+      detailsByLegacyKey.set(key, list);
+    }
+
+    const depthZeroByKindKey = new Map<string, ResortingLogRecord>();
+    for (const rec of savedResortingLogs) {
+      if (rec.depth === 0) depthZeroByKindKey.set(`${rec.kind}|${rec.source_key}`, rec);
+    }
+
+    return savedResortingLogs.map((rec) => {
+      const kindKey = `${rec.kind}|${rec.source_key}`;
+      if (exactDetailKeys.has(kindKey)) return rec;
+      const candidates = detailsByLegacyKey.get(kindKey);
+      if (!candidates || candidates.length === 0) return rec;
+      if (candidates.length === 1) {
+        return { ...rec, source_key: candidates[0].sourceKey };
+      }
+      const depthZero = depthZeroByKindKey.get(kindKey);
+      if (depthZero) {
+        const openingMatches = candidates.filter((c) => c.packs === depthZero.opening_packs);
+        if (openingMatches.length === 1) {
+          return { ...rec, source_key: openingMatches[0].sourceKey };
+        }
+      }
+      return rec;
+    });
+  }, [savedResortingLogs, allDetailRows]);
+
   /** Exact key of one persisted depth, used to decide which rows Save sends. */
   const savedDepthKeys = useMemo(
-    () => new Set(savedResortingLogs.map((rec) => `${rec.kind}|${rec.source_key}|${rec.depth}`)),
-    [savedResortingLogs]
+    () => new Set(effectiveSavedResortingLogs.map((rec) => `${rec.kind}|${rec.source_key}|${rec.depth}`)),
+    [effectiveSavedResortingLogs]
   );
 
   // Category lookup comes from the DB master so inline Reason badges keep their
@@ -6169,15 +4587,77 @@ export const ResortingModule: React.FC = () => {
     return map;
   }, [defectGroups]);
 
+  // Backfill missing bottle names on clean input-sheet rows if useERP() bottles resolve after initial load.
+  useEffect(() => {
+    if (!allDataLoaded || bottleLookup.size === 0) return;
+
+    const patchCleanRows = <T extends { id: string; bottleName: string }>(
+      kind: InputSheetKind,
+      setRows: React.Dispatch<React.SetStateAction<T[]>>
+    ) => {
+      const patchedSnapshots = new Map<string, string>();
+      setRows((prev) => {
+        let changed = false;
+        const next = prev.map((row) => {
+          if (row.bottleName.trim() !== '') return row;
+          if (inputRowBaselineMaps[kind].get(row.id) !== JSON.stringify(row)) return row;
+          const bottleId = hydratedRowBottleIdsRef.current.get(row.id);
+          if (bottleId === undefined) return row;
+          const resolved = bottleLookup.get(String(bottleId));
+          if (!resolved) return row;
+          changed = true;
+          const updated = { ...row, bottleName: resolved };
+          patchedSnapshots.set(row.id, JSON.stringify(updated));
+          return updated;
+        });
+        return changed ? next : prev;
+      });
+      if (patchedSnapshots.size > 0) {
+        setInputBaselines((prev) => {
+          try {
+            const parsed: unknown = JSON.parse(prev[kind].rows);
+            if (!Array.isArray(parsed)) return prev;
+            let baselineChanged = false;
+            const updatedRows = parsed.map((item) => {
+              if (item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string') {
+                const snap = patchedSnapshots.get((item as { id: string }).id);
+                if (snap) {
+                  baselineChanged = true;
+                  return JSON.parse(snap);
+                }
+              }
+              return item;
+            });
+            return baselineChanged
+              ? { ...prev, [kind]: { ...prev[kind], rows: JSON.stringify(updatedRows) } }
+              : prev;
+          } catch {
+            return prev;
+          }
+        });
+      }
+    };
+
+    patchCleanRows('pdi', setPdiRows);
+    patchCleanRows('packingConversion', setPackingConversionRows);
+    patchCleanRows('repacking', setRepackingRows);
+    patchCleanRows('rfc', setRfcRows);
+  }, [allDataLoaded, bottleLookup, inputRowBaselineMaps]);
+
   /**
    * Hydrate all resorting state from PostgreSQL after a fetch (mount / Refresh).
    * Later detail-row changes only ensure every merged row still has a working
    * batch, so in-flight edits are never thrown away.
    */
   useEffect(() => {
-    if (loading || loadError || !allDataLoaded) return;
+    if (loading || !allDataLoaded) return;
 
     const isFreshHydration = resortingHydrationToken !== hydratedTokenRef.current;
+    const parentByKey = new Map<string, ResortingLogRecord>();
+    for (const rec of effectiveSavedResortingLogs) {
+      if (rec.depth === 0) parentByKey.set(`${rec.kind}|${rec.source_key}`, rec);
+    }
+
     if (!isFreshHydration) {
       setResortingBatches((prev) => {
         const bySourceKey = new Map(prev.map((batch) => [`${batch.kind}|${batch.sourceKey}`, batch]));
@@ -6185,7 +4665,8 @@ export const ResortingModule: React.FC = () => {
         for (const detail of allDetailRows) {
           const key = `${detail.kind}|${detail.sourceKey}`;
           if (!bySourceKey.has(key)) {
-            bySourceKey.set(key, makeDetailBatch(detail));
+            const saved = parentByKey.get(key);
+            bySourceKey.set(key, makeDetailBatch(detail, saved?.ok_qty ?? 0, saved?.rejected ?? 0));
             changed = true;
           }
         }
@@ -6195,15 +4676,12 @@ export const ResortingModule: React.FC = () => {
     }
     hydratedTokenRef.current = resortingHydrationToken;
 
-    const parentByKey = new Map<string, ResortingLogRecord>();
     const childProgress: Record<string, ChildProgressState> = {};
     const dates: Record<string, string> = {};
-    for (const rec of savedResortingLogs) {
+    for (const rec of effectiveSavedResortingLogs) {
       const uiId = rec.depth === 0 ? rec.source_key : `${rec.source_key}#${rec.depth}`;
       dates[uiId] = rec.resorting_date;
-      if (rec.depth === 0) {
-        parentByKey.set(`${rec.kind}|${rec.source_key}`, rec);
-      } else {
+      if (rec.depth > 0) {
         childProgress[uiId] = { okQty: rec.ok_qty, rejected: rec.rejected };
       }
     }
@@ -6219,10 +4697,9 @@ export const ResortingModule: React.FC = () => {
   }, [
     allDataLoaded,
     allDetailRows,
+    effectiveSavedResortingLogs,
     loading,
-    loadError,
     resortingHydrationToken,
-    savedResortingLogs,
   ]);
 
   // Every sheet shows all machines; rows are narrowed by the filter bar.
@@ -6281,7 +4758,7 @@ export const ResortingModule: React.FC = () => {
   const savedFinalBalanceFor = (row: ResortingDetailRow): number => {
     if (row.packs <= 0) return 0;
     const byDepth = new Map<number, ResortingLogRecord>();
-    for (const rec of savedResortingLogs) {
+    for (const rec of effectiveSavedResortingLogs) {
       if (rec.kind === row.kind && rec.source_key === row.sourceKey) byDepth.set(rec.depth, rec);
     }
     const parent = byDepth.get(0);
@@ -6298,6 +4775,96 @@ export const ResortingModule: React.FC = () => {
     }
     return balance;
   };
+
+  /**
+   * UI ids in one report sheet whose resorting date or progress differs from
+   * the last saved log. Used both for the amber badge and for tinting the
+   * exact edited row (parent or `↳` continuation).
+   */
+  const reportEditedUiIdsForKind = (kind: ResortingKind): Set<string> => {
+    const edited = new Set<string>();
+    const savedByUiId = new Map<string, ResortingLogRecord>();
+    for (const rec of effectiveSavedResortingLogs) {
+      if (rec.kind !== kind) continue;
+      const uiId = rec.depth === 0 ? rec.source_key : `${rec.source_key}#${rec.depth}`;
+      savedByUiId.set(uiId, rec);
+    }
+    for (const [uiId, date] of Object.entries(resortingDateByUiId)) {
+      if (kindFromUiId(uiId) !== kind) continue;
+      const saved = savedByUiId.get(uiId);
+      if (!saved || (saved.resorting_date || '') !== date) edited.add(uiId);
+    }
+    for (const [uiId, rec] of savedByUiId) {
+      if (rec.resorting_date && !(uiId in resortingDateByUiId)) edited.add(uiId);
+    }
+    for (const batch of resortingBatches) {
+      if (batch.kind !== kind) continue;
+      const entry = batch.entries[0];
+      const saved = savedByUiId.get(batch.sourceKey);
+      const okQty = entry?.okQty ?? 0;
+      const rejected = entry?.rejected ?? 0;
+      if (!saved) {
+        if (okQty !== 0 || rejected !== 0) edited.add(batch.sourceKey);
+        continue;
+      }
+      if (okQty !== saved.ok_qty || rejected !== saved.rejected) {
+        edited.add(batch.sourceKey);
+      }
+    }
+    for (const [uiId, progress] of Object.entries(childProgressById)) {
+      if (kindFromUiId(uiId) !== kind) continue;
+      const saved = savedByUiId.get(uiId);
+      if (!saved || saved.ok_qty !== progress.okQty || saved.rejected !== progress.rejected) {
+        edited.add(uiId);
+      }
+    }
+    for (const [uiId, rec] of savedByUiId) {
+      if (rec.depth === 0) continue;
+      const progress = childProgressById[uiId];
+      if (!progress && (rec.ok_qty !== 0 || rec.rejected !== 0)) edited.add(uiId);
+    }
+    return edited;
+  };
+  const reportEditedUiIdsByKind = useMemo(() => {
+    const byKind: Record<ResortingKind, Set<string>> = {
+      sqc: new Set(),
+      qc: new Set(),
+      numbering: new Set(),
+    };
+    if (loading || !allDataLoaded || hydratedReportToken !== resortingHydrationToken) {
+      return byKind;
+    }
+    for (const kind of ['sqc', 'qc', 'numbering'] as const) {
+      byKind[kind] = reportEditedUiIdsForKind(kind);
+    }
+    return byKind;
+  }, [
+    allDataLoaded,
+    childProgressById,
+    effectiveSavedResortingLogs,
+    hydratedReportToken,
+    loading,
+    resortingBatches,
+    resortingDateByUiId,
+    resortingHydrationToken,
+  ]);
+  const reportKindsWithChanges = useMemo(() => {
+    const next = new Set<ResortingKind>();
+    for (const kind of ['sqc', 'qc', 'numbering'] as const) {
+      if (reportEditedUiIdsByKind[kind].size > 0) next.add(kind);
+    }
+    return next;
+  }, [reportEditedUiIdsByKind]);
+  /** Flat set consumed by the shared detail tables to tint edited rows. */
+  const reportEditedUiIds = useMemo(() => {
+    const next = new Set<string>();
+    for (const kind of ['sqc', 'qc', 'numbering'] as const) {
+      for (const uiId of reportEditedUiIdsByKind[kind]) next.add(uiId);
+    }
+    return next;
+  }, [reportEditedUiIdsByKind]);
+  /** Report-sheet edits and input-sheet edits share the one amber warning. */
+  const hasUnsavedChanges = reportKindsWithChanges.size > 0 || dirtyInputKinds.size > 0;
 
   /**
    * Every resorting-session date belonging to one base record: the primary row
@@ -6577,8 +5144,10 @@ export const ResortingModule: React.FC = () => {
           matchesStatus(savedFinalBalanceFor(row), statusFilter) &&
           matchesRowSearch('sqc', row))
     );
-    return statusFilter === 'all' ? filtered.sort(compareAllDataReportRows) : filtered;
-  }, [allDetailRows, savedResortingLogs, resortingBatches, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, allDataFilters, searchQuery]);
+    return statusFilter === 'all' || statusFilter === 'completed'
+      ? filtered.sort(compareAllDataReportRows)
+      : filtered;
+  }, [allDetailRows, effectiveSavedResortingLogs, resortingBatches, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, allDataFilters, searchQuery]);
   const qcReportRows = useMemo(() => {
     const filtered = dedupeReportRows(allDetailRows).filter((row) =>
       row.kind === 'qc' &&
@@ -6588,8 +5157,10 @@ export const ResortingModule: React.FC = () => {
           matchesStatus(savedFinalBalanceFor(row), statusFilter) &&
           matchesRowSearch('qc', row))
     );
-    return statusFilter === 'all' ? filtered.sort(compareAllDataReportRows) : filtered;
-  }, [allDetailRows, savedResortingLogs, resortingBatches, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, allDataFilters, searchQuery]);
+    return statusFilter === 'all' || statusFilter === 'completed'
+      ? filtered.sort(compareAllDataReportRows)
+      : filtered;
+  }, [allDetailRows, effectiveSavedResortingLogs, resortingBatches, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, allDataFilters, searchQuery]);
   const numberingReportRows = useMemo(() => {
     const filtered = dedupeReportRows(allDetailRows).filter((row) =>
       row.kind === 'numbering' &&
@@ -6599,15 +5170,14 @@ export const ResortingModule: React.FC = () => {
           matchesStatus(savedFinalBalanceFor(row), statusFilter) &&
           matchesRowSearch('numbering', row))
     );
-    return statusFilter === 'all' ? filtered.sort(compareAllDataReportRows) : filtered;
-  }, [allDetailRows, savedResortingLogs, resortingBatches, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, allDataFilters, searchQuery]);
+    return statusFilter === 'all' || statusFilter === 'completed'
+      ? filtered.sort(compareAllDataReportRows)
+      : filtered;
+  }, [allDetailRows, effectiveSavedResortingLogs, resortingBatches, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, allDataFilters, searchQuery]);
 
   // ── All Data / Completed pagination (50 parent entries per page) ────────
   // Input sheets are flat, but they must follow the same completed date range
   // and 50-row page limit as the report sheets.
-  const isPersistedInputRow = (row: { dbId?: unknown }): boolean =>
-    row.dbId !== undefined && row.dbId !== null && String(row.dbId) !== '';
-
   const hasInputProgress = (row: { id: string; cartons: string; okQty: string; rejected: string }): boolean => {
     if (asNum(row.okQty) > 0 || asNum(row.rejected) > 0) return true;
     return buildInputContinuationChain(row.id, asNum(row.cartons), row.okQty, row.rejected).some(
@@ -6787,7 +5357,7 @@ export const ResortingModule: React.FC = () => {
   };
 
   const pdiFilteredRows = dedupeById(pdiRows).filter((r) => matchesInputStatusAndRange('pdi', r));
-  const pdiVisibleRows = statusFilter === 'all'
+  const pdiVisibleRows = statusFilter === 'all' || statusFilter === 'completed'
     ? pdiFilteredRows.sort(compareAllDataInputRows)
     : pdiFilteredRows;
   const packingConversionFilteredRows = dedupeById(packingConversionRows).filter((r) => {
@@ -6805,306 +5375,45 @@ export const ResortingModule: React.FC = () => {
     }
     return r.status === 'pending' && matchesRowSearch('packingConversion', r);
   });
-  const packingConversionVisibleRows = statusFilter === 'all'
+  const packingConversionVisibleRows = statusFilter === 'all' || statusFilter === 'completed'
     ? packingConversionFilteredRows.sort(compareAllDataInputRows)
     : packingConversionFilteredRows;
   const repackingFilteredRows = dedupeById(repackingRows).filter((r) => matchesInputStatusAndRange('repacking', r));
-  const repackingVisibleRows = statusFilter === 'all'
+  const repackingVisibleRows = statusFilter === 'all' || statusFilter === 'completed'
     ? repackingFilteredRows.sort(compareAllDataInputRows)
     : repackingFilteredRows;
   const rfcFilteredRows = dedupeById(rfcRows).filter((r) => matchesInputStatusAndRange('rfc', r));
-  const rfcVisibleRows = statusFilter === 'all'
+  const rfcVisibleRows = statusFilter === 'all' || statusFilter === 'completed'
     ? rfcFilteredRows.sort(compareAllDataInputRows)
     : rfcFilteredRows;
 
-  /** Month-filtered QA-F-24 data: one row per resorting session, pure carton quantities. */
-  const disposalReportData = useMemo(() => {
-    const builder = createDisposalReportBuilder(
-      reportMonth,
-      savedResortingLogs,
-      new Set<ResortingKind>(['sqc', 'qc'])
-    );
+  const reportData = useResortingReportsData({
+    reportDate,
+    reportMonth,
+    reportSubTab,
+    savedResortingLogs: effectiveSavedResortingLogs,
+    sqcGroupsByMachine,
+    qcGroups,
+    numberingGroupsByMachine,
+    pdiRows,
+    inputContinuationById,
+    buildInputContinuationChain,
+    resortingBatches,
+    resortingDateByUiId,
+    childProgressById,
+  });
 
-    /** Completed PDI rows land in the monthly report as "Stock", split by day. */
-    const pushPdiSessions = (row: PdiRow) => {
-      if (row.status !== 'completed') return;
-      const cartons = Math.max(0, asNum(row.cartons));
-      const pcsPerPack = Math.max(0, asNum(row.packSize));
-      if (cartons <= 0 && pcsPerPack <= 0) return;
-      const parentDate = row.resortingDate || row.date || todayIsoDate();
-      const sessions: DisposalSessionInput[] = [{
-        key: `pdi:${row.id}#d0`,
-        date: parentDate,
-        opening: cartons,
-        okBox: Math.max(0, asNum(row.okQty)),
-        rejBox: Math.max(0, asNum(row.rejected)),
-      }];
-      let previousDate = parentDate;
-      for (const child of buildInputContinuationChain(row.id, cartons, row.okQty, row.rejected)) {
-        const sessionDate = child.date || previousDate;
-        sessions.push({
-          key: `pdi:${row.id}#d${child.depth}`,
-          date: sessionDate,
-          opening: Math.max(0, child.openingCartons),
-          okBox: Math.max(0, child.okQty),
-          rejBox: Math.max(0, child.rejected),
-        });
-        previousDate = sessionDate;
-      }
-      builder.emitSessions(
-        bottleNameWithJobId({ jobId: row.batchId, bottleName: row.bottleName }),
-        'Stock',
-        asText(row.packType),
-        pcsPerPack,
-        sessions,
-        asText(row.defect)
-      );
-    };
-
-    for (const machineRows of sqcGroupsByMachine.values()) {
-      for (const row of machineRows) builder.pushResortingSessions(detailRowFromSqcGroup(row));
-    }
-    for (const row of qcGroups) builder.pushResortingSessions(detailRowFromQcGroup(row), 'QC Hold', false);
-    for (const row of pdiRows) pushPdiSessions(row);
-
-    return builder.finalize();
-  }, [reportMonth, savedResortingLogs, sqcGroupsByMachine, qcGroups, pdiRows, inputContinuationById]);
-
-  /** Month-filtered Disposal of Numbering data: completed Numbering sessions only. */
-  const disposalNumberingReportData = useMemo(() => {
-    const builder = createDisposalReportBuilder(
-      reportMonth,
-      savedResortingLogs,
-      new Set<ResortingKind>(['numbering'])
-    );
-    for (const machineRows of numberingGroupsByMachine.values()) {
-      for (const group of machineRows) {
-        const detail = detailRowFromNumberingGroup(group);
-        const refLabel = asText(detail.lotNo) || (detail.machineNo ? `MC-${detail.machineNo}` : 'Numbering');
-        builder.pushResortingSessions(detail, refLabel, true);
-      }
-    }
-    return builder.finalize();
-  }, [reportMonth, savedResortingLogs, numberingGroupsByMachine]);
-
-  /** Date-filtered QA-F-10 report data (combined SQC + QC Hold for `reportDate`). */
-  const qaf10ReportData = useMemo(() => {
-    const machineGroups = new Map<MachineNo, QaF10BottleGroup[]>();
-    let totalPacks = 0;
-    let totalQty = 0;
-    let sqcCount = 0;
-    for (const machineNo of MACHINE_NUMBERS) {
-      const machineRows = (sqcGroupsByMachine.get(machineNo) ?? []).filter((row) =>
-        matchesDateRange(row.productionDate, reportDate, reportDate)
-      );
-      const groups = groupSqcRowsByBottleForMachine(machineRows);
-      machineGroups.set(machineNo, groups);
-      for (const row of machineRows) {
-        sqcCount += 1;
-        if (!row.isZero) {
-          totalPacks += row.packs;
-          totalQty += row.qty;
-        }
-      }
-    }
-    const qcHolds = qcGroups
-      .filter((row) => matchesDateRange(row.productionDate, reportDate, reportDate))
-      .sort((a, b) => a.machineNo - b.machineNo || (a.shift || 99) - (b.shift || 99));
-    return { machineGroups, qcHolds, totalPacks, totalQty, sqcCount };
-  }, [sqcGroupsByMachine, qcGroups, reportDate]);
-
-  /** Date-filtered Numbering Report data (entries produced or sorted on `reportDate`). */
-  const numberingReportSheetData = useMemo(() => {
-    const dailyMode = reportSubTab === 'daily_numbering';
-    const machines = new Map<MachineNo, NumberingReportMachineData>();
-    const totals: NumberingReportTotals = {
-      shift1Pack: 0,
-      shift1Qty: 0,
-      shift2Pack: 0,
-      shift2Qty: 0,
-      shift3Pack: 0,
-      shift3Qty: 0,
-      totalQty: 0,
-      prevBalanceQty: 0,
-      todayOkPack: 0,
-      todayOkQty: 0,
-      todayRejPack: 0,
-      todayRejQty: 0,
-      openingBalancePack: 0,
-      completedPack: 0,
-      rejPct: null,
-      cummBalanceQty: 0,
-    };
-    let bottleCount = 0;
-
-    for (const machineNo of MACHINE_NUMBERS) {
-      const baseList = numberingGroupsByMachine.get(machineNo) ?? [];
-      const rowMap = new Map<string, NumberingReportBottleRow>();
-      const orderedRows: NumberingReportBottleRow[] = [];
-      /** Defect names collected per bottle row so the new Defect column can show them. */
-      const rowDefectLists = new Map<string, string[]>();
-
-      const sortedBases = [...baseList].sort((a, b) => {
-        const shiftDiff = (a.shift || 99) - (b.shift || 99);
-        if (shiftDiff !== 0) return shiftDiff;
-        return a.jobName.localeCompare(b.jobName);
-      });
-      const reportMs = normalizedDateMs(reportDate);
-
-      for (const base of sortedBases) {
-        const productionMs = normalizedDateMs(base.productionDate);
-        // A job cannot appear before its production date.
-        if (reportMs !== null && productionMs !== null && productionMs > reportMs) continue;
-
-        const isFresh = matchesDateRange(base.productionDate, reportDate, reportDate);
-        const sessions: Array<{ sessionDate: string; openingPacks: number; okQty: number; rejected: number }> = [];
-        const p0 = reportProgressFor(base.sourceKey, base.packs);
-        sessions.push({
-          sessionDate: resortingDateByUiId[base.sourceKey] || base.productionDate,
-          openingPacks: base.packs,
-          okQty: p0.okQty,
-          rejected: p0.rejected,
-        });
-        let balance = p0.balance;
-        let ok = p0.okQty;
-        let rej = p0.rejected;
-        let depth = 0;
-        while (balance > 0 && ok + rej > 0) {
-          depth += 1;
-          const uiId = `${base.sourceKey}#${depth}`;
-          const child = childProgressFor(uiId, balance);
-          sessions.push({
-            sessionDate:
-              resortingDateByUiId[uiId] ||
-              (dailyMode ? sessions[sessions.length - 1].sessionDate : todayIsoDate()),
-            openingPacks: balance,
-            okQty: child.okQty,
-            rejected: child.rejected,
-          });
-          balance = child.balance;
-          ok = child.okQty;
-          rej = child.rejected;
-        }
-
-        const sessionsToday = base.isZero
-          ? []
-          : sessions.filter((s) => matchesDateRange(s.sessionDate, reportDate, reportDate));
-
-        if (!isFresh && sessionsToday.length === 0) continue;
-
-        const openingPacksForDay = sessionsToday.length > 0
-          ? sessionsToday[0].openingPacks
-          : base.packs;
-        const distinctActivityDates = new Set(
-          [base.productionDate, ...sessions.map((session) => session.sessionDate)].filter(Boolean)
-        );
-        const showOpeningBalance =
-          !isFresh || distinctActivityDates.size > 1 || sessions.length > 1;
-
-        const bottleName = base.jobName || '';
-        const pcsPerPack = base.pcsPerPack || 0;
-        const rowKey = `${bottleName.toLowerCase()}|${pcsPerPack}`;
-        let agg = rowMap.get(rowKey);
-        if (!agg) {
-          agg = {
-            key: rowKey,
-            bottleName,
-            pcsPerPack,
-            defect: '',
-            shift1Pack: 0,
-            shift1Qty: 0,
-            shift2Pack: 0,
-            shift2Qty: 0,
-            shift3Pack: 0,
-            shift3Qty: 0,
-            totalQty: 0,
-            prevBalanceQty: 0,
-            todayOkPack: 0,
-            todayOkQty: 0,
-            todayRejPack: 0,
-            todayRejQty: 0,
-            openingBalancePack: 0,
-            completedPack: 0,
-            rejPct: null,
-            cummBalanceQty: 0,
-          };
-          rowMap.set(rowKey, agg);
-          orderedRows.push(agg);
-        }
-
-        if (isFresh && !base.isZero) {
-          if (base.shift === 1) {
-            agg.shift1Pack += base.packs;
-            agg.shift1Qty += base.qty;
-          } else if (base.shift === 2) {
-            agg.shift2Pack += base.packs;
-            agg.shift2Qty += base.qty;
-          } else if (base.shift === 3) {
-            agg.shift3Pack += base.packs;
-            agg.shift3Qty += base.qty;
-          }
-          agg.totalQty += base.qty;
-        }
-
-        // Carried-forward quantity in bottles; opening cartons entering the day.
-        if (!isFresh) {
-          agg.prevBalanceQty += openingPacksForDay * pcsPerPack;
-        }
-        if (showOpeningBalance) {
-          agg.openingBalancePack += openingPacksForDay;
-        }
-
-        if (base.reason && !base.isZero) {
-          const defectParts = base.reason.split(',');
-          const rowParts = rowDefectLists.get(rowKey) ?? [];
-          rowParts.push(...defectParts);
-          rowDefectLists.set(rowKey, rowParts);
-        }
-
-        for (const s of sessionsToday) {
-          agg.todayOkPack += s.okQty;
-          agg.todayOkQty += s.okQty * pcsPerPack;
-          agg.todayRejPack += s.rejected;
-          agg.todayRejQty += s.rejected * pcsPerPack;
-          agg.completedPack += s.okQty + s.rejected;
-        }
-      }
-
-      for (const agg of orderedRows) {
-        agg.defect = dedupe(rowDefectLists.get(agg.key) ?? []);
-        const sortedQty = agg.todayOkQty + agg.todayRejQty;
-        agg.rejPct = sortedQty > 0 ? (agg.todayRejQty / sortedQty) * 100 : null;
-        agg.cummBalanceQty = Math.max(
-          0,
-          agg.totalQty + agg.prevBalanceQty - agg.todayOkQty - agg.todayRejQty
-        );
-
-        totals.shift1Pack += agg.shift1Pack;
-        totals.shift1Qty += agg.shift1Qty;
-        totals.shift2Pack += agg.shift2Pack;
-        totals.shift2Qty += agg.shift2Qty;
-        totals.shift3Pack += agg.shift3Pack;
-        totals.shift3Qty += agg.shift3Qty;
-        totals.totalQty += agg.totalQty;
-        totals.prevBalanceQty += agg.prevBalanceQty;
-        totals.todayOkPack += agg.todayOkPack;
-        totals.todayOkQty += agg.todayOkQty;
-        totals.todayRejPack += agg.todayRejPack;
-        totals.todayRejQty += agg.todayRejQty;
-        totals.openingBalancePack += agg.openingBalancePack;
-        totals.completedPack += agg.completedPack;
-        totals.cummBalanceQty += agg.cummBalanceQty;
-      }
-
-      bottleCount += orderedRows.length;
-      machines.set(machineNo, { bottleRows: orderedRows });
-    }
-
-    const totalSortedQty = totals.todayOkQty + totals.todayRejQty;
-    totals.rejPct = totalSortedQty > 0 ? (totals.todayRejQty / totalSortedQty) * 100 : null;
-
-    return { machines, totals, bottleCount };
-  }, [numberingGroupsByMachine, reportDate, reportSubTab, resortingBatches, resortingDateByUiId, childProgressById]);
+  const rawTabCount = selectedLog.kind === 'sqc' || selectedLog.kind === 'qc' || selectedLog.kind === 'numbering'
+    ? dedupeReportRows(allDetailRows).filter((row) => row.kind === selectedLog.kind).length
+    : selectedLog.kind === 'pdi'
+      ? dedupeById(pdiRows).filter(isPersistedInputRow).length
+      : selectedLog.kind === 'packingConversion'
+        ? dedupeById(packingConversionRows).filter(isPersistedInputRow).length
+        : selectedLog.kind === 'repacking'
+          ? dedupeById(repackingRows).filter(isPersistedInputRow).length
+          : selectedLog.kind === 'rfc'
+            ? dedupeById(rfcRows).filter(isPersistedInputRow).length
+            : 0;
 
   const activeEntryCount = selectedLog.kind === 'sqc'
     ? sqcReportRows.length
@@ -7317,10 +5626,6 @@ export const ResortingModule: React.FC = () => {
     onCloseDatePicker: closeDatePicker,
   };
 
-  const sqcRowCount = sqcReportRows.length;
-  const qcRowCount = qcReportRows.length;
-  const numberingRowCount = numberingReportRows.length;
-
   /** Print CSS hides the toolbar and captions, leaving only the active grid. */
   const handlePrint = () => window.print();
 
@@ -7376,6 +5681,7 @@ export const ResortingModule: React.FC = () => {
   const handleRefresh = () => {
     setOpenDateUiId(null);
     setDirtyKinds(new Set());
+    repackingRepository.invalidateRepackingCache('');
     // Refresh adopts the current input-sheet values as the clean baseline, so
     // the unsaved badge clears without discarding any locally entered rows.
     setInputBaselines({
@@ -8149,603 +6455,14 @@ export const ResortingModule: React.FC = () => {
   const handleExport = async () => {
     if (exporting) return;
     if (selectedLog.kind === 'report') {
-      if (reportSubTab === 'disposal' || reportSubTab === 'disposal_numbering') {
-        const isNumberingDisposal = reportSubTab === 'disposal_numbering';
-        const exportRows = isNumberingDisposal ? disposalNumberingReportData : disposalReportData;
-        const columns = isNumberingDisposal ? DISPOSAL_NUMBERING_COLUMNS : QAF24_COLUMNS;
-        const reportLabel = isNumberingDisposal ? 'Disposal of Numbering' : 'Disposal of Non Conformity';
-        const headingLabel = isNumberingDisposal ? 'DISPOSAL OF NUMBERING' : 'DISPOSAL OF NON CONFORMITY';
-        const filePrefix = isNumberingDisposal ? 'Disposal_of_Numbering' : 'Disposal_of_Non_Conformity';
-        setExporting(true);
-        try {
-          const exceljsModule: any = await import('exceljs');
-          const ExcelJS = exceljsModule.Workbook ? exceljsModule : exceljsModule.default;
-          const workbook = new ExcelJS.Workbook();
-          const sheet = workbook.addWorksheet(reportLabel);
-          const border = {
-            top: { style: 'thin' }, left: { style: 'thin' },
-            bottom: { style: 'thin' }, right: { style: 'thin' },
-          };
-          const headerFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCE6F1' } };
-          const colCount = columns.length;
-          const monthLabel = formatMonthLabel(reportMonth);
-          const numOrBlank = (n: number) => (n > 0 ? n : '');
-          const fmtPct = (pct: number, hasData: boolean) => (!hasData ? '-' : pct.toFixed(2));
-
-          sheet.mergeCells(1, 1, 1, colCount);
-          const caption = sheet.getCell(1, 1);
-          caption.value = `${headingLabel} — Production Month: ${monthLabel}`;
-          caption.font = { bold: true, size: 12, name: 'Calibri' };
-          caption.alignment = { horizontal: 'center', vertical: 'middle' };
-          caption.fill = headerFill;
-          for (let c = 1; c <= colCount; c += 1) sheet.getCell(1, c).border = border;
-          sheet.getRow(1).height = 24;
-
-          const head = sheet.addRow(columns.map((c) => c.label));
-          head.height = 26;
-          head.eachCell({ includeEmpty: true }, (cell: any) => {
-            cell.font = { bold: true, size: 9.5, name: 'Calibri' };
-            cell.fill = headerFill;
-            cell.border = border;
-            cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
-          });
-
-          exportRows.forEach((row) => {
-            const r = sheet.addRow([
-              row.sr,
-              toDisplayDate(row.date),
-              row.item,
-              row.sqcStock,
-              row.packType || '',
-              numOrBlank(row.pcsPerPack),
-              numOrBlank(row.totalBox),
-              numOrBlank(row.totalQty),
-              numOrBlank(row.okBox),
-              numOrBlank(row.okQty),
-              numOrBlank(row.rejBox),
-              numOrBlank(row.rejQty),
-              numOrBlank(row.completedCartons),
-              fmtPct(row.rejPct, row.okQty + row.rejQty > 0),
-              row.defects || '-',
-            ]);
-            r.height = 20;
-            r.eachCell({ includeEmpty: true }, (cell: any, colNum: number) => {
-              cell.border = border;
-              cell.font = { bold: true, size: 9.5, name: 'Calibri' };
-              cell.alignment = {
-                horizontal: colNum === 3 || colNum === 15 ? 'left' : 'center',
-                vertical: 'middle',
-                wrapText: true,
-              };
-            });
-          });
-
-          const totalBoxes = exportRows.reduce((s, r) => s + r.totalBox, 0);
-          const totalQty = exportRows.reduce((s, r) => s + r.totalQty, 0);
-          const okBoxes = exportRows.reduce((s, r) => s + r.okBox, 0);
-          const okQty = exportRows.reduce((s, r) => s + r.okQty, 0);
-          const rejBoxes = exportRows.reduce((s, r) => s + r.rejBox, 0);
-          const rejQty = exportRows.reduce((s, r) => s + r.rejQty, 0);
-          const completedCartons = roundTo2(exportRows.reduce((s, r) => s + r.completedCartons, 0));
-          const totalDenom = okQty + rejQty;
-          const totalRow = sheet.addRow([
-            '', 'Total', '', '', '', '',
-            totalBoxes, totalQty, okBoxes, okQty, rejBoxes, rejQty, completedCartons,
-            fmtPct(totalDenom > 0 ? (rejQty / totalDenom) * 100 : 0, totalDenom > 0),
-            '',
-          ]);
-          totalRow.height = 22;
-          totalRow.eachCell({ includeEmpty: true }, (cell: any, colNum: number) => {
-            cell.border = border;
-            cell.font = { bold: true, size: 10, name: 'Calibri' };
-            cell.fill = headerFill;
-            cell.alignment = { horizontal: colNum === 2 ? 'left' : 'center', vertical: 'middle' };
-          });
-
-          const qaf24Widths = [5, 13, 24, 9, 9, 8, 10, 10, 8, 10, 8, 10, 10, 8, 30];
-          qaf24Widths.forEach((width, idx) => {
-            sheet.getColumn(idx + 1).width = width;
-          });
-          sheet.properties.pageSetUpPr = { fitToPage: true };
-          sheet.pageSetup = {
-            orientation: 'landscape',
-            paperSize: 9,
-            fitToPage: true,
-            fitToWidth: 1,
-            fitToHeight: 1,
-            margins: { left: 0.2, right: 0.2, top: 0.3, bottom: 0.3, header: 0.1, footer: 0.1 },
-          };
-
-          const buffer = await workbook.xlsx.writeBuffer();
-          const blob = new Blob([buffer as BlobPart], {
-            type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-          });
-          const url = URL.createObjectURL(blob);
-          const link = document.createElement('a');
-          link.href = url;
-          link.download = `${filePrefix}_${monthLabel.replace(' - ', '_')}.xlsx`;
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
-          URL.revokeObjectURL(url);
-          toast.success(`${reportLabel} exported successfully`, { duration: 2000 });
-        } catch (err) {
-          console.error(`Failed to export ${reportLabel}:`, err);
-          toast.error(`Could not export ${reportLabel}.`);
-        } finally {
-          setExporting(false);
-        }
-        return;
-      }
-      if (reportSubTab === 'daily_numbering') {
-        const showShifts = false;
-        setExporting(true);
-        try {
-          const exceljsModule: any = await import('exceljs');
-          const ExcelJS = exceljsModule.Workbook ? exceljsModule : exceljsModule.default;
-          const workbook = new ExcelJS.Workbook();
-          const sheet = workbook.addWorksheet(showShifts ? 'Numbering Report' : 'Daily Numbering Report');
-          const displayDate = toDisplayDate(reportDate);
-          const border = {
-            top: { style: 'thin' }, left: { style: 'thin' },
-            bottom: { style: 'thin' }, right: { style: 'thin' },
-          };
-          const headerFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCE6F1' } };
-          const shiftFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
-          const colCount = showShifts ? NUMBERING_REPORT_COLUMNS.length : DAILY_NUMBERING_REPORT_COLUMNS.length;
-          const defectCol = showShifts ? 10 : 4;
-          const numOrEmpty = (n: number): number | '' => (n > 0 ? n : '');
-
-          sheet.mergeCells(1, 1, 1, colCount - 3);
-          sheet.getCell(1, 1).value = 'Please find below the Daily Report of Bottles kept aside for Pallet Sorting. ( Numbering).';
-          sheet.getCell(1, 1).font = { bold: true, size: 11, name: 'Calibri' };
-          sheet.getCell(1, 1).alignment = { horizontal: 'left', vertical: 'middle' };
-          sheet.mergeCells(1, colCount - 2, 1, colCount);
-          sheet.getCell(1, colCount - 2).value = `Date : ${displayDate}`;
-          sheet.getCell(1, colCount - 2).font = { bold: true, size: 11, name: 'Calibri' };
-          sheet.getCell(1, colCount - 2).alignment = { horizontal: 'right', vertical: 'middle' };
-          sheet.getRow(1).height = 20;
-
-          sheet.mergeCells(2, 1, 2, colCount);
-          sheet.getCell(2, 1).value = showShifts ? 'NUMBERING REPORT' : 'DAILY NUMBERING REPORT';
-          sheet.getCell(2, 1).font = { bold: true, size: 13, name: 'Calibri' };
-          sheet.getCell(2, 1).alignment = { horizontal: 'center', vertical: 'middle' };
-          sheet.getCell(2, 1).fill = headerFill;
-          for (let c = 1; c <= colCount; c += 1) sheet.getCell(2, c).border = border;
-          sheet.getRow(2).height = 22;
-
-          if (showShifts) {
-            sheet.addRow([
-              'M/c.', 'Bottle Name', 'Pcs / pack',
-              'Shift wise ( Packets and Qty.)', '', '', '', '', '',
-              'Defect',
-              'Total Qty.', 'Previous Balance Qty.', 'Today OK Pack', 'Today OK Qty',
-              'Today Rej. Pack', 'Today Rej. Qty', '%', 'Cumm. Balance Qty.',
-            ]);
-            sheet.addRow([
-              '', '', '',
-              'I', '', 'II', '', 'III', '',
-              '', '', '', '', '', '', '', '', '',
-            ]);
-            sheet.addRow([
-              '', '', '',
-              'Pack', 'Qty.', 'Pack', 'Qty.', 'Pack', 'Qty.',
-              '', '', '', '', '', '', '', '', '',
-            ]);
-            [1, 2, 3, 10, 11, 12, 13, 14, 15, 16, 17, 18].forEach((c) => sheet.mergeCells(3, c, 5, c));
-            sheet.mergeCells(3, 4, 3, 9);
-            sheet.mergeCells(4, 4, 4, 5);
-            sheet.mergeCells(4, 6, 4, 7);
-            sheet.mergeCells(4, 8, 4, 9);
-            for (let r = 3; r <= 5; r += 1) {
-              sheet.getRow(r).height = 19;
-              for (let c = 1; c <= colCount; c += 1) {
-                const cell = sheet.getCell(r, c);
-                cell.font = { bold: true, size: 9.5, name: 'Calibri' };
-                cell.fill = headerFill;
-                cell.border = border;
-                cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
-              }
-            }
-          } else {
-            sheet.addRow([
-              'M/c.', 'Bottle Name', 'Pcs / pack', 'Defect', 'Opening balance',
-              'Total Qty.', 'Previous Balance Qty.', 'Today OK Pack', 'Today OK Qty',
-              'Today Rej. Pack', 'Today Rej. Qty', 'Completed', '%', 'Cumm. Balance Qty.',
-            ]);
-            sheet.getRow(3).height = 22;
-            for (let c = 1; c <= colCount; c += 1) {
-              const cell = sheet.getCell(3, c);
-              cell.font = { bold: true, size: 9.5, name: 'Calibri' };
-              cell.fill = headerFill;
-              cell.border = border;
-              cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
-            }
-          }
-
-          const exportMachines = showShifts
-            ? MACHINE_NUMBERS
-            : MACHINE_NUMBERS.filter((machineNo) => (numberingReportSheetData.machines.get(machineNo)?.bottleRows.length ?? 0) > 0);
-
-          if (!showShifts && exportMachines.length === 0) {
-            const emptyRow = sheet.addRow(['no data entries for today']);
-            sheet.mergeCells(emptyRow.number, 1, emptyRow.number, colCount);
-            emptyRow.height = 22;
-            for (let c = 1; c <= colCount; c += 1) {
-              const cell = emptyRow.getCell(c);
-              cell.border = border;
-              cell.font = { bold: true, size: 10, name: 'Calibri' };
-              cell.alignment = { horizontal: 'center', vertical: 'middle' };
-            }
-          } else {
-            exportMachines.forEach((machineNo, machineIdx) => {
-              const machineData = numberingReportSheetData.machines.get(machineNo) ?? {
-                bottleRows: [],
-              };
-              const startExcelRow = sheet.rowCount + 1;
-              if (machineData.bottleRows.length === 0) {
-                const r = sheet.addRow(new Array(colCount).fill(''));
-                r.getCell(1).value = machineNo;
-                r.height = 19;
-                r.eachCell({ includeEmpty: true }, (cell: any) => {
-                  cell.border = border;
-                  cell.font = { bold: true, size: 9.5, name: 'Calibri' };
-                  cell.alignment = { horizontal: 'center', vertical: 'middle' };
-                });
-              }
-              machineData.bottleRows.forEach((row, rowIdx) => {
-                const rowValues = [
-                  rowIdx === 0 ? machineNo : '',
-                  row.bottleName,
-                  numOrEmpty(row.pcsPerPack),
-                  ...(showShifts
-                    ? [
-                      numOrEmpty(row.shift1Pack),
-                      numOrEmpty(row.shift1Qty),
-                      numOrEmpty(row.shift2Pack),
-                      numOrEmpty(row.shift2Qty),
-                      numOrEmpty(row.shift3Pack),
-                      numOrEmpty(row.shift3Qty),
-                    ]
-                    : []),
-                  row.defect || '',
-                  ...(showShifts ? [] : [numOrEmpty(row.openingBalancePack)]),
-                  numOrEmpty(row.totalQty),
-                  numOrEmpty(row.prevBalanceQty),
-                  numOrEmpty(row.todayOkPack),
-                  numOrEmpty(row.todayOkQty),
-                  numOrEmpty(row.todayRejPack),
-                  numOrEmpty(row.todayRejQty),
-                  ...(showShifts ? [] : [numOrEmpty(row.completedPack)]),
-                  row.rejPct !== null ? `${row.rejPct.toFixed(1)}%` : '',
-                  row.isFallback ? '' : row.cummBalanceQty,
-                ];
-                const r = sheet.addRow(rowValues);
-                r.height = 19;
-                r.eachCell({ includeEmpty: true }, (cell: any, colNum: number) => {
-                  cell.border = border;
-                  cell.font = { bold: true, size: 9.5, name: 'Calibri' };
-                  cell.alignment = {
-                    horizontal: colNum === 2 || colNum === defectCol ? 'left' : 'center',
-                    vertical: 'middle',
-                    wrapText: true,
-                  };
-                });
-                const gap = sheet.addRow(new Array(colCount).fill(''));
-                gap.height = 16;
-                gap.eachCell({ includeEmpty: true }, (cell: any) => { cell.border = border; });
-                sheet.mergeCells(gap.number, 2, gap.number, colCount);
-              });
-
-              const endExcelRow = sheet.rowCount;
-              if (endExcelRow > startExcelRow) {
-                sheet.mergeCells(startExcelRow, 1, endExcelRow, 1);
-              }
-
-              if (machineIdx < exportMachines.length - 1) {
-                const sep = sheet.addRow(new Array(colCount).fill(''));
-                sep.height = 26;
-                sep.eachCell({ includeEmpty: true }, (cell: any) => { cell.border = border; });
-                sheet.mergeCells(sep.number, 1, sep.number, colCount);
-              }
-            });
-          }
-
-          const t = numberingReportSheetData.totals;
-          const totalRow = sheet.addRow([
-            '', 'Total', '',
-            ...(showShifts
-              ? [
-                t.shift1Pack, t.shift1Qty,
-                t.shift2Pack, t.shift2Qty,
-                t.shift3Pack, t.shift3Qty,
-              ]
-              : []),
-            '',
-            ...(showShifts ? [] : [t.openingBalancePack]),
-            t.totalQty, t.prevBalanceQty,
-            t.todayOkPack, t.todayOkQty,
-            t.todayRejPack, t.todayRejQty,
-            ...(showShifts ? [] : [t.completedPack]),
-            t.rejPct !== null ? `${t.rejPct.toFixed(1)}%` : '0.0%',
-            t.cummBalanceQty,
-          ]);
-          totalRow.height = 21;
-          totalRow.eachCell({ includeEmpty: true }, (cell: any, colNum: number) => {
-            cell.font = { bold: true, size: 10, name: 'Calibri' };
-            cell.border = border;
-            cell.fill = shiftFill;
-            cell.alignment = { horizontal: colNum === 2 ? 'left' : 'center', vertical: 'middle' };
-          });
-
-          sheet.addRow([]).height = 18;
-          const signRow = sheet.addRow([]);
-          signRow.getCell(1).value = 'Q.A. Executive';
-          signRow.getCell(colCount - 2).value = 'HOD QA';
-          sheet.mergeCells(signRow.number, 1, signRow.number, 3);
-          sheet.mergeCells(signRow.number, colCount - 2, signRow.number, colCount);
-          signRow.getCell(1).font = { bold: true, size: 10.5, name: 'Calibri' };
-          signRow.getCell(1).alignment = { horizontal: 'left', vertical: 'middle' };
-          signRow.getCell(colCount - 2).font = { bold: true, size: 10.5, name: 'Calibri' };
-          signRow.getCell(colCount - 2).alignment = { horizontal: 'right', vertical: 'middle' };
-          const ccRow = sheet.addRow(['cc : Director / Design & Dev. / Mould Workshop / Costing / Warehouse / Glass.']);
-          sheet.mergeCells(ccRow.number, 1, ccRow.number, colCount);
-          ccRow.getCell(1).font = { size: 9.5, name: 'Calibri' };
-
-          sheet.columns = showShifts
-            ? [
-              { width: 5 }, { width: 22 }, { width: 8 },
-              { width: 7 }, { width: 8 }, { width: 7 }, { width: 8 }, { width: 7 }, { width: 8 },
-              { width: 24 },
-              { width: 9 }, { width: 11 }, { width: 9 }, { width: 10 }, { width: 9 }, { width: 10 },
-              { width: 7 }, { width: 11 },
-            ]
-            : [
-              { width: 5 }, { width: 22 }, { width: 8 }, { width: 24 },
-              { width: 11 }, { width: 9 }, { width: 11 }, { width: 9 },
-              { width: 10 }, { width: 9 }, { width: 10 }, { width: 10 },
-              { width: 7 }, { width: 12 },
-            ];
-          sheet.pageSetup = {
-            orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0,
-            paperSize: 9, printTitlesRow: showShifts ? '3:5' : '3:3',
-            margins: { left: 0.2, right: 0.2, top: 0.3, bottom: 0.3, header: 0.1, footer: 0.1 },
-          };
-          sheet.properties.pageSetUpPr = { fitToPage: true };
-          const buffer = await workbook.xlsx.writeBuffer();
-          const blob = new Blob([buffer], {
-            type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-          });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `${showShifts ? 'Numbering_Report' : 'Daily_Numbering_Report'}_${reportDate.replace(/-/g, '')}.xlsx`;
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
-          URL.revokeObjectURL(url);
-        } catch (err) {
-          console.error('Failed to export Numbering report:', err);
-        } finally {
-          setExporting(false);
-        }
-        return;
-      }
       setExporting(true);
       try {
-        const exceljsModule: any = await import('exceljs');
-        const ExcelJS = exceljsModule.Workbook ? exceljsModule : exceljsModule.default;
-        const workbook = new ExcelJS.Workbook();
-        const sheet = workbook.addWorksheet('QA-F-10');
-        const displayDate = toDisplayDate(reportDate);
-        const border = {
-          top: { style: 'thin' }, left: { style: 'thin' },
-          bottom: { style: 'thin' }, right: { style: 'thin' },
-        };
-        const headerFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCE6F1' } };
-
-        sheet.mergeCells('A1:J1');
-        sheet.getCell('A1').value = 'REPORT OF NON CONFORMING MATERIALS';
-        sheet.getCell('A1').font = { bold: true, size: 14, name: 'Calibri' };
-        sheet.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
-        sheet.getCell('A1').fill = headerFill;
-        sheet.getCell('K1').value = 'QA-F-10';
-        sheet.getCell('K1').font = { bold: true, size: 11, name: 'Calibri' };
-        sheet.getCell('K1').alignment = { horizontal: 'center', vertical: 'middle' };
-        sheet.getCell('K1').fill = headerFill;
-        for (let c = 1; c <= 11; c += 1) sheet.getCell(1, c).border = border;
-        sheet.getRow(1).height = 24;
-
-        sheet.mergeCells('A2:J2');
-        sheet.getCell('A2').value = 'Material kept aside for Resorting. ( SQC/QC Hold).';
-        sheet.getCell('A2').font = { bold: true, size: 11, name: 'Calibri' };
-        sheet.getCell('A2').alignment = { horizontal: 'left', vertical: 'middle' };
-        sheet.getCell('A2').fill = headerFill;
-        sheet.getCell('K2').value = displayDate;
-        sheet.getCell('K2').font = { bold: true, size: 11, name: 'Calibri' };
-        sheet.getCell('K2').alignment = { horizontal: 'center', vertical: 'middle' };
-        sheet.getCell('K2').fill = headerFill;
-        for (let c = 1; c <= 11; c += 1) sheet.getCell(2, c).border = border;
-        sheet.getRow(2).height = 20;
-
-        const headRow = sheet.addRow(QAF10_COLUMNS.map((c) => c.label));
-        headRow.height = 22;
-        headRow.eachCell((cell: any) => {
-          cell.font = { bold: true, size: 10.5, name: 'Calibri' };
-          cell.fill = headerFill;
-          cell.border = border;
-          cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+        await exportResortingReportToExcel({
+          reportSubTab,
+          reportDate,
+          reportMonth,
+          reportData,
         });
-
-        const visibleSqcMachines = MACHINE_NUMBERS.filter(
-          (machineNo) => (qaf10ReportData.machineGroups.get(machineNo)?.length ?? 0) > 0
-        );
-        const hasAnyEntries = visibleSqcMachines.length > 0 || qaf10ReportData.qcHolds.length > 0;
-
-        if (!hasAnyEntries) {
-          const emptyRow = sheet.addRow(['no data entries for today']);
-          sheet.mergeCells(emptyRow.number, 1, emptyRow.number, 11);
-          emptyRow.height = 22;
-          for (let c = 1; c <= 11; c += 1) {
-            const cell = emptyRow.getCell(c);
-            cell.border = border;
-            cell.font = { bold: true, size: 10, name: 'Calibri' };
-            cell.alignment = { horizontal: 'center', vertical: 'middle' };
-          }
-        } else {
-          visibleSqcMachines.forEach((machineNo, machineIdx) => {
-            const bottleGroups = qaf10ReportData.machineGroups.get(machineNo) ?? [];
-            const startExcelRow = sheet.rowCount + 1;
-            bottleGroups.forEach((group, groupIdx) => {
-              if (groupIdx > 0) {
-                const gap = sheet.addRow(['', '', '', '', '', '', '', '', '', '', '']);
-                gap.height = 18;
-                gap.eachCell({ includeEmpty: true }, (cell: any) => { cell.border = border; });
-                sheet.mergeCells(gap.number, 2, gap.number, 11);
-              }
-              group.rows.forEach((row, rowIdx) => {
-                const active = !row.isZero && (row.packs > 0 || row.qty > 0);
-                const r = sheet.addRow([
-                  groupIdx === 0 && rowIdx === 0 ? `${machineNo}` : '',
-                  qaf10BottleLabel(row),
-                  active && row.shift ? ROMAN_SHIFT[row.shift] || String(row.shift) : '',
-                  !row.isZero ? blankOr(row.lotNo) : '',
-                  active && row.pcsPerPack > 0 ? row.pcsPerPack : '',
-                  active && row.packs > 0 ? row.packs : '',
-                  active && row.qty > 0 ? row.qty : '',
-                  !row.isZero ? row.reason : '',
-                  !row.isZero ? row.cav : '',
-                  !row.isZero ? row.sec : '',
-                  !row.isZero ? row.remarks : '',
-                ]);
-                r.height = 20;
-                r.eachCell({ includeEmpty: true }, (cell: any, colNum: number) => {
-                  cell.border = border;
-                  cell.font = { bold: true, size: 10, name: 'Calibri' };
-                  cell.alignment = {
-                    horizontal: colNum === 2 || colNum === 8 || colNum === 11 ? 'left' : 'center',
-                    vertical: 'middle',
-                    wrapText: true,
-                  };
-                });
-              });
-            });
-            const endExcelRow = sheet.rowCount;
-            if (endExcelRow > startExcelRow) {
-              sheet.mergeCells(startExcelRow, 1, endExcelRow, 1);
-            }
-            if (machineIdx < visibleSqcMachines.length - 1) {
-              const sep = sheet.addRow(['', '', '', '', '', '', '', '', '', '', '']);
-              sep.height = 28;
-              sep.eachCell({ includeEmpty: true }, (cell: any) => { cell.border = border; });
-              sheet.mergeCells(sep.number, 1, sep.number, 11);
-            }
-          });
-
-          const totalRow = sheet.addRow([
-            'Total', '', '', '', '',
-            qaf10ReportData.totalPacks,
-            qaf10ReportData.totalQty,
-            '', '', '', '',
-          ]);
-          sheet.mergeCells(totalRow.number, 1, totalRow.number, 5);
-          totalRow.height = 22;
-          totalRow.eachCell({ includeEmpty: true }, (cell: any) => {
-            cell.font = { bold: true, size: 10.5, name: 'Calibri' };
-            cell.border = border;
-            cell.alignment = { horizontal: 'center', vertical: 'middle' };
-          });
-          totalRow.getCell(1).alignment = { horizontal: 'left', vertical: 'middle' };
-
-          const sectionGap = sheet.addRow(['']);
-          sheet.mergeCells(sectionGap.number, 1, sectionGap.number, 11);
-          sectionGap.height = 33;
-
-          const holdHead = sheet.addRow(['QC HOLD']);
-          sheet.mergeCells(holdHead.number, 1, holdHead.number, 11);
-          holdHead.height = 20;
-          for (let c = 1; c <= 11; c += 1) {
-            const cell = sheet.getCell(holdHead.number, c);
-            cell.font = { bold: true, size: 10.5, name: 'Calibri' };
-            cell.fill = headerFill;
-            cell.border = border;
-            cell.alignment = { horizontal: 'center', vertical: 'middle' };
-          }
-          if (qaf10ReportData.qcHolds.length === 0) {
-            const r = sheet.addRow(['Nil']);
-            sheet.mergeCells(r.number, 1, r.number, 11);
-            for (let c = 1; c <= 11; c += 1) {
-              const cell = sheet.getCell(r.number, c);
-              cell.border = border;
-              cell.font = { bold: true, size: 10, name: 'Calibri' };
-              cell.alignment = { horizontal: 'center', vertical: 'middle' };
-            }
-          } else {
-            qaf10ReportData.qcHolds.forEach((hold) => {
-              const r = sheet.addRow([
-                `${hold.machineNo}`,
-                hold.jobName || '',
-                hold.shift ? ROMAN_SHIFT[hold.shift] || String(hold.shift) : '',
-                blankOr(hold.lotNo),
-                hold.pcsPerPack > 0 ? hold.pcsPerPack : '',
-                hold.packs > 0 ? hold.packs : '',
-                hold.qty > 0 ? hold.qty : '',
-                hold.defects || '',
-                hold.mould || '',
-                hold.section || '',
-                hold.remarks || '',
-              ]);
-              r.height = 20;
-              r.eachCell({ includeEmpty: true }, (cell: any, colNum: number) => {
-                cell.border = border;
-                cell.font = { bold: colNum === 1 || colNum === 2, size: 10, name: 'Calibri' };
-                cell.alignment = {
-                  horizontal: colNum === 2 || colNum === 8 || colNum === 11 ? 'left' : 'center',
-                  vertical: 'middle',
-                  wrapText: true,
-                };
-              });
-            });
-          }
-        }
-        const noteRow = sheet.addRow(['Note : Amber colour of the bottle is within specification.']);
-        sheet.mergeCells(noteRow.number, 1, noteRow.number, 11);
-        for (let c = 1; c <= 11; c += 1) {
-          const cell = sheet.getCell(noteRow.number, c);
-          cell.border = border;
-          cell.font = { bold: true, size: 10, name: 'Calibri' };
-        }
-        sheet.addRow([]).height = 20;
-        const signRow = sheet.addRow(['Q.A. Executive', '', '', '', '', '', '', '', '', 'HOD QA', '']);
-        sheet.mergeCells(signRow.number, 1, signRow.number, 3);
-        sheet.mergeCells(signRow.number, 10, signRow.number, 11);
-        signRow.getCell(1).font = { bold: true, size: 10.5, name: 'Calibri' };
-        signRow.getCell(1).alignment = { horizontal: 'left', vertical: 'middle' };
-        signRow.getCell(10).font = { bold: true, size: 10.5, name: 'Calibri' };
-        signRow.getCell(10).alignment = { horizontal: 'right', vertical: 'middle' };
-
-        sheet.columns = [
-          { width: 9 }, { width: 22 }, { width: 7 }, { width: 8 }, { width: 10 },
-          { width: 8 }, { width: 9 }, { width: 28 }, { width: 10 }, { width: 9 }, { width: 22 },
-        ];
-        sheet.pageSetup = {
-          orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0,
-          paperSize: 9, printTitlesRow: '3:3',
-        };
-        const buffer = await workbook.xlsx.writeBuffer();
-        const blob = new Blob([buffer], {
-          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `QA_F_10_${reportDate.replace(/-/g, '')}.xlsx`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
-      } catch (err) {
-        console.error('Failed to export QA-F-10 report:', err);
       } finally {
         setExporting(false);
       }
@@ -8790,19 +6507,19 @@ export const ResortingModule: React.FC = () => {
           .filter((r) => r.status === statusFilter)
           .filter((r) => statusFilter !== 'completed' || matchesDateRange(r.resortingDate, fromDate, toDate));
         if (kind === 'pdi') {
-          columns = ['Date','Batch ID','Bottle Name','Pack Size','Pack Type','Cartons','Bottles','Defects','Resorting Date','OK Qty (Cartons)','Rejected (Cartons)','Balance (Cartons)','Balance Qty','Remarks'];
+          columns = ['Date','Batch ID','Bottle Name','Pack Type','Pack Size','Cartons','Bottles','Defects','Resorting Date','OK Qty (Cartons)','Rejected (Cartons)','Balance (Cartons)','Balance Qty','Remarks'];
           rows = expandInputRows(
             pdiExportList,
-            (r) => [formatEntryDate(r.date), r.batchId, r.bottleName, r.packSize, r.packType, r.cartons, r.bottles, r.defect, formatEntryDate(r.resortingDate), r.okQty, r.rejected, r.balance, autoCartonBalanceQty(r.packSize, r.balance), r.remarks],
+            (r) => [formatEntryDate(r.date), r.batchId, r.bottleName, r.packType, r.packSize, r.cartons, r.bottles, r.defect, formatEntryDate(r.resortingDate), r.okQty, r.rejected, r.balance, autoCartonBalanceQty(r.packSize, r.balance), r.remarks],
             (r) => buildInputContinuationChain(r.id, asNum(r.cartons), r.okQty, r.rejected),
             (c, r) => ['', '', '', '', '', '', '', '', formatEntryDate(c.date), c.okQty > 0 ? c.okQty : '', c.rejected > 0 ? c.rejected : '', c.balance, asNum(r.packSize) > 0 ? c.balance * asNum(r.packSize) : '', c.remarks]
           );
         } else if (kind === 'packingConversion') {
-          columns = ['Date','Batch ID','Bottle Name','Pack Size','Pack Type','Cartons','Bottles','Repack Size','Repack Type','Repack Cartons','OK Qty (Bottles)','Rejected (Bottles)','Balance (Bottles)','Balance Qty','Remark'];
+          columns = ['Date','Batch ID','Bottle Name','Pack Type','Pack Size','Cartons','Bottles','Repack Size','Repack Type','Repack Cartons','OK Qty (Bottles)','Rejected (Bottles)','Balance (Bottles)','Balance Qty','Remark'];
           rows = packingExportList.flatMap((row) => {
             const chain = buildPackingChain(row);
             const parentRow = [
-              formatEntryDate(row.date), row.batchId, row.bottleName, row.packSize, row.packType,
+              formatEntryDate(row.date), row.batchId, row.bottleName, row.packType, row.packSize,
               row.cartons, chain.sourceBottles, row.repackSize, row.repackType,
               chain.parentCalc.repackCartons || '',
               chain.parentCalc.okBottles > 0 ? chain.parentCalc.okBottles : '',
@@ -8832,18 +6549,18 @@ export const ResortingModule: React.FC = () => {
             return [parentRow, ...manualRows, ...autoRows];
           });
         } else if (kind === 'repacking') {
-          columns = ['Date','Batch ID','Bottle Name','Pack Size','Pack Type','Cartons','Bottles','Resorting Date','OK Qty (Cartons)','Rejected (Cartons)','Balance (Cartons)','Balance Qty','Remarks'];
+          columns = ['Date','Batch ID','Bottle Name','Pack Type','Pack Size','Cartons','Bottles','Resorting Date','OK Qty (Cartons)','Rejected (Cartons)','Balance (Cartons)','Balance Qty','Remarks'];
           rows = expandInputRows(
             repackingExportList,
-            (r) => [formatEntryDate(r.date), r.batchId, r.bottleName, r.packSize, r.packType, r.cartons, r.bottles, formatEntryDate(r.resortingDate), r.okQty, r.rejected, r.balance, autoCartonBalanceQty(r.packSize, r.balance), r.remarks],
+            (r) => [formatEntryDate(r.date), r.batchId, r.bottleName, r.packType, r.packSize, r.cartons, r.bottles, formatEntryDate(r.resortingDate), r.okQty, r.rejected, r.balance, autoCartonBalanceQty(r.packSize, r.balance), r.remarks],
             (r) => buildInputContinuationChain(r.id, asNum(r.cartons), r.okQty, r.rejected),
             (c, r) => ['', '', '', '', '', '', '', formatEntryDate(c.date), c.okQty > 0 ? c.okQty : '', c.rejected > 0 ? c.rejected : '', c.balance, asNum(r.packSize) > 0 ? c.balance * asNum(r.packSize) : '', c.remarks]
           );
         } else {
-          columns = ['Date','Batch ID','Bottle Name','Pack Size','Pack Type','Cartons','Bottles','Resorting Date','OK Qty (Cartons)','Rejected (Cartons)','Balance (Cartons)','Balance Qty','Remarks'];
+          columns = ['Date','Batch ID','Bottle Name','Pack Type','Pack Size','Cartons','Bottles','Resorting Date','OK Qty (Cartons)','Rejected (Cartons)','Balance (Cartons)','Balance Qty','Remarks'];
           rows = expandInputRows(
             rfcExportList,
-            (r) => [formatEntryDate(r.date), r.batchId, r.bottleName, r.packSize, r.packType, r.cartons, r.bottles, formatEntryDate(r.resortingDate), r.okQty, r.rejected, r.balance, autoCartonBalanceQty(r.packSize, r.balance), r.remarks],
+            (r) => [formatEntryDate(r.date), r.batchId, r.bottleName, r.packType, r.packSize, r.cartons, r.bottles, formatEntryDate(r.resortingDate), r.okQty, r.rejected, r.balance, autoCartonBalanceQty(r.packSize, r.balance), r.remarks],
             (r) => buildInputContinuationChain(r.id, asNum(r.cartons), r.okQty, r.rejected),
             (c, r) => ['', '', '', '', '', '', '', formatEntryDate(c.date), c.okQty > 0 ? c.okQty : '', c.rejected > 0 ? c.rejected : '', c.balance, asNum(r.packSize) > 0 ? c.balance * asNum(r.packSize) : '', c.remarks]
           );
@@ -9037,8 +6754,8 @@ export const ResortingModule: React.FC = () => {
             ];
             if (showLot) data.push(row.isChild ? '' : excelText(row.lotNo));
             data.push(
-              !row.isChild && row.pcsPerPack > 0 ? row.pcsPerPack : '',
               row.isChild ? '' : excelText(row.packType),
+              !row.isChild && row.pcsPerPack > 0 ? row.pcsPerPack : '',
               !row.isChild && row.packs > 0 ? row.packs : '',
               !row.isChild && row.pcsPerPack > 0 && row.packs > 0 ? row.pcsPerPack * row.packs : '',
               row.isChild ? '' : row.reason,
@@ -9432,13 +7149,71 @@ export const ResortingModule: React.FC = () => {
           )}
         </div>
 
-        {loading ? (
-          <p className="prm-status">Loading saved NUMBERING / SQC / QC HOLD entries…</p>
-        ) : loadError ? (
+        {loading && (
+          <p className="prm-status">Loading saved Resorting entries…</p>
+        )}
+        {loadError && (
           <p className="prm-status prm-status--error">{loadError}</p>
-        ) : sqcRowCount === 0 && qcRowCount === 0 && numberingRowCount === 0 ? (
-          <p className="prm-status">No NUMBERING / SQC / QC HOLD entries match the selected filters.</p>
-        ) : null}
+        )}
+        {!loading && activeEntryCount === 0 && (showResortingReport || statusFilter !== 'pending') && (() => {
+          const tabNames: Record<CategoryKind, string> = {
+            sqc: 'SQC',
+            qc: 'QC - HOLD',
+            numbering: 'Numbering',
+            pdi: 'PDI',
+            packingConversion: 'Packing Conversion',
+            repacking: 'Repacking',
+            rfc: 'Returned Stock',
+            report: 'Report',
+          };
+          const tabName = tabNames[selectedLog.kind];
+          if (rawTabCount === 0) {
+            return <p className="prm-status">No {tabName} entries returned from the backend.</p>;
+          }
+          if (statusFilter === 'pending') {
+            return (
+              <p className="prm-status">
+                No pending {tabName} entries ({rawTabCount} saved record{rawTabCount === 1 ? '' : 's'} exist in{' '}
+                <button
+                  type="button"
+                  onClick={() => handleStatusFilterChange('all')}
+                  className="font-semibold text-blue-700 underline hover:text-blue-900"
+                >
+                  All Data
+                </button>
+                ).
+              </p>
+            );
+          }
+          if (statusFilter === 'completed') {
+            return (
+              <p className="prm-status">
+                No completed {tabName} entries match {fromDate ? formatEntryDate(fromDate) : 'start'}–{toDate ? formatEntryDate(toDate) : 'end'} ({rawTabCount} saved record{rawTabCount === 1 ? '' : 's'} total —{' '}
+                <button
+                  type="button"
+                  onClick={() => handleStatusFilterChange('all')}
+                  className="font-semibold text-blue-700 underline hover:text-blue-900"
+                >
+                  View All Data
+                </button>
+                ).
+              </p>
+            );
+          }
+          return (
+            <p className="prm-status">
+              No {tabName} entries match the active filters ({rawTabCount} saved record{rawTabCount === 1 ? '' : 's'} exist — adjust dates or{' '}
+              <button
+                type="button"
+                onClick={() => setAllDataFilters((prev) => ({ ...prev, fromDate: '', toDate: '' }))}
+                className="font-semibold text-blue-700 underline hover:text-blue-900"
+              >
+                show all dates
+              </button>
+              ).
+            </p>
+          );
+        })()}
         </>
         )}
 
@@ -9476,68 +7251,18 @@ export const ResortingModule: React.FC = () => {
                   </div>
                 );
               })()}
-              {selectedLog?.kind === 'report' && reportSubTab === 'sqc_qc' && (
-                <QaF10ReportSheet
-                  subTab={reportSubTab}
-                  onSubTabChange={setReportSubTab}
-                  reportDate={reportDate}
-                  onReportDateChange={setReportDate}
-                  machineGroups={qaf10ReportData.machineGroups}
-                  qcHolds={qaf10ReportData.qcHolds}
-                  totalPacks={qaf10ReportData.totalPacks}
-                  totalQty={qaf10ReportData.totalQty}
-                  sqcCount={qaf10ReportData.sqcCount}
-                  defectCategoryByName={defectCategoryByName}
-                  loading={loading}
-                  loadError={loadError}
-                />
-              )}
-              {selectedLog?.kind === 'report' && reportSubTab === 'daily_numbering' && (
-                <NumberingReportSheet
-                  subTab={reportSubTab}
-                  onSubTabChange={setReportSubTab}
-                  reportDate={reportDate}
-                  onReportDateChange={setReportDate}
-                  machines={numberingReportSheetData.machines}
-                  totals={numberingReportSheetData.totals}
-                  bottleCount={numberingReportSheetData.bottleCount}
-                  defectCategoryByName={defectCategoryByName}
-                  loading={loading}
-                  loadError={loadError}
-                  showShifts={false}
-                />
-              )}
-              {selectedLog?.kind === 'report' && reportSubTab === 'disposal' && (
-                <DisposalOfNonConformityReportSheet
+              {selectedLog?.kind === 'report' && (
+                <ResortingReportsSection
                   subTab={reportSubTab}
                   onSubTabChange={setReportSubTab}
                   reportDate={reportDate}
                   onReportDateChange={setReportDate}
                   reportMonth={reportMonth}
                   onReportMonthChange={setReportMonth}
-                  rows={disposalReportData}
+                  reportData={reportData}
                   defectCategoryByName={defectCategoryByName}
                   loading={loading}
                   loadError={loadError}
-                />
-              )}
-              {selectedLog?.kind === 'report' && reportSubTab === 'disposal_numbering' && (
-                <DisposalOfNonConformityReportSheet
-                  subTab={reportSubTab}
-                  onSubTabChange={setReportSubTab}
-                  reportDate={reportDate}
-                  onReportDateChange={setReportDate}
-                  reportMonth={reportMonth}
-                  onReportMonthChange={setReportMonth}
-                  rows={disposalNumberingReportData}
-                  defectCategoryByName={defectCategoryByName}
-                  loading={loading}
-                  loadError={loadError}
-                  columns={DISPOSAL_NUMBERING_COLUMNS}
-                  titlePrefix="DISPOSAL OF NUMBERING"
-                  captionText="Disposal of Numbering — Completed Numbering entries."
-                  loadingText="Loading saved NUMBERING entries…"
-                  emptyText={`No completed Numbering entries for ${formatMonthLabel(reportMonth)}.`}
                 />
               )}
               {selectedLog?.kind === 'sqc' && (
@@ -9554,7 +7279,7 @@ export const ResortingModule: React.FC = () => {
                   onProgressChange={handleDisplayProgressChange}
                   {...datePickerProps}
                   emptyMessage="No SQC records match the selected filters."
-                  groupByMachine={statusFilter !== 'all'}
+                  groupByMachine={statusFilter === 'pending'}
                   pendingDateDefault={statusFilter === 'pending'}
                 />
               )}
@@ -9573,7 +7298,7 @@ export const ResortingModule: React.FC = () => {
                   {...datePickerProps}
                   emptyMessage="No QC HOLD records match the selected filters."
                   note="Note : Amber colour of the bottle is within specification."
-                  groupByMachine={statusFilter !== 'all'}
+                  groupByMachine={statusFilter === 'pending'}
                   pendingDateDefault={statusFilter === 'pending'}
                 />
               )}
@@ -9593,7 +7318,7 @@ export const ResortingModule: React.FC = () => {
                       onProgressChange={handleDisplayProgressChange}
                       {...datePickerProps}
                       emptyMessage="No NUMBERING records match the selected filters."
-                      groupByMachine={statusFilter !== 'all'}
+                      groupByMachine={statusFilter === 'pending'}
                       pendingDateDefault={statusFilter === 'pending'}
                     />
                   </div>
@@ -9603,11 +7328,13 @@ export const ResortingModule: React.FC = () => {
                         allDetailRows.filter((row) => row.kind === 'numbering' && savedFinalBalanceFor(row) > 0)
                       );
                       const completedView = buildReportView(
-                        allDetailRows.filter((row) =>
-                          row.kind === 'numbering'
-                          && savedFinalBalanceFor(row) === 0
-                          && reportMatchesResortingRange(row)
-                        )
+                        allDetailRows
+                          .filter((row) =>
+                            row.kind === 'numbering'
+                            && savedFinalBalanceFor(row) === 0
+                            && reportMatchesResortingRange(row)
+                          )
+                          .sort(compareAllDataReportRows)
                       );
                       return (
                         <>
@@ -9639,6 +7366,7 @@ export const ResortingModule: React.FC = () => {
                             onProgressChange={handleDisplayProgressChange}
                             {...datePickerProps}
                             emptyMessage="No completed NUMBERING records match the selected date range."
+                            groupByMachine={false}
                           />
                         </>
                       );
@@ -9696,13 +7424,13 @@ export const ResortingModule: React.FC = () => {
                                   onSelect={(bottleName) => updatePdiRow(row.id, { bottleName })}
                                 />
                               </td>
-                              <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.packSize} onChange={(e) => updatePdiRow(row.id, { packSize: e.target.value })} /></td>
                               <td className="prm-input-cell">
                                 <select className="prm-grid-progress-input" value={row.packType} disabled={!canEdit || row.status === 'completed'} aria-label="PDI pack type" onChange={(e) => updatePdiRow(row.id, { packType: e.target.value })}>
                                   <option value="">—</option>
                                   {packTypeOptionsFor(row).map((type) => <option key={type} value={type}>{type}</option>)}
                                 </select>
                               </td>
+                              <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.packSize} onChange={(e) => updatePdiRow(row.id, { packSize: e.target.value })} /></td>
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.cartons} onChange={(e) => updatePdiRow(row.id, { cartons: e.target.value })} /></td>
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.bottles} readOnly tabIndex={-1} title="Calculated: Pack Size × Cartons" aria-label="PDI bottles" /></td>
                               <td className="prm-input-cell">
@@ -9831,13 +7559,13 @@ export const ResortingModule: React.FC = () => {
                                   onSelect={(bottleName) => updatePackingConversionRow(row.id, { bottleName })}
                                 />
                               </td>
-                              <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.packSize} onChange={(e) => updatePackingConversionRow(row.id, { packSize: e.target.value })} disabled={locked} /></td>
                               <td className="prm-input-cell">
                                 <select className="prm-grid-progress-input" value={row.packType} disabled={locked} aria-label="Packing Conversion pack type" onChange={(e) => updatePackingConversionRow(row.id, { packType: e.target.value })}>
                                   <option value="">—</option>
                                   {packTypeOptionsFor(row).map((type) => <option key={type} value={type}>{type}</option>)}
                                 </select>
                               </td>
+                              <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.packSize} onChange={(e) => updatePackingConversionRow(row.id, { packSize: e.target.value })} disabled={locked} /></td>
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.cartons} onChange={(e) => updatePackingConversionRow(row.id, { cartons: e.target.value })} disabled={locked} /></td>
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={chain.sourceBottles > 0 ? String(chain.sourceBottles) : ''} readOnly tabIndex={-1} title="Source bottles: Pack Size × Cartons" aria-label="Packing Conversion source bottles" /></td>
                               <td className="prm-input-cell">
@@ -9995,13 +7723,13 @@ export const ResortingModule: React.FC = () => {
                                   onSelect={(bottleName) => updateRepackingRow(row.id, { bottleName })}
                                 />
                               </td>
-                              <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.packSize} onChange={(e) => updateRepackingRow(row.id, { packSize: e.target.value })} /></td>
                               <td className="prm-input-cell">
                                 <select className="prm-grid-progress-input" value={row.packType} disabled={!canEdit || row.status === 'completed'} aria-label="Repacking pack type" onChange={(e) => updateRepackingRow(row.id, { packType: e.target.value })}>
                                   <option value="">—</option>
                                   {packTypeOptionsFor(row).map((type) => <option key={type} value={type}>{type}</option>)}
                                 </select>
                               </td>
+                              <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.packSize} onChange={(e) => updateRepackingRow(row.id, { packSize: e.target.value })} /></td>
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.cartons} onChange={(e) => updateRepackingRow(row.id, { cartons: e.target.value })} /></td>
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.bottles} readOnly tabIndex={-1} title="Calculated: Pack Size × Cartons" aria-label="Repacking bottles" /></td>
                               <td className="prm-input-cell"><input type="date" className="prm-grid-progress-input" value={row.resortingDate} onChange={(e) => updateRepackingRow(row.id, { resortingDate: e.target.value })} /></td>
@@ -10096,13 +7824,13 @@ export const ResortingModule: React.FC = () => {
                                   onSelect={(bottleName) => updateRfcRow(row.id, { bottleName })}
                                 />
                               </td>
-                              <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.packSize} onChange={(e) => updateRfcRow(row.id, { packSize: e.target.value })} /></td>
                               <td className="prm-input-cell">
                                 <select className="prm-grid-progress-input" value={row.packType} disabled={!canEdit || row.status === 'completed'} aria-label="Returned Stock pack type" onChange={(e) => updateRfcRow(row.id, { packType: e.target.value })}>
                                   <option value="">—</option>
                                   {packTypeOptionsFor(row).map((type) => <option key={type} value={type}>{type}</option>)}
                                 </select>
                               </td>
+                              <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.packSize} onChange={(e) => updateRfcRow(row.id, { packSize: e.target.value })} /></td>
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.cartons} onChange={(e) => updateRfcRow(row.id, { cartons: e.target.value })} /></td>
                               <td className="prm-input-cell"><input className="prm-grid-progress-input" value={row.bottles} readOnly tabIndex={-1} title="Calculated: Pack Size × Cartons" aria-label="Returned Stock bottles" /></td>
                               <td className="prm-input-cell">

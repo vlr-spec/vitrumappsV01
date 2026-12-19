@@ -81,8 +81,6 @@ const MACHINE_NOS = [1, 2, 3, 4];
 // Fixed report identity used by the WH-F-08 form, its print layout and its
 // Excel export. These are display constants only — no production calculation.
 const WH_F08_COMPANY = 'EMPIRE INDUSTRIES LTD. - VITRUM GLASS';
-const WH_F08_FORM_NO = 'WH-F-08';
-const WH_F08_GSTIN_DEFAULT = '27AAACE2757R1Z3';
 
 /** Last hourly key of each shift — the production-time boundary after it. */
 const SHIFT_END_KEYS = [1, 2, 3].map((shiftId) => {
@@ -1234,16 +1232,7 @@ const buildShiftWiseRows = (
 export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
   const erpContext = useERP();
   const { machines, bottles } = erpContext;
-  // WH-F-08 uses the fixed form heading above. A GSTIN may be added to ERP
-  // config later; until then the form's registered default is displayed.
-  const configWithGstin = erpContext as { gstinNo?: unknown; gstin?: unknown };
-  const configuredGstin = configWithGstin.gstinNo ?? configWithGstin.gstin;
-  const gstinValue = (typeof configuredGstin === 'string' && configuredGstin.trim())
-    ? configuredGstin.trim()
-    : WH_F08_GSTIN_DEFAULT;
-  const gstinLine = /^GSTIN/i.test(gstinValue)
-    ? gstinValue
-    : `GSTIN No. ${gstinValue}`;
+
 
   // ── Packing Names ─────────────────────────────────────────────────────────
   // The Quality Table stores the configured/parent bottle id, so the "Packed
@@ -1348,7 +1337,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
   const dateKey = toIso(date);
   const dateLabel = toDisplay(date);
   const [dateDd, dateMm, dateYyyy] = dateLabel.split('-');
-  const whF08DateHeading = `DAILY PRODUCTION REPORT AS ON ${dateDd}/${dateMm}/${dateYyyy}`;
+  const whF08DateHeading = `DAILY PRODUCTION REPORT ${dateDd}/${dateMm}/${dateYyyy}`;
 
   /**
    * The report's single data entry point: the existing qualityRepository call
@@ -1922,19 +1911,16 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
       [5, 6, 8, 20, 8, 8, 9, 9, 8, 8, 9, 9, 8, 8, 9, 9, 10, 11]
         .forEach((width, index) => { worksheet.getColumn(index + 1).width = width; });
 
-      // Rows 1-3 mirror the on-screen WH-F-08 report header exactly:
-      // company + form number, report date, then the GSTIN metadata line.
+      // Rows 1-2 mirror the on-screen WH-F-08 report header: company and
+      // report date. The table starts at row 3.
       const companyRow = worksheet.getRow(1);
       companyRow.height = 28;
       companyRow.getCell(1).value = WH_F08_COMPANY;
-      companyRow.getCell(LAST_COL).value = WH_F08_FORM_NO;
-      worksheet.mergeCells(1, 1, 1, LAST_COL - 1);
+      worksheet.mergeCells(1, 1, 1, LAST_COL);
       for (let c = 1; c <= LAST_COL; c++) {
         const cell = companyRow.getCell(c);
         cell.font = { bold: true, size: 15, color: { argb: DARK_TEXT } };
-        cell.alignment = {
-          horizontal: c === LAST_COL ? 'right' : 'center', vertical: 'middle',
-        };
+        cell.alignment = { horizontal: 'center', vertical: 'middle' };
         setBorder(cell, GRID);
       }
 
@@ -1949,31 +1935,20 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
         setBorder(cell, GRID);
       }
 
-      const gstinRow = worksheet.getRow(3);
-      gstinRow.height = 18;
-      gstinRow.getCell(1).value = gstinLine;
-      worksheet.mergeCells(3, 1, 3, LAST_COL);
-      for (let c = 1; c <= LAST_COL; c++) {
-        const cell = gstinRow.getCell(c);
-        cell.font = { bold: true, size: 10, color: { argb: DARK_TEXT } };
-        cell.alignment = { horizontal: 'left', vertical: 'middle' };
-        setBorder(cell, GRID);
-      }
-
-      // Rows 4-5: the four identifier columns span both rows, then the exact
+      // Rows 3-4: the four identifier columns span both rows, then the exact
       // Shift 1/2/3 and Total groups/sub-headers used on screen and in print.
-      const groupRow = worksheet.getRow(4);
+      const groupRow = worksheet.getRow(3);
       groupRow.height = 22;
       ['Sr. No.', 'M/C No.', 'Bottle Code No.', 'Bottle Description']
         .forEach((label, index) => { groupRow.getCell(index + 1).value = label; });
       [0, 1, 2].forEach((shiftIndex) => {
         const start = 5 + shiftIndex * 4;
         groupRow.getCell(start).value = `Shift ${shiftIndex + 1}`;
-        worksheet.mergeCells(4, start, 4, start + 3);
+        worksheet.mergeCells(3, start, 3, start + 3);
       });
       groupRow.getCell(17).value = 'Total';
-      worksheet.mergeCells(4, 17, 4, 18);
-      [1, 2, 3, 4].forEach((col) => { worksheet.mergeCells(4, col, 5, col); });
+      worksheet.mergeCells(3, 17, 3, 18);
+      [1, 2, 3, 4].forEach((col) => { worksheet.mergeCells(3, col, 4, col); });
       for (let c = 1; c <= LAST_COL; c++) {
         const cell = groupRow.getCell(c);
         cell.font = { bold: true, size: 9, color: { argb: BLUE_TEXT } };
@@ -1982,7 +1957,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
         setBorder(cell, GRID);
       }
 
-      const subRow = worksheet.getRow(5);
+      const subRow = worksheet.getRow(4);
       subRow.height = 20;
       for (let shiftIndex = 0; shiftIndex < 3; shiftIndex++) {
         const start = 5 + shiftIndex * 4;
@@ -2002,7 +1977,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
       // One Excel row per pack-type line, matching the on-screen single-line
       // rows. Numbers are written numerically with #,##0 so wide values such as
       // 1,660,040 stay legible instead of truncating to #######.
-      let rowNum = 6;
+      let rowNum = 5;
       shiftWiseCartonsDisplayRows.forEach((row, index) => {
         const excelRow = worksheet.getRow(rowNum);
         excelRow.height = 18;
@@ -2096,7 +2071,6 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
       console.error('Shift Wise Cartons WH-F-08 Excel export failed', err);
     }
   }, [
-    gstinLine,
     whF08DateHeading,
     dateKey,
     shiftWiseCartonsDisplayRows,
@@ -2478,14 +2452,6 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
           color: #1e293b;
           text-align: center;
         }
-        .dppr-cartons-form-no {
-          position: absolute;
-          right: 0;
-          top: 0;
-          font-size: 12px;
-          font-weight: 700;
-          color: #1e40af;
-        }
         .dppr-cartons-report-date {
           margin-top: 3px;
           font-size: 12px;
@@ -2495,16 +2461,10 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
         .dppr-cartons-header-bottom {
           display: flex;
           align-items: center;
-          justify-content: space-between;
+          justify-content: flex-end;
           gap: 10px;
           margin-top: 7px;
           min-height: 27px;
-        }
-        .dppr-cartons-gstin {
-          font-size: 10.5px;
-          font-weight: 600;
-          color: #475569;
-          text-align: left;
         }
         .dppr-cartons-actions {
           display: flex;
@@ -2512,11 +2472,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
           gap: 6px;
           flex-shrink: 0;
         }
-        @media screen and (max-width: 900px) {
-          .dppr-cartons-form-no { position: static; text-align: right; flex: 1; }
-          .dppr-cartons-company { flex: 1; }
-          .dppr-cartons-header-bottom { flex-wrap: wrap; }
-        }
+
         @media screen and (max-width: 1200px) {
           .dppr-sw-card { width: 45%; max-width: 45%; }
         }
@@ -2603,11 +2559,6 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
             font-weight: 700 !important;
             color: #1e293b !important;
           }
-          .dppr-print-root .dppr-sw-cartons-card.dppr-cartons-print-active .dppr-cartons-form-no {
-            font-size: 13px !important;
-            font-weight: 700 !important;
-            color: #1e40af !important;
-          }
           .dppr-print-root .dppr-sw-cartons-card.dppr-cartons-print-active .dppr-cartons-report-date {
             font-size: 13px !important;
             font-weight: 600 !important;
@@ -2617,11 +2568,6 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
           .dppr-print-root .dppr-sw-cartons-card.dppr-cartons-print-active .dppr-cartons-header-bottom {
             margin-top: 6px !important;
             min-height: 18px !important;
-          }
-          .dppr-print-root .dppr-sw-cartons-card.dppr-cartons-print-active .dppr-cartons-gstin {
-            font-size: 11px !important;
-            font-weight: 600 !important;
-            color: #475569 !important;
           }
           .dppr-print-root .dppr-sw-cartons-card.dppr-cartons-print-active .dppr-table {
             width: 100% !important;
@@ -2880,11 +2826,9 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
           <div className="dppr-cartons-report-header">
             <div className="dppr-cartons-header-top">
               <div className="dppr-cartons-company">{WH_F08_COMPANY}</div>
-              <div className="dppr-cartons-form-no">{WH_F08_FORM_NO}</div>
             </div>
             <div className="dppr-cartons-report-date">{whF08DateHeading}</div>
             <div className="dppr-cartons-header-bottom">
-              <div className="dppr-cartons-gstin">{gstinLine}</div>
               <div className="dppr-cartons-actions no-print">
                 <button
                   type="button"

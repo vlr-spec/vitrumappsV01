@@ -59,7 +59,7 @@ def fetch_header_by_id(db: Session, conversion_id: int, *, for_update: bool = Fa
             SELECT
                 h.id, h.entry_date, h.batch_id, h.bottle_id, b.bottle_name,
                 h.pack_size, h.pack_type, h.cartons, h.source_bottles, h.status,
-                h.created_by, h.updated_by, h.created_at, h.updated_at
+                h.created_at, h.updated_at
             FROM {_headers_table()} h
             LEFT JOIN {_bottles_table()} b ON b.bottle_id = h.bottle_id
             WHERE h.id = :id
@@ -243,7 +243,7 @@ def list_headers(
             SELECT
                 h.id, h.entry_date, h.batch_id, h.bottle_id, b.bottle_name,
                 h.pack_size, h.pack_type, h.cartons, h.source_bottles, h.status,
-                h.created_by, h.updated_by, h.created_at, h.updated_at
+                h.created_at, h.updated_at
             FROM {_headers_table()} h
             LEFT JOIN {_bottles_table()} b ON b.bottle_id = h.bottle_id
             {where_clause}
@@ -267,8 +267,6 @@ def insert_header(
     pack_type: str,
     cartons: int,
     status_value: str,
-    created_by: Optional[int],
-    updated_by: Optional[int],
 ) -> dict:
     # NEVER write source_bottles (generated column).
     row = db.execute(
@@ -276,11 +274,11 @@ def insert_header(
             f"""
             INSERT INTO {_headers_table()} (
                 entry_date, batch_id, bottle_id, pack_size, pack_type,
-                cartons, status, created_by, updated_by, created_at, updated_at
+                cartons, status, created_at, updated_at
             )
             VALUES (
                 :entry_date, :batch_id, :bottle_id, :pack_size, :pack_type,
-                :cartons, :status, :created_by, :updated_by, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+                :cartons, :status, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
             )
             RETURNING *
             """
@@ -293,8 +291,6 @@ def insert_header(
             "pack_type": pack_type,
             "cartons": cartons,
             "status": status_value,
-            "created_by": created_by,
-            "updated_by": updated_by,
         },
     ).mappings().one()
     return dict(row)
@@ -311,7 +307,6 @@ def update_header(
     pack_type: str,
     cartons: int,
     status_value: str,
-    updated_by: Optional[int],
 ) -> Optional[dict]:
     # NEVER write source_bottles (generated column).
     row = db.execute(
@@ -326,7 +321,6 @@ def update_header(
                 pack_type = :pack_type,
                 cartons = :cartons,
                 status = :status,
-                updated_by = :updated_by,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = :id
             RETURNING *
@@ -341,7 +335,6 @@ def update_header(
             "pack_type": pack_type,
             "cartons": cartons,
             "status": status_value,
-            "updated_by": updated_by,
         },
     ).mappings().first()
     return dict(row) if row else None
@@ -352,34 +345,31 @@ def update_header_status(
     *,
     conversion_id: int,
     status_value: str,
-    updated_by: Optional[int],
 ) -> Optional[dict]:
     row = db.execute(
         text(
             f"""
             UPDATE {_headers_table()}
-            SET status = :status, updated_by = :updated_by, updated_at = CURRENT_TIMESTAMP
+            SET status = :status, updated_at = CURRENT_TIMESTAMP
             WHERE id = :id
             RETURNING *
             """
         ),
-        {"id": conversion_id, "status": status_value, "updated_by": updated_by},
+        {"id": conversion_id, "status": status_value},
     ).mappings().first()
     return dict(row) if row else None
 
 
-def touch_header_audit(
-    db: Session, *, conversion_id: int, updated_by: Optional[int]
-) -> None:
+def touch_header_audit(db: Session, *, conversion_id: int) -> None:
     db.execute(
         text(
             f"""
             UPDATE {_headers_table()}
-            SET updated_by = :updated_by, updated_at = CURRENT_TIMESTAMP
+            SET updated_at = CURRENT_TIMESTAMP
             WHERE id = :id
             """
         ),
-        {"id": conversion_id, "updated_by": updated_by},
+        {"id": conversion_id},
     )
 
 
