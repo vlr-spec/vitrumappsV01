@@ -45,11 +45,24 @@ export const isPersistedInputRow = (row: { dbId?: unknown }): boolean =>
   row.dbId !== undefined && row.dbId !== null && String(row.dbId) !== '';
 
 export const toDisplayDate = (iso: string): string => {
-  const [y, m, d] = iso.split('-');
+  const normalized = normalizeIsoDate(iso);
+  if (normalized) {
+    const [y, m, d] = normalized.split('-');
+    return `${d}.${m}.${y}`;
+  }
+  const [y, m, d] = asText(iso).split('-');
   return `${d || '00'}.${m || '00'}.${y || '0000'}`;
 };
 
 export const isValidIso = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s);
+
+export const normalizeIsoDate = (value: unknown): string => {
+  const raw = asText(value);
+  if (!raw) return '';
+  const parts = parseLocalDayParts(raw);
+  if (!parts) return '';
+  return `${parts.year}-${String(parts.month).padStart(2, '0')}-${String(parts.day).padStart(2, '0')}`;
+};
 
 export const localIsoDate = (date: Date): string =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
@@ -305,6 +318,7 @@ export const DefectTags: React.FC<{
   if (names.length === 0) return null;
   return (
     <span
+      className="prm-defect-tags"
       style={{
         display: 'inline-flex',
         flexWrap: 'wrap',
@@ -745,6 +759,10 @@ export interface ResortingReportsDataBundle {
   numberingReportSheetData: NumberingReportSheetData;
   disposalReportData: DisposalReportRow[];
   disposalNumberingReportData: DisposalReportRow[];
+  latestSqcQcDate: string;
+  latestNumberingDate: string;
+  latestDisposalMonth: string;
+  latestDisposalNumberingMonth: string;
 }
 
 export interface UseResortingReportsDataParams {
@@ -1144,11 +1162,75 @@ export const useResortingReportsData = ({
     return { machines, totals, bottleCount };
   }, [numberingGroupsByMachine, reportDate, reportSubTab, resortingBatches, resortingDateByUiId, childProgressById]);
 
+  const latestSqcQcDate = useMemo(() => {
+    let latest = '';
+    for (const machineRows of sqcGroupsByMachine.values()) {
+      for (const row of machineRows) {
+        const iso = normalizeIsoDate(row.productionDate);
+        if (iso && iso > latest) latest = iso;
+      }
+    }
+    for (const row of qcGroups) {
+      const iso = normalizeIsoDate(row.productionDate);
+      if (iso && iso > latest) latest = iso;
+    }
+    return latest;
+  }, [sqcGroupsByMachine, qcGroups]);
+
+  const latestNumberingDate = useMemo(() => {
+    let latest = '';
+    for (const machineRows of numberingGroupsByMachine.values()) {
+      for (const row of machineRows) {
+        const iso = normalizeIsoDate(row.productionDate);
+        if (iso && iso > latest) latest = iso;
+      }
+    }
+    for (const rec of savedResortingLogs) {
+      if (rec.kind !== 'numbering') continue;
+      const iso = normalizeIsoDate(rec.resorting_date);
+      if (iso && iso > latest) latest = iso;
+    }
+    return latest;
+  }, [numberingGroupsByMachine, savedResortingLogs]);
+
+  const latestDisposalMonth = useMemo(() => {
+    let latest = '';
+    for (const rec of savedResortingLogs) {
+      if (rec.kind !== 'sqc' && rec.kind !== 'qc') continue;
+      const iso = normalizeIsoDate(rec.resorting_date);
+      if (iso && iso.slice(0, 7) > latest) latest = iso.slice(0, 7);
+    }
+    for (const row of qcGroups) {
+      const iso = normalizeIsoDate(row.productionDate);
+      if (iso && iso.slice(0, 7) > latest) latest = iso.slice(0, 7);
+    }
+    for (const row of pdiRows) {
+      if (!isPersistedInputRow(row)) continue;
+      const iso = normalizeIsoDate(row.resortingDate || row.date);
+      if (iso && iso.slice(0, 7) > latest) latest = iso.slice(0, 7);
+    }
+    return latest;
+  }, [savedResortingLogs, qcGroups, pdiRows]);
+
+  const latestDisposalNumberingMonth = useMemo(() => {
+    let latest = '';
+    for (const rec of savedResortingLogs) {
+      if (rec.kind !== 'numbering') continue;
+      const iso = normalizeIsoDate(rec.resorting_date);
+      if (iso && iso.slice(0, 7) > latest) latest = iso.slice(0, 7);
+    }
+    return latest;
+  }, [savedResortingLogs]);
+
   return {
     qaf10ReportData,
     numberingReportSheetData,
     disposalReportData,
     disposalNumberingReportData,
+    latestSqcQcDate,
+    latestNumberingDate,
+    latestDisposalMonth,
+    latestDisposalNumberingMonth,
   };
 };
 
@@ -1296,6 +1378,7 @@ export const QaF10ReportSheet: React.FC<{
   defectCategoryByName: Map<string, string>;
   loading: boolean;
   loadError: string;
+  latestAvailableDate?: string;
 }> = ({
   subTab,
   onSubTabChange,
@@ -1309,6 +1392,7 @@ export const QaF10ReportSheet: React.FC<{
   defectCategoryByName,
   loading,
   loadError,
+  latestAvailableDate = '',
 }) => {
   const displayDate = toDisplayDate(reportDate);
   const visibleSqcMachines = MACHINE_NUMBERS.filter(
@@ -1361,7 +1445,19 @@ export const QaF10ReportSheet: React.FC<{
             {!hasAnyEntries ? (
               <tr>
                 <td colSpan={QAF10_COLUMNS.length} style={{ textAlign: 'center', padding: '16px 8px', fontWeight: 700 }}>
-                  no data entries for today
+                  <div>no data entries for today</div>
+                  {latestAvailableDate && latestAvailableDate !== reportDate && (
+                    <div className="mt-1.5 text-[11px] font-medium text-slate-600 print:hidden">
+                      Latest saved SQC / QC Hold entries are on {toDisplayDate(latestAvailableDate)}.{' '}
+                      <button
+                        type="button"
+                        onClick={() => onReportDateChange(latestAvailableDate)}
+                        className="font-semibold text-blue-700 underline hover:text-blue-900"
+                      >
+                        Jump to {toDisplayDate(latestAvailableDate)}
+                      </button>
+                    </div>
+                  )}
                 </td>
               </tr>
             ) : (
@@ -1491,6 +1587,7 @@ export const NumberingReportSheet: React.FC<{
   loading: boolean;
   loadError: string;
   showShifts?: boolean;
+  latestAvailableDate?: string;
 }> = ({
   subTab,
   onSubTabChange,
@@ -1503,6 +1600,7 @@ export const NumberingReportSheet: React.FC<{
   loading,
   loadError,
   showShifts = true,
+  latestAvailableDate = '',
 }) => {
   const displayDate = toDisplayDate(reportDate);
   const columns = showShifts ? NUMBERING_REPORT_COLUMNS : DAILY_NUMBERING_REPORT_COLUMNS;
@@ -1608,7 +1706,19 @@ export const NumberingReportSheet: React.FC<{
             {!showShifts && visibleMachines.length === 0 ? (
               <tr>
                 <td colSpan={colCount} style={{ textAlign: 'center', padding: '16px 8px', fontWeight: 700 }}>
-                  no data entries for today
+                  <div>no data entries for today</div>
+                  {latestAvailableDate && latestAvailableDate !== reportDate && (
+                    <div className="mt-1.5 text-[11px] font-medium text-slate-600 print:hidden">
+                      Latest saved Numbering entries are on {toDisplayDate(latestAvailableDate)}.{' '}
+                      <button
+                        type="button"
+                        onClick={() => onReportDateChange(latestAvailableDate)}
+                        className="font-semibold text-blue-700 underline hover:text-blue-900"
+                      >
+                        Jump to {toDisplayDate(latestAvailableDate)}
+                      </button>
+                    </div>
+                  )}
                 </td>
               </tr>
             ) : visibleMachines.map((machineNo, machineIdx) => {
@@ -1760,6 +1870,7 @@ export const DisposalOfNonConformityReportSheet: React.FC<{
   captionText?: string;
   loadingText?: string;
   emptyText?: string;
+  latestAvailableMonth?: string;
 }> = ({
   subTab,
   onSubTabChange,
@@ -1776,6 +1887,7 @@ export const DisposalOfNonConformityReportSheet: React.FC<{
   captionText = 'Disposal of Non Conformity (QA-F-24) — SQC / QC Hold / PDI entries.',
   loadingText = 'Loading saved SQC / QC HOLD entries…',
   emptyText,
+  latestAvailableMonth = '',
 }) => {
   const monthLabel = formatMonthLabel(reportMonth);
   const resolvedEmptyText = emptyText ?? `No SQC / QC Hold / PDI entries for ${monthLabel}.`;
@@ -1799,8 +1911,8 @@ export const DisposalOfNonConformityReportSheet: React.FC<{
       : { fontSize: 7.8, cellPadY: 2, cellPadX: 3, rowH: 17, headH: 20 };
   const { fontSize, cellPadY, cellPadX, rowH, headH } = density;
 
-  const printRowH = Math.max(7, Math.min(18, 520 / Math.max(n, 1)));
-  const printFont = Math.max(5.2, Math.min(8.2, printRowH * 0.56));
+  const printRowH = Math.max(7, Math.min(16, 520 / Math.max(n, 1)));
+  const printFont = Math.max(5.2, Math.min(7.8, printRowH * 0.56));
   const printPadY = Math.max(0.2, Math.min(1.5, printRowH * 0.06));
   const printPadX = Math.max(0.8, Math.min(2.5, cellPadX * 0.7));
 
@@ -1881,14 +1993,26 @@ export const DisposalOfNonConformityReportSheet: React.FC<{
             {rows.length === 0 ? (
               <tr>
                 <td colSpan={columns.length} style={{ textAlign: 'center', padding: '16px 8px', fontWeight: 700 }}>
-                  {resolvedEmptyText}
+                  <div>{resolvedEmptyText}</div>
+                  {latestAvailableMonth && latestAvailableMonth !== reportMonth && (
+                    <div className="mt-1.5 text-[11px] font-medium text-slate-600 print:hidden">
+                      Latest saved entries are in {formatMonthLabel(latestAvailableMonth)}.{' '}
+                      <button
+                        type="button"
+                        onClick={() => onReportMonthChange(latestAvailableMonth)}
+                        className="font-semibold text-blue-700 underline hover:text-blue-900"
+                      >
+                        Jump to {formatMonthLabel(latestAvailableMonth)}
+                      </button>
+                    </div>
+                  )}
                 </td>
               </tr>
             ) : rows.map((row) => (
               <tr key={row.key} style={{ height: rowH }}>
                 <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{row.sr}</td>
                 <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{toDisplayDate(row.date)}</td>
-                <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'left', verticalAlign: 'middle', whiteSpace: 'normal', overflowWrap: 'anywhere', lineHeight: 1.2 }} title={row.item}>{row.item}</td>
+                <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'left', verticalAlign: 'middle', whiteSpace: 'normal', overflowWrap: 'anywhere', overflow: 'visible', lineHeight: 1.2 }} title={row.item}>{row.item}</td>
                 <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{row.sqcStock}</td>
                 <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{row.packType || ''}</td>
                 <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{row.pcsPerPack || ''}</td>
@@ -1900,7 +2024,7 @@ export const DisposalOfNonConformityReportSheet: React.FC<{
                 <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{row.rejQty || ''}</td>
                 <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{row.completedCartons || ''}</td>
                 <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{fmtPct(row.rejPct, row.okQty + row.rejQty > 0)}</td>
-                <td className="prm-disposal-defects" style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'left', verticalAlign: 'middle', whiteSpace: 'normal', overflowWrap: 'anywhere', lineHeight: 1.2 }} title={row.defects}>
+                <td className="prm-disposal-defects" style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'left', verticalAlign: 'middle', whiteSpace: 'normal', overflowWrap: 'anywhere', overflow: 'visible', lineHeight: 1.2 }} title={row.defects}>
                   {row.defects
                     ? <DefectTags value={row.defects} categoryByName={defectCategoryByName} />
                     : '-'}
@@ -2079,12 +2203,13 @@ export const REPORT_STYLES = `
   text-align: left !important; white-space: normal !important;
   overflow: visible !important; overflow-wrap: anywhere; padding-left: 6px !important;
 }
-.prm-num-defect span { margin: 0 2px 0 0; }
-.prm-disposal-defects {
+.prm-num-defect .prm-defect-tags,
+.prm-disposal-defects .prm-defect-tags { margin: 0; }
+.prm-disposal-defects,
+.prm-disposal-grid td:nth-child(3) {
   text-align: left !important; white-space: normal !important;
   overflow: visible !important; overflow-wrap: anywhere !important;
 }
-.prm-disposal-defects span { margin: 0 2px 1px 0; }
 .prm-num-bottle-gap td { height: 20px; padding: 0 !important; background: #ffffff !important; }
 .prm-num-mc-gap td {
   height: 30px; padding: 0 !important; background: #ffffff !important;
@@ -2289,6 +2414,10 @@ export const ResortingReportsSection: React.FC<ResortingReportsSectionProps> = (
     numberingReportSheetData,
     disposalReportData,
     disposalNumberingReportData,
+    latestSqcQcDate,
+    latestNumberingDate,
+    latestDisposalMonth,
+    latestDisposalNumberingMonth,
   } = reportData;
 
   return (
@@ -2308,6 +2437,7 @@ export const ResortingReportsSection: React.FC<ResortingReportsSectionProps> = (
           defectCategoryByName={defectCategoryByName}
           loading={loading}
           loadError={loadError}
+          latestAvailableDate={latestSqcQcDate}
         />
       )}
       {subTab === 'daily_numbering' && (
@@ -2323,6 +2453,7 @@ export const ResortingReportsSection: React.FC<ResortingReportsSectionProps> = (
           loading={loading}
           loadError={loadError}
           showShifts={false}
+          latestAvailableDate={latestNumberingDate}
         />
       )}
       {subTab === 'disposal' && (
@@ -2337,6 +2468,7 @@ export const ResortingReportsSection: React.FC<ResortingReportsSectionProps> = (
           defectCategoryByName={defectCategoryByName}
           loading={loading}
           loadError={loadError}
+          latestAvailableMonth={latestDisposalMonth}
         />
       )}
       {subTab === 'disposal_numbering' && (
@@ -2356,6 +2488,7 @@ export const ResortingReportsSection: React.FC<ResortingReportsSectionProps> = (
           captionText="Disposal of Numbering — Completed Numbering entries."
           loadingText="Loading saved NUMBERING entries…"
           emptyText={`No completed Numbering entries for ${formatMonthLabel(reportMonth)}.`}
+          latestAvailableMonth={latestDisposalNumberingMonth}
         />
       )}
     </>

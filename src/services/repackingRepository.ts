@@ -477,6 +477,48 @@ let employeesCache: EmployeeItem[] | null = null;
 /** Cache key for the date-independent combined repacking fetch. */
 const ALL_REPACKING_CACHE_KEY = '__all_dates__';
 
+const unwrapRecord = (value: unknown): Record<string, unknown> => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const obj = value as Record<string, unknown>;
+  if (obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)) {
+    return obj.data as Record<string, unknown>;
+  }
+  if (obj.result && typeof obj.result === 'object' && !Array.isArray(obj.result)) {
+    return obj.result as Record<string, unknown>;
+  }
+  return obj;
+};
+
+const asArray = <T,>(value: unknown): T[] => {
+  if (Array.isArray(value)) return value as T[];
+  if (!value || typeof value !== 'object') return [];
+  const obj = value as Record<string, unknown>;
+  for (const key of ['items', 'rows', 'data', 'records', 'results']) {
+    const candidate = obj[key];
+    if (Array.isArray(candidate)) return candidate as T[];
+    if (candidate && typeof candidate === 'object') {
+      const nested = candidate as Record<string, unknown>;
+      for (const innerKey of ['items', 'rows', 'records', 'results']) {
+        if (Array.isArray(nested[innerKey])) return nested[innerKey] as T[];
+      }
+    }
+  }
+  return [];
+};
+
+const normalizeListResponse = <T,>(
+  raw: unknown,
+  fallbackPageSize = 50
+): { items: T[]; total: number; page: number; page_size: number; total_pages: number } => {
+  const obj = unwrapRecord(raw);
+  const items = asArray<T>(raw);
+  const total = typeof obj.total === 'number' ? obj.total : items.length;
+  const page = typeof obj.page === 'number' ? obj.page : 1;
+  const page_size = typeof obj.page_size === 'number' ? obj.page_size : fallbackPageSize;
+  const total_pages = typeof obj.total_pages === 'number' ? obj.total_pages : 1;
+  return { items, total, page, page_size, total_pages };
+};
+
 // Cache for combined repacking data, keyed by production date (YYYY-MM-DD).
 // Avoids re-fetching numbering + SQC/QC HOLD when revisiting the same date
 // (e.g. navigating away and back, or switching layouts on a previously loaded date).
@@ -494,12 +536,12 @@ export const repackingRepository = {
   async getEmployees(): Promise<EmployeeItem[]> {
     if (employeesCache && employeesCache.length > 0) return employeesCache;
     try {
-      const data = (await apiFetch('/api/production/repacking/employees')) as EmployeeItem[];
-      if (Array.isArray(data)) {
+      const raw = await apiFetch('/api/production/repacking/employees');
+      const data = asArray<EmployeeItem>(raw);
+      if (data.length > 0) {
         employeesCache = data;
-        return data;
       }
-      return [];
+      return data;
     } catch (err) {
       console.error('Failed to fetch employees:', err);
       return [];
@@ -525,16 +567,13 @@ export const repackingRepository = {
 
     try {
       const qs = new URLSearchParams({ production_date: productionDate }).toString();
-      const data = (await apiFetch(`/api/production/repacking/?${qs}`)) as {
-        numbering?: unknown;
-        sqc_qc_hold?: unknown;
-        bottle_names?: unknown;
-      };
+      const raw = await apiFetch(`/api/production/repacking/?${qs}`);
+      const data = unwrapRecord(raw);
 
       const result = {
-        numbering: Array.isArray(data?.numbering) ? (data.numbering as RepackingNumberingEntry[]) : [],
-        sqc: Array.isArray(data?.sqc_qc_hold) ? (data.sqc_qc_hold as RepackingSqcQcHoldEntry[]) : [],
-        bottleNames: Array.isArray(data?.bottle_names) ? (data.bottle_names as BottleNameItem[]) : [],
+        numbering: asArray<RepackingNumberingEntry>(data.numbering),
+        sqc: asArray<RepackingSqcQcHoldEntry>(data.sqc_qc_hold ?? data.sqcQcHold),
+        bottleNames: asArray<BottleNameItem>(data.bottle_names ?? data.bottleNames),
       };
 
       repackingDataCache[productionDate] = result;
@@ -566,15 +605,12 @@ export const repackingRepository = {
     if (cached) return cached;
 
     try {
-      const data = (await apiFetch('/api/production/repacking/')) as {
-        numbering?: unknown;
-        sqc_qc_hold?: unknown;
-        bottle_names?: unknown;
-      };
+      const raw = await apiFetch('/api/production/repacking/');
+      const data = unwrapRecord(raw);
       const result = {
-        numbering: Array.isArray(data?.numbering) ? (data.numbering as RepackingNumberingEntry[]) : [],
-        sqc: Array.isArray(data?.sqc_qc_hold) ? (data.sqc_qc_hold as RepackingSqcQcHoldEntry[]) : [],
-        bottleNames: Array.isArray(data?.bottle_names) ? (data.bottle_names as BottleNameItem[]) : [],
+        numbering: asArray<RepackingNumberingEntry>(data.numbering),
+        sqc: asArray<RepackingSqcQcHoldEntry>(data.sqc_qc_hold ?? data.sqcQcHold),
+        bottleNames: asArray<BottleNameItem>(data.bottle_names ?? data.bottleNames),
       };
       repackingDataCache[ALL_REPACKING_CACHE_KEY] = result;
       return result;
@@ -583,9 +619,7 @@ export const repackingRepository = {
         this.getNumbering(),
         this.getSqcQcHold(),
       ]);
-      const result = { numbering, sqc, bottleNames: [] as BottleNameItem[] };
-      repackingDataCache[ALL_REPACKING_CACHE_KEY] = result;
-      return result;
+      return { numbering, sqc, bottleNames: [] as BottleNameItem[] };
     }
   },
 
@@ -609,8 +643,8 @@ export const repackingRepository = {
 
     const qs = params.toString();
     const url = `/api/production/repacking/numbering${qs ? `?${qs}` : ''}`;
-    const data = (await apiFetch(url)) as RepackingNumberingEntry[];
-    return Array.isArray(data) ? data : [];
+    const data = await apiFetch(url);
+    return asArray<RepackingNumberingEntry>(data);
   },
 
   async createNumbering(payload: Partial<RepackingNumberingEntry>): Promise<RepackingNumberingEntry> {
@@ -661,8 +695,8 @@ export const repackingRepository = {
 
     const qs = params.toString();
     const url = `/api/production/repacking/sqc-qc-hold${qs ? `?${qs}` : ''}`;
-    const data = (await apiFetch(url)) as RepackingSqcQcHoldEntry[];
-    return Array.isArray(data) ? data : [];
+    const data = await apiFetch(url);
+    return asArray<RepackingSqcQcHoldEntry>(data);
   },
 
   async createSqcQcHold(payload: Partial<RepackingSqcQcHoldEntry>): Promise<RepackingSqcQcHoldEntry> {
@@ -703,17 +737,12 @@ export const repackingRepository = {
   // --- Resorting log APIs (multi-day continuation rows) ---
   /** Fetch every saved resorting row, grouped by SQC / QC HOLD / NUMBERING. */
   async getResortingLogs(): Promise<ResortingLogsByKind> {
-    const data = (await apiFetch('/api/production/repacking/resorting-logs')) as {
-      sqc?: unknown;
-      qc?: unknown;
-      numbering?: unknown;
-    };
-    const asList = (value: unknown): ResortingLogRecord[] =>
-      Array.isArray(value) ? (value as ResortingLogRecord[]) : [];
+    const raw = await apiFetch('/api/production/repacking/resorting-logs');
+    const data = unwrapRecord(raw);
     return {
-      sqc: asList(data?.sqc),
-      qc: asList(data?.qc),
-      numbering: asList(data?.numbering),
+      sqc: asArray<ResortingLogRecord>(data.sqc),
+      qc: asArray<ResortingLogRecord>(data.qc),
+      numbering: asArray<ResortingLogRecord>(data.numbering),
     };
   },
 
@@ -749,9 +778,10 @@ export const repackingRepository = {
     if (query.page !== undefined) params.append('page', String(query.page));
     if (query.page_size !== undefined) params.append('page_size', String(query.page_size));
     const qs = params.toString();
-    return (await apiFetch(
+    const raw = await apiFetch(
       `/api/production/repacking/packing-conversions${qs ? `?${qs}` : ''}`
-    )) as PackingConversionListResponse;
+    );
+    return normalizeListResponse<PackingConversionRecord>(raw, query.page_size ?? 50);
   },
 
   async getPackingConversion(id: number): Promise<PackingConversionRecord> {
@@ -804,9 +834,10 @@ export const repackingRepository = {
     if (query.page !== undefined) params.append('page', String(query.page));
     if (query.page_size !== undefined) params.append('page_size', String(query.page_size));
     const qs = params.toString();
-    return (await apiFetch(
+    const raw = await apiFetch(
       `/api/production/repacking/returned-stock${qs ? `?${qs}` : ''}`
-    )) as ReturnedStockListResponse;
+    );
+    return normalizeListResponse<ReturnedStockRecord>(raw, query.page_size ?? 50);
   },
 
   async getReturnedStockById(id: number): Promise<ReturnedStockRecord> {
@@ -873,9 +904,10 @@ export const repackingRepository = {
     if (query.page !== undefined) params.append('page', String(query.page));
     if (query.page_size !== undefined) params.append('page_size', String(query.page_size));
     const qs = params.toString();
-    return (await apiFetch(
+    const raw = await apiFetch(
       `/api/production/repacking/pdi${qs ? `?${qs}` : ''}`
-    )) as PdiListResponse;
+    );
+    return normalizeListResponse<PdiRecord>(raw, query.page_size ?? 50);
   },
 
   async getPdiRecord(id: number): Promise<PdiRecord> {
@@ -930,10 +962,10 @@ export const repackingRepository = {
     if (query.limit !== undefined) params.append('limit', String(query.limit));
     if (query.offset !== undefined) params.append('offset', String(query.offset));
     const qs = params.toString();
-    const data = (await apiFetch(
+    const data = await apiFetch(
       `/api/production/repacking/entries${qs ? `?${qs}` : ''}`
-    )) as RepackingEntryRecord[];
-    return Array.isArray(data) ? data : [];
+    );
+    return asArray<RepackingEntryRecord>(data);
   },
 
   async createRepackingEntry(

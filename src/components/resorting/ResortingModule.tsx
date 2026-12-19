@@ -43,6 +43,7 @@ import {
   isValidIso,
   localIsoDate,
   todayIsoDate,
+  normalizeIsoDate,
   parseLocalDayParts,
   localDayStart,
   localDayEnd,
@@ -782,9 +783,40 @@ const clampCartonSplit = (
 const packTypeOf = (entry: RepackingEntry): string =>
   asText(entry.pack_type) ||
   asText((entry as RepackingEntry & { packing_type?: unknown }).packing_type);
+const asArray = <T,>(value: unknown): T[] => {
+  if (Array.isArray(value)) return value as T[];
+  if (!value || typeof value !== 'object') return [];
+  const obj = value as Record<string, unknown>;
+  for (const key of ['items', 'rows', 'data', 'records', 'results']) {
+    const candidate = obj[key];
+    if (Array.isArray(candidate)) return candidate as T[];
+    if (candidate && typeof candidate === 'object') {
+      const nested = candidate as Record<string, unknown>;
+      for (const innerKey of ['items', 'rows', 'records', 'results']) {
+        if (Array.isArray(nested[innerKey])) return nested[innerKey] as T[];
+      }
+    }
+  }
+  return [];
+};
+
+const errorMessageOf = (err: unknown, fallback: string): string =>
+  err instanceof Error && err.message.trim() ? err.message.trim() : fallback;
+
+const stripPcsFromSourceKey = (sourceKey: string): string | null => {
+  const parts = sourceKey.split('|');
+  if (parts.length !== 10) return null;
+  return [
+    parts[0], parts[1], parts[2], parts[3], parts[4], parts[5],
+    parts[7], parts[8], parts[9],
+  ].join('|');
+};
+
 /** Entry date for the new Date column; blank when a legacy row has no date. */
-const formatEntryDate = (iso: string): string =>
-  isValidIso(iso) ? toDisplayDate(iso) : asText(iso);
+const formatEntryDate = (iso: string): string => {
+  const normalized = normalizeIsoDate(iso);
+  return normalized ? toDisplayDate(normalized) : asText(iso);
+};
 
 /**
  * Packing Conversion is bottle-based: repack cartons are converted into
@@ -1743,7 +1775,7 @@ const aggregateSqc = (
     const machineNo = asNum(entry.machine_no) as MachineNo;
     if (!byMachine.has(machineNo)) continue;
 
-    const productionDate = asText(entry.production_date);
+    const productionDate = normalizeIsoDate(entry.production_date) || asText(entry.production_date);
     const jobName = bottleNameFor(entry, lookup);
     const shift = asNum(entry.shift) || 1;
     const lotNo = asText(entry.lot_no);
@@ -1829,7 +1861,7 @@ const aggregateNumbering = (
     const machineNo = asNum(entry.machine_no) as MachineNo;
     if (!byMachine.has(machineNo)) continue;
 
-    const productionDate = asText(entry.production_date);
+    const productionDate = normalizeIsoDate(entry.production_date) || asText(entry.production_date);
     const jobName = bottleNameFor(entry, lookup);
     const shift = asNum(entry.shift) || 1;
     // Numbering entries have no lot column; keep the slot empty so it never
@@ -1914,7 +1946,7 @@ const aggregateQcHolds = (
     const machineNo = asNum(entry.machine_no) as MachineNo;
     if (!MACHINE_NUMBERS.includes(machineNo)) continue;
 
-    const productionDate = asText(entry.production_date);
+    const productionDate = normalizeIsoDate(entry.production_date) || asText(entry.production_date);
     const jobName = bottleNameFor(entry, lookup);
     const shift = asNum(entry.shift) || 1;
     const lotNo = asText(entry.lot_no); // Genuine `0` stays visible as text.
@@ -3166,150 +3198,190 @@ export const ResortingModule: React.FC = () => {
   // The report is date-independent: one combined fetch returns every saved
   // numbering and SQC / QC HOLD entry on every date. The Status Filter is the
   // only visibility control here.
+  const hydratedRowBottleIdsRef = useRef<Map<string, number>>(new Map());
   useEffect(() => {
     let active = true;
     setLoading(true);
     setLoadError('');
     setAllDataLoaded(false);
 
-    Promise.all([
+    Promise.allSettled([
       repackingRepository.getAllRepackingData(),
       repackingRepository.getResortingLogs(),
-      repackingRepository
-        .getPackingConversions({ status: 'all', page_size: 500 })
-        .catch((err) => {
-          console.error('Failed to load packing conversions:', err);
-          return null;
-        }),
-      repackingRepository
-        .getReturnedStock({ status: 'all', page_size: 2000 })
-        .catch((err) => {
-          console.error('Failed to load returned stock:', err);
-          return null;
-        }),
-      repackingRepository
-        .getPdiRecords({ status: 'all', page_size: 2000 })
-        .catch((err) => {
-          console.error('Failed to load PDI records:', err);
-          return null;
-        }),
-      repackingRepository
-        .getRepackingEntries()
-        .catch((err) => {
-          console.error('Failed to load repacking entries:', err);
-          return null;
-        }),
-    ])
-      .then(([{ numbering, sqc, bottleNames: names }, resortingLogs, packingConversionsRes, returnedStockRes, pdiRes, repackingRes]) => {
-        if (!active) return;
-        const nextBottles = Array.isArray(names) ? names : [];
-        setEntries(Array.isArray(sqc) ? sqc : []);
-        setNumberingEntries(Array.isArray(numbering) ? numbering : []);
+      repackingRepository.getPackingConversions({ status: 'all', page_size: 500 }),
+      repackingRepository.getReturnedStock({ status: 'all', page_size: 2000 }),
+      repackingRepository.getPdiRecords({ status: 'all', page_size: 2000 }),
+      repackingRepository.getRepackingEntries(),
+    ]).then((results) => {
+      if (!active) return;
+
+      const [repackingRes, logsRes, packingConvResult, returnedStockResult, pdiResult, entriesResult] = results;
+      const loadErrors: string[] = [];
+
+      const bottleNameMap = new Map<string, string>();
+      for (const b of bottles) {
+        const id = asText(b.id);
+        if (id) bottleNameMap.set(id, asText(b.name));
+      }
+
+      if (repackingRes.status === 'fulfilled') {
+        const sqcList = asArray<RepackingSqcQcHoldEntry>(repackingRes.value?.sqc);
+        const numberingList = asArray<RepackingNumberingEntry>(repackingRes.value?.numbering);
+        const nextBottles = asArray<BottleNameItem>(repackingRes.value?.bottleNames);
+        setEntries(sqcList);
+        setNumberingEntries(numberingList);
         setBottleNames(nextBottles);
-        setSavedResortingLogs([
-          ...(resortingLogs?.sqc ?? []),
-          ...(resortingLogs?.qc ?? []),
-          ...(resortingLogs?.numbering ?? []),
-        ]);
-        const bottleNameMap = new Map<string, string>();
-        for (const b of bottles) {
-          const id = asText(b.id);
-          if (id) bottleNameMap.set(id, asText(b.name));
-        }
         for (const b of nextBottles) {
           bottleNameMap.set(String(b.bottle_id), asText(b.bottle_name));
         }
-        if (packingConversionsRes && Array.isArray(packingConversionsRes.items)) {
-          const hydrated = hydratePackingConversions(packingConversionsRes.items, bottleNameMap);
-          setPackingConversionRows(hydrated.rows);
-          setPackingSplitRows(hydrated.splits);
-          setPackingAutoById({});
-          setInputBaselines((prev) => ({
-            ...prev,
-            packingConversion: {
-              rows: JSON.stringify(hydrated.rows),
-              continuation: '',
-              extras: JSON.stringify({ splits: hydrated.splits, auto: {} }),
-            },
-          }));
-        }
-        const hydratedRfc = returnedStockRes && Array.isArray(returnedStockRes.items)
-          ? hydrateReturnedStock(returnedStockRes.items, bottleNameMap)
-          : null;
-        const hydratedPdi = pdiRes && Array.isArray(pdiRes.items)
-          ? hydratePdiRows(pdiRes.items, bottleNameMap)
-          : null;
-        const hydratedRepacking = Array.isArray(repackingRes)
-          ? hydrateRepackingRows(repackingRes, bottleNameMap)
-          : null;
-
-        if (hydratedRfc) setRfcRows(hydratedRfc.rows);
-        if (hydratedPdi) setPdiRows(hydratedPdi.rows);
-        if (hydratedRepacking) setRepackingRows(hydratedRepacking.rows);
-
-        if (hydratedRfc || hydratedPdi || hydratedRepacking) {
-          setInputContinuationById((prev) => {
-            const next = { ...prev };
-            const stripPrefix = (prefix: string) => {
-              for (const key of Object.keys(next)) {
-                if (key.startsWith(prefix)) delete next[key];
-              }
-            };
-            if (hydratedRfc) {
-              stripPrefix(INPUT_SHEET_ID_PREFIX.rfc);
-              Object.assign(next, hydratedRfc.continuations);
-            }
-            if (hydratedPdi) {
-              stripPrefix(INPUT_SHEET_ID_PREFIX.pdi);
-              Object.assign(next, hydratedPdi.continuations);
-            }
-            if (hydratedRepacking) {
-              stripPrefix(INPUT_SHEET_ID_PREFIX.repacking);
-              Object.assign(next, hydratedRepacking.continuations);
-            }
-            return next;
-          });
-          setInputBaselines((prev) => ({
-            ...prev,
-            ...(hydratedRfc
-              ? {
-                  rfc: {
-                    rows: JSON.stringify(hydratedRfc.rows),
-                    continuation: continuationSnapshot(hydratedRfc.continuations, 'rfc'),
-                  },
-                }
-              : {}),
-            ...(hydratedPdi
-              ? {
-                  pdi: {
-                    rows: JSON.stringify(hydratedPdi.rows),
-                    continuation: continuationSnapshot(hydratedPdi.continuations, 'pdi'),
-                  },
-                }
-              : {}),
-            ...(hydratedRepacking
-              ? {
-                  repacking: {
-                    rows: JSON.stringify(hydratedRepacking.rows),
-                    continuation: continuationSnapshot(hydratedRepacking.continuations, 'repacking'),
-                  },
-                }
-              : {}),
-          }));
-        }
-        setResortingHydrationToken((token) => token + 1);
-        setAllDataLoaded(true);
-        setLoading(false);
-      })
-      .catch((err) => {
-        if (!active) return;
-        console.error('Failed to load resorting report data:', err);
+      } else {
+        console.error('Failed to load SQC / QC HOLD / Numbering data:', repackingRes.reason);
         setEntries([]);
         setNumberingEntries([]);
+        loadErrors.push(`SQC / QC / Numbering: ${errorMessageOf(repackingRes.reason, 'Request failed')}`);
+      }
+
+      if (logsRes.status === 'fulfilled') {
+        const normalizedLogs = [
+          ...asArray<ResortingLogRecord>(logsRes.value?.sqc),
+          ...asArray<ResortingLogRecord>(logsRes.value?.qc),
+          ...asArray<ResortingLogRecord>(logsRes.value?.numbering),
+        ].map((rec) => ({
+          ...rec,
+          resorting_date: normalizeIsoDate(rec.resorting_date) || asText(rec.resorting_date),
+        }));
+        setSavedResortingLogs(normalizedLogs);
+      } else {
+        console.error('Failed to load resorting logs:', logsRes.reason);
         setSavedResortingLogs([]);
-        setLoadError('Could not load saved NUMBERING / SQC / QC HOLD entries or resorting logs.');
-        setLoading(false);
-      });
+        loadErrors.push(`Resorting logs: ${errorMessageOf(logsRes.reason, 'Request failed')}`);
+      }
+
+      const nextRowBottleIds = new Map<string, number>();
+
+      if (packingConvResult.status === 'fulfilled') {
+        const items = asArray<PackingConversionRecord>(packingConvResult.value);
+        for (const rec of items) {
+          if (rec.bottle_id != null) nextRowBottleIds.set(`rpk-db-${rec.id}`, Number(rec.bottle_id));
+        }
+        const hydrated = hydratePackingConversions(items, bottleNameMap);
+        setPackingConversionRows(hydrated.rows);
+        setPackingSplitRows(hydrated.splits);
+        setPackingAutoById({});
+        setInputBaselines((prev) => ({
+          ...prev,
+          packingConversion: {
+            rows: JSON.stringify(hydrated.rows),
+            continuation: '',
+            extras: JSON.stringify({ splits: hydrated.splits, auto: {} }),
+          },
+        }));
+      } else {
+        console.error('Failed to load packing conversions:', packingConvResult.reason);
+        loadErrors.push(`Packing Conversion: ${errorMessageOf(packingConvResult.reason, 'Request failed')}`);
+      }
+
+      let hydratedRfc: { rows: RfcRow[]; continuations: Record<string, InputContinuationState> } | null = null;
+      if (returnedStockResult.status === 'fulfilled') {
+        const items = asArray<ReturnedStockRecord>(returnedStockResult.value);
+        for (const rec of items) {
+          if (rec.bottle_id != null) nextRowBottleIds.set(`rfc-db-${rec.id}`, Number(rec.bottle_id));
+        }
+        hydratedRfc = hydrateReturnedStock(items, bottleNameMap);
+        setRfcRows(hydratedRfc.rows);
+      } else {
+        console.error('Failed to load returned stock:', returnedStockResult.reason);
+        loadErrors.push(`Returned Stock: ${errorMessageOf(returnedStockResult.reason, 'Request failed')}`);
+      }
+
+      let hydratedPdi: { rows: PdiRow[]; continuations: Record<string, InputContinuationState> } | null = null;
+      if (pdiResult.status === 'fulfilled') {
+        const items = asArray<PdiRecord>(pdiResult.value);
+        for (const rec of items) {
+          if (rec.bottle_id != null) nextRowBottleIds.set(`pdi-db-${rec.id}`, Number(rec.bottle_id));
+        }
+        hydratedPdi = hydratePdiRows(items, bottleNameMap);
+        setPdiRows(hydratedPdi.rows);
+      } else {
+        console.error('Failed to load PDI records:', pdiResult.reason);
+        loadErrors.push(`PDI: ${errorMessageOf(pdiResult.reason, 'Request failed')}`);
+      }
+
+      let hydratedRepacking: { rows: RepackingRow[]; continuations: Record<string, InputContinuationState> } | null = null;
+      if (entriesResult.status === 'fulfilled') {
+        const items = asArray<RepackingEntryRecord>(entriesResult.value);
+        for (const rec of items) {
+          if (rec.bottle_id != null) nextRowBottleIds.set(`rep-db-${rec.id}`, Number(rec.bottle_id));
+        }
+        hydratedRepacking = hydrateRepackingRows(items, bottleNameMap);
+        setRepackingRows(hydratedRepacking.rows);
+      } else {
+        console.error('Failed to load repacking entries:', entriesResult.reason);
+        loadErrors.push(`Repacking: ${errorMessageOf(entriesResult.reason, 'Request failed')}`);
+      }
+
+      for (const [rowId, bottleId] of nextRowBottleIds) {
+        hydratedRowBottleIdsRef.current.set(rowId, bottleId);
+      }
+
+      if (hydratedRfc || hydratedPdi || hydratedRepacking) {
+        setInputContinuationById((prev) => {
+          const next = { ...prev };
+          const stripPrefix = (prefix: string) => {
+            for (const key of Object.keys(next)) {
+              if (key.startsWith(prefix)) delete next[key];
+            }
+          };
+          if (hydratedRfc) {
+            stripPrefix(INPUT_SHEET_ID_PREFIX.rfc);
+            Object.assign(next, hydratedRfc.continuations);
+          }
+          if (hydratedPdi) {
+            stripPrefix(INPUT_SHEET_ID_PREFIX.pdi);
+            Object.assign(next, hydratedPdi.continuations);
+          }
+          if (hydratedRepacking) {
+            stripPrefix(INPUT_SHEET_ID_PREFIX.repacking);
+            Object.assign(next, hydratedRepacking.continuations);
+          }
+          return next;
+        });
+        setInputBaselines((prev) => ({
+          ...prev,
+          ...(hydratedRfc
+            ? {
+                rfc: {
+                  rows: JSON.stringify(hydratedRfc.rows),
+                  continuation: continuationSnapshot(hydratedRfc.continuations, 'rfc'),
+                },
+              }
+            : {}),
+          ...(hydratedPdi
+            ? {
+                pdi: {
+                  rows: JSON.stringify(hydratedPdi.rows),
+                  continuation: continuationSnapshot(hydratedPdi.continuations, 'pdi'),
+                },
+              }
+            : {}),
+          ...(hydratedRepacking
+            ? {
+                repacking: {
+                  rows: JSON.stringify(hydratedRepacking.rows),
+                  continuation: continuationSnapshot(hydratedRepacking.continuations, 'repacking'),
+                },
+              }
+            : {}),
+        }));
+      }
+
+      if (loadErrors.length > 0) {
+        setLoadError(`Could not load resorting data: ${loadErrors.join(' | ')}`);
+      }
+      setResortingHydrationToken((token) => token + 1);
+      setAllDataLoaded(true);
+      setLoading(false);
+    });
 
     return () => {
       active = false;
@@ -3484,12 +3556,14 @@ export const ResortingModule: React.FC = () => {
     rec: PdiRecord,
     nameById: Map<string, string>
   ): PdiRow => {
-    const bottleName = rec.bottle_name ?? (rec.bottle_id != null ? nameById.get(String(rec.bottle_id)) ?? '' : '');
+    const bottleName = asText(rec.bottle_name) || (rec.bottle_id != null ? nameById.get(String(rec.bottle_id)) ?? '' : '');
+    const pdiDate = normalizeIsoDate(rec.pdi_date) || asText(rec.pdi_date);
+    const resortingDate = normalizeIsoDate(rec.resorting_date) || pdiDate;
     const row: PdiRow = {
       id: `pdi-db-${rec.id}`,
       dbId: rec.id,
       entryId: rec.entry_id,
-      date: rec.pdi_date,
+      date: pdiDate,
       batchId: rec.batch_id ?? '',
       bottleName,
       packSize: rec.pack_size ?? '',
@@ -3497,7 +3571,7 @@ export const ResortingModule: React.FC = () => {
       cartons: rec.cartons != null ? String(rec.cartons) : '',
       bottles: rec.bottles != null ? String(rec.bottles) : '',
       defect: '',
-      resortingDate: rec.resorting_date || rec.pdi_date,
+      resortingDate,
       shift: '',
       okQty: rec.ok_qty > 0 ? String(rec.ok_qty) : '',
       rejected: rec.rejected > 0 ? String(rec.rejected) : '',
@@ -3515,7 +3589,11 @@ export const ResortingModule: React.FC = () => {
     groupEntryRecords(
       records,
       (day1) => pdiRecordToUi(day1, nameById),
-      (rec, day1) => rec.resorting_date || day1.resorting_date || day1.pdi_date,
+      (rec, day1) =>
+        normalizeIsoDate(rec.resorting_date) ||
+        normalizeIsoDate(day1.resorting_date) ||
+        normalizeIsoDate(day1.pdi_date) ||
+        asText(day1.pdi_date),
       (rec) => rec.ok_qty ?? 0,
       (rec) => rec.rejected ?? 0
     );
@@ -3533,8 +3611,9 @@ export const ResortingModule: React.FC = () => {
     rec: RepackingEntryRecord,
     nameById: Map<string, string>
   ): RepackingRow => {
-    const bottleName = rec.bottle_name ?? (rec.bottle_id != null ? nameById.get(String(rec.bottle_id)) ?? '' : '');
-    const entryDate = rec.entry_date || todayIsoDate();
+    const bottleName = asText(rec.bottle_name) || (rec.bottle_id != null ? nameById.get(String(rec.bottle_id)) ?? '' : '');
+    const entryDate = normalizeIsoDate(rec.entry_date) || todayIsoDate();
+    const resortingDate = normalizeIsoDate(rec.resorting_date) || entryDate;
     const row: RepackingRow = {
       id: `rep-db-${rec.id}`,
       dbId: rec.id,
@@ -3547,7 +3626,7 @@ export const ResortingModule: React.FC = () => {
       cartons: rec.cartons != null ? String(rec.cartons) : '',
       bottles: rec.bottles != null ? String(rec.bottles) : '',
       defect: '',
-      resortingDate: rec.resorting_date || entryDate,
+      resortingDate,
       shift: '',
       okQty: (rec.ok_qty ?? 0) > 0 ? String(rec.ok_qty) : '',
       rejected: (rec.rejected ?? 0) > 0 ? String(rec.rejected) : '',
@@ -3565,7 +3644,11 @@ export const ResortingModule: React.FC = () => {
     groupEntryRecords(
       records,
       (day1) => repackingRecordToUi(day1, nameById),
-      (rec, day1) => rec.resorting_date || day1.resorting_date || day1.entry_date || todayIsoDate(),
+      (rec, day1) =>
+        normalizeIsoDate(rec.resorting_date) ||
+        normalizeIsoDate(day1.resorting_date) ||
+        normalizeIsoDate(day1.entry_date) ||
+        todayIsoDate(),
       (rec) => rec.ok_qty ?? 0,
       (rec) => rec.rejected ?? 0
     );
@@ -3595,13 +3678,14 @@ export const ResortingModule: React.FC = () => {
   ): { row: PackingConversionRow; splits: PackingSplitRow[] } => {
     const rowId = `rpk-db-${rec.id}`;
     const leg1 = rec.legs[0];
+    const entryDate = normalizeIsoDate(rec.entry_date) || asText(rec.entry_date);
     const row: PackingConversionRow = {
       id: rowId,
       dbId: rec.id,
       leg1DbId: leg1?.id,
-      date: rec.entry_date,
+      date: entryDate,
       batchId: rec.batch_id,
-      bottleName: rec.bottle_name || nameById.get(String(rec.bottle_id)) || '',
+      bottleName: asText(rec.bottle_name) || nameById.get(String(rec.bottle_id)) || '',
       packSize: String(rec.pack_size),
       packType: rec.pack_type,
       cartons: String(rec.cartons),
@@ -3621,7 +3705,7 @@ export const ResortingModule: React.FC = () => {
       id: `rpk-split-db-${leg.id}`,
       dbLegId: leg.id,
       parentId: rowId,
-      date: rec.entry_date,
+      date: entryDate,
       repackSize: String(leg.repack_size),
       repackType: leg.repack_type,
       repackCartons: leg.repack_cartons > 0 ? String(leg.repack_cartons) : '',
@@ -3655,12 +3739,14 @@ export const ResortingModule: React.FC = () => {
     rec: ReturnedStockRecord,
     nameById: Map<string, string>
   ): RfcRow => {
-    const bottleName = rec.bottle_name ?? nameById.get(String(rec.bottle_id)) ?? '';
+    const bottleName = asText(rec.bottle_name) || (rec.bottle_id != null ? nameById.get(String(rec.bottle_id)) ?? '' : '');
+    const entryDate = normalizeIsoDate(rec.entry_date) || asText(rec.entry_date);
+    const resortingDate = normalizeIsoDate(rec.resorting_date) || entryDate;
     const row: RfcRow = {
       id: `rfc-db-${rec.id}`,
       dbId: rec.id,
       entryId: rec.entry_id,
-      date: rec.entry_date,
+      date: entryDate,
       batchId: rec.batch_id || '',
       bottleName,
       packSize: String(rec.pack_size),
@@ -3668,7 +3754,7 @@ export const ResortingModule: React.FC = () => {
       cartons: String(rec.cartons),
       bottles: String(rec.bottles),
       defect: (rec.defect_names ?? []).join(', '),
-      resortingDate: rec.resorting_date || rec.entry_date,
+      resortingDate,
       shift: '',
       okQty: rec.ok_cartons > 0 ? String(rec.ok_cartons) : '',
       rejected: rec.rejected_cartons > 0 ? String(rec.rejected_cartons) : '',
@@ -3686,7 +3772,11 @@ export const ResortingModule: React.FC = () => {
     groupEntryRecords(
       records,
       (day1) => rfcRecordToUi(day1, nameById),
-      (rec, day1) => rec.resorting_date || day1.resorting_date || day1.entry_date,
+      (rec, day1) =>
+        normalizeIsoDate(rec.resorting_date) ||
+        normalizeIsoDate(day1.resorting_date) ||
+        normalizeIsoDate(day1.entry_date) ||
+        asText(day1.entry_date),
       (rec) => rec.ok_cartons ?? 0,
       (rec) => rec.rejected_cartons ?? 0
     );
@@ -3840,98 +3930,6 @@ export const ResortingModule: React.FC = () => {
     if (!state) return saved !== undefined;
     return saved !== JSON.stringify(state);
   };
-  /**
-   * UI ids in one report sheet whose resorting date or progress differs from
-   * the last saved log. Used both for the amber badge and for tinting the
-   * exact edited row (parent or `↳` continuation).
-   */
-  const reportEditedUiIdsForKind = (kind: ResortingKind): Set<string> => {
-    const edited = new Set<string>();
-    const savedByUiId = new Map<string, ResortingLogRecord>();
-    for (const rec of savedResortingLogs) {
-      if (rec.kind !== kind) continue;
-      const uiId = rec.depth === 0 ? rec.source_key : `${rec.source_key}#${rec.depth}`;
-      savedByUiId.set(uiId, rec);
-    }
-    for (const [uiId, date] of Object.entries(resortingDateByUiId)) {
-      if (kindFromUiId(uiId) !== kind) continue;
-      const saved = savedByUiId.get(uiId);
-      if (!saved || (saved.resorting_date || '') !== date) edited.add(uiId);
-    }
-    for (const [uiId, rec] of savedByUiId) {
-      if (rec.resorting_date && !(uiId in resortingDateByUiId)) edited.add(uiId);
-    }
-    for (const batch of resortingBatches) {
-      if (batch.kind !== kind) continue;
-      const entry = batch.entries[0];
-      const saved = savedByUiId.get(batch.sourceKey);
-      const okQty = entry?.okQty ?? 0;
-      const rejected = entry?.rejected ?? 0;
-      if (!saved) {
-        if (okQty !== 0 || rejected !== 0) edited.add(batch.sourceKey);
-        continue;
-      }
-      if (okQty !== saved.ok_qty || rejected !== saved.rejected) {
-        edited.add(batch.sourceKey);
-      }
-    }
-    for (const [uiId, progress] of Object.entries(childProgressById)) {
-      if (kindFromUiId(uiId) !== kind) continue;
-      const saved = savedByUiId.get(uiId);
-      if (!saved || saved.ok_qty !== progress.okQty || saved.rejected !== progress.rejected) {
-        edited.add(uiId);
-      }
-    }
-    for (const [uiId, rec] of savedByUiId) {
-      if (rec.depth === 0) continue;
-      const progress = childProgressById[uiId];
-      if (!progress && (rec.ok_qty !== 0 || rec.rejected !== 0)) edited.add(uiId);
-    }
-    return edited;
-  };
-  const reportEditedUiIdsByKind = useMemo(() => {
-    const byKind: Record<ResortingKind, Set<string>> = {
-      sqc: new Set(),
-      qc: new Set(),
-      numbering: new Set(),
-    };
-    // Before the saved rows have been hydrated the editable state is still
-    // empty, which would otherwise look like local edits.
-    if (loading || !allDataLoaded || hydratedReportToken !== resortingHydrationToken) {
-      return byKind;
-    }
-    for (const kind of ['sqc', 'qc', 'numbering'] as const) {
-      byKind[kind] = reportEditedUiIdsForKind(kind);
-    }
-    return byKind;
-  }, [
-    allDataLoaded,
-    childProgressById,
-    hydratedReportToken,
-    loading,
-    resortingBatches,
-    resortingDateByUiId,
-    resortingHydrationToken,
-    savedResortingLogs,
-  ]);
-  const reportKindsWithChanges = useMemo(() => {
-    const next = new Set<ResortingKind>();
-    for (const kind of ['sqc', 'qc', 'numbering'] as const) {
-      if (reportEditedUiIdsByKind[kind].size > 0) next.add(kind);
-    }
-    return next;
-  }, [reportEditedUiIdsByKind]);
-  /** Flat set consumed by the shared detail tables to tint edited rows. */
-  const reportEditedUiIds = useMemo(() => {
-    const next = new Set<string>();
-    for (const kind of ['sqc', 'qc', 'numbering'] as const) {
-      for (const uiId of reportEditedUiIdsByKind[kind]) next.add(uiId);
-    }
-    return next;
-  }, [reportEditedUiIdsByKind]);
-  /** Report-sheet edits and input-sheet edits share the one amber warning. */
-  const hasUnsavedChanges = reportKindsWithChanges.size > 0 || dirtyInputKinds.size > 0;
-
   const batchLookup = useMemo(() => {
     const map = new Map<string, { bottleName: string; packSize: string; packType: string; bottles: string }>();
     const add = (jobId: unknown, bottleName: unknown, packSize: unknown, packType: unknown, bottles: unknown) => {
@@ -4536,10 +4534,47 @@ export const ResortingModule: React.FC = () => {
     return rows;
   }, [sqcGroupsByMachine, qcGroups, numberingGroupsByMachine]);
 
+  /** Reconcile 9-part sourceKey rows with unambiguous legacy 8-part saved logs. */
+  const effectiveSavedResortingLogs = useMemo(() => {
+    const exactDetailKeys = new Set(allDetailRows.map((d) => `${d.kind}|${d.sourceKey}`));
+    const detailsByLegacyKey = new Map<string, ResortingDetailRow[]>();
+    for (const detail of allDetailRows) {
+      const legacy = stripPcsFromSourceKey(detail.sourceKey);
+      if (!legacy) continue;
+      const key = `${detail.kind}|${legacy}`;
+      const list = detailsByLegacyKey.get(key) ?? [];
+      list.push(detail);
+      detailsByLegacyKey.set(key, list);
+    }
+
+    const depthZeroByKindKey = new Map<string, ResortingLogRecord>();
+    for (const rec of savedResortingLogs) {
+      if (rec.depth === 0) depthZeroByKindKey.set(`${rec.kind}|${rec.source_key}`, rec);
+    }
+
+    return savedResortingLogs.map((rec) => {
+      const kindKey = `${rec.kind}|${rec.source_key}`;
+      if (exactDetailKeys.has(kindKey)) return rec;
+      const candidates = detailsByLegacyKey.get(kindKey);
+      if (!candidates || candidates.length === 0) return rec;
+      if (candidates.length === 1) {
+        return { ...rec, source_key: candidates[0].sourceKey };
+      }
+      const depthZero = depthZeroByKindKey.get(kindKey);
+      if (depthZero) {
+        const openingMatches = candidates.filter((c) => c.packs === depthZero.opening_packs);
+        if (openingMatches.length === 1) {
+          return { ...rec, source_key: openingMatches[0].sourceKey };
+        }
+      }
+      return rec;
+    });
+  }, [savedResortingLogs, allDetailRows]);
+
   /** Exact key of one persisted depth, used to decide which rows Save sends. */
   const savedDepthKeys = useMemo(
-    () => new Set(savedResortingLogs.map((rec) => `${rec.kind}|${rec.source_key}|${rec.depth}`)),
-    [savedResortingLogs]
+    () => new Set(effectiveSavedResortingLogs.map((rec) => `${rec.kind}|${rec.source_key}|${rec.depth}`)),
+    [effectiveSavedResortingLogs]
   );
 
   // Category lookup comes from the DB master so inline Reason badges keep their
@@ -4552,15 +4587,77 @@ export const ResortingModule: React.FC = () => {
     return map;
   }, [defectGroups]);
 
+  // Backfill missing bottle names on clean input-sheet rows if useERP() bottles resolve after initial load.
+  useEffect(() => {
+    if (!allDataLoaded || bottleLookup.size === 0) return;
+
+    const patchCleanRows = <T extends { id: string; bottleName: string }>(
+      kind: InputSheetKind,
+      setRows: React.Dispatch<React.SetStateAction<T[]>>
+    ) => {
+      const patchedSnapshots = new Map<string, string>();
+      setRows((prev) => {
+        let changed = false;
+        const next = prev.map((row) => {
+          if (row.bottleName.trim() !== '') return row;
+          if (inputRowBaselineMaps[kind].get(row.id) !== JSON.stringify(row)) return row;
+          const bottleId = hydratedRowBottleIdsRef.current.get(row.id);
+          if (bottleId === undefined) return row;
+          const resolved = bottleLookup.get(String(bottleId));
+          if (!resolved) return row;
+          changed = true;
+          const updated = { ...row, bottleName: resolved };
+          patchedSnapshots.set(row.id, JSON.stringify(updated));
+          return updated;
+        });
+        return changed ? next : prev;
+      });
+      if (patchedSnapshots.size > 0) {
+        setInputBaselines((prev) => {
+          try {
+            const parsed: unknown = JSON.parse(prev[kind].rows);
+            if (!Array.isArray(parsed)) return prev;
+            let baselineChanged = false;
+            const updatedRows = parsed.map((item) => {
+              if (item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string') {
+                const snap = patchedSnapshots.get((item as { id: string }).id);
+                if (snap) {
+                  baselineChanged = true;
+                  return JSON.parse(snap);
+                }
+              }
+              return item;
+            });
+            return baselineChanged
+              ? { ...prev, [kind]: { ...prev[kind], rows: JSON.stringify(updatedRows) } }
+              : prev;
+          } catch {
+            return prev;
+          }
+        });
+      }
+    };
+
+    patchCleanRows('pdi', setPdiRows);
+    patchCleanRows('packingConversion', setPackingConversionRows);
+    patchCleanRows('repacking', setRepackingRows);
+    patchCleanRows('rfc', setRfcRows);
+  }, [allDataLoaded, bottleLookup, inputRowBaselineMaps]);
+
   /**
    * Hydrate all resorting state from PostgreSQL after a fetch (mount / Refresh).
    * Later detail-row changes only ensure every merged row still has a working
    * batch, so in-flight edits are never thrown away.
    */
   useEffect(() => {
-    if (loading || loadError || !allDataLoaded) return;
+    if (loading || !allDataLoaded) return;
 
     const isFreshHydration = resortingHydrationToken !== hydratedTokenRef.current;
+    const parentByKey = new Map<string, ResortingLogRecord>();
+    for (const rec of effectiveSavedResortingLogs) {
+      if (rec.depth === 0) parentByKey.set(`${rec.kind}|${rec.source_key}`, rec);
+    }
+
     if (!isFreshHydration) {
       setResortingBatches((prev) => {
         const bySourceKey = new Map(prev.map((batch) => [`${batch.kind}|${batch.sourceKey}`, batch]));
@@ -4568,7 +4665,8 @@ export const ResortingModule: React.FC = () => {
         for (const detail of allDetailRows) {
           const key = `${detail.kind}|${detail.sourceKey}`;
           if (!bySourceKey.has(key)) {
-            bySourceKey.set(key, makeDetailBatch(detail));
+            const saved = parentByKey.get(key);
+            bySourceKey.set(key, makeDetailBatch(detail, saved?.ok_qty ?? 0, saved?.rejected ?? 0));
             changed = true;
           }
         }
@@ -4578,15 +4676,12 @@ export const ResortingModule: React.FC = () => {
     }
     hydratedTokenRef.current = resortingHydrationToken;
 
-    const parentByKey = new Map<string, ResortingLogRecord>();
     const childProgress: Record<string, ChildProgressState> = {};
     const dates: Record<string, string> = {};
-    for (const rec of savedResortingLogs) {
+    for (const rec of effectiveSavedResortingLogs) {
       const uiId = rec.depth === 0 ? rec.source_key : `${rec.source_key}#${rec.depth}`;
       dates[uiId] = rec.resorting_date;
-      if (rec.depth === 0) {
-        parentByKey.set(`${rec.kind}|${rec.source_key}`, rec);
-      } else {
+      if (rec.depth > 0) {
         childProgress[uiId] = { okQty: rec.ok_qty, rejected: rec.rejected };
       }
     }
@@ -4602,10 +4697,9 @@ export const ResortingModule: React.FC = () => {
   }, [
     allDataLoaded,
     allDetailRows,
+    effectiveSavedResortingLogs,
     loading,
-    loadError,
     resortingHydrationToken,
-    savedResortingLogs,
   ]);
 
   // Every sheet shows all machines; rows are narrowed by the filter bar.
@@ -4664,7 +4758,7 @@ export const ResortingModule: React.FC = () => {
   const savedFinalBalanceFor = (row: ResortingDetailRow): number => {
     if (row.packs <= 0) return 0;
     const byDepth = new Map<number, ResortingLogRecord>();
-    for (const rec of savedResortingLogs) {
+    for (const rec of effectiveSavedResortingLogs) {
       if (rec.kind === row.kind && rec.source_key === row.sourceKey) byDepth.set(rec.depth, rec);
     }
     const parent = byDepth.get(0);
@@ -4681,6 +4775,96 @@ export const ResortingModule: React.FC = () => {
     }
     return balance;
   };
+
+  /**
+   * UI ids in one report sheet whose resorting date or progress differs from
+   * the last saved log. Used both for the amber badge and for tinting the
+   * exact edited row (parent or `↳` continuation).
+   */
+  const reportEditedUiIdsForKind = (kind: ResortingKind): Set<string> => {
+    const edited = new Set<string>();
+    const savedByUiId = new Map<string, ResortingLogRecord>();
+    for (const rec of effectiveSavedResortingLogs) {
+      if (rec.kind !== kind) continue;
+      const uiId = rec.depth === 0 ? rec.source_key : `${rec.source_key}#${rec.depth}`;
+      savedByUiId.set(uiId, rec);
+    }
+    for (const [uiId, date] of Object.entries(resortingDateByUiId)) {
+      if (kindFromUiId(uiId) !== kind) continue;
+      const saved = savedByUiId.get(uiId);
+      if (!saved || (saved.resorting_date || '') !== date) edited.add(uiId);
+    }
+    for (const [uiId, rec] of savedByUiId) {
+      if (rec.resorting_date && !(uiId in resortingDateByUiId)) edited.add(uiId);
+    }
+    for (const batch of resortingBatches) {
+      if (batch.kind !== kind) continue;
+      const entry = batch.entries[0];
+      const saved = savedByUiId.get(batch.sourceKey);
+      const okQty = entry?.okQty ?? 0;
+      const rejected = entry?.rejected ?? 0;
+      if (!saved) {
+        if (okQty !== 0 || rejected !== 0) edited.add(batch.sourceKey);
+        continue;
+      }
+      if (okQty !== saved.ok_qty || rejected !== saved.rejected) {
+        edited.add(batch.sourceKey);
+      }
+    }
+    for (const [uiId, progress] of Object.entries(childProgressById)) {
+      if (kindFromUiId(uiId) !== kind) continue;
+      const saved = savedByUiId.get(uiId);
+      if (!saved || saved.ok_qty !== progress.okQty || saved.rejected !== progress.rejected) {
+        edited.add(uiId);
+      }
+    }
+    for (const [uiId, rec] of savedByUiId) {
+      if (rec.depth === 0) continue;
+      const progress = childProgressById[uiId];
+      if (!progress && (rec.ok_qty !== 0 || rec.rejected !== 0)) edited.add(uiId);
+    }
+    return edited;
+  };
+  const reportEditedUiIdsByKind = useMemo(() => {
+    const byKind: Record<ResortingKind, Set<string>> = {
+      sqc: new Set(),
+      qc: new Set(),
+      numbering: new Set(),
+    };
+    if (loading || !allDataLoaded || hydratedReportToken !== resortingHydrationToken) {
+      return byKind;
+    }
+    for (const kind of ['sqc', 'qc', 'numbering'] as const) {
+      byKind[kind] = reportEditedUiIdsForKind(kind);
+    }
+    return byKind;
+  }, [
+    allDataLoaded,
+    childProgressById,
+    effectiveSavedResortingLogs,
+    hydratedReportToken,
+    loading,
+    resortingBatches,
+    resortingDateByUiId,
+    resortingHydrationToken,
+  ]);
+  const reportKindsWithChanges = useMemo(() => {
+    const next = new Set<ResortingKind>();
+    for (const kind of ['sqc', 'qc', 'numbering'] as const) {
+      if (reportEditedUiIdsByKind[kind].size > 0) next.add(kind);
+    }
+    return next;
+  }, [reportEditedUiIdsByKind]);
+  /** Flat set consumed by the shared detail tables to tint edited rows. */
+  const reportEditedUiIds = useMemo(() => {
+    const next = new Set<string>();
+    for (const kind of ['sqc', 'qc', 'numbering'] as const) {
+      for (const uiId of reportEditedUiIdsByKind[kind]) next.add(uiId);
+    }
+    return next;
+  }, [reportEditedUiIdsByKind]);
+  /** Report-sheet edits and input-sheet edits share the one amber warning. */
+  const hasUnsavedChanges = reportKindsWithChanges.size > 0 || dirtyInputKinds.size > 0;
 
   /**
    * Every resorting-session date belonging to one base record: the primary row
@@ -4963,7 +5147,7 @@ export const ResortingModule: React.FC = () => {
     return statusFilter === 'all' || statusFilter === 'completed'
       ? filtered.sort(compareAllDataReportRows)
       : filtered;
-  }, [allDetailRows, savedResortingLogs, resortingBatches, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, allDataFilters, searchQuery]);
+  }, [allDetailRows, effectiveSavedResortingLogs, resortingBatches, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, allDataFilters, searchQuery]);
   const qcReportRows = useMemo(() => {
     const filtered = dedupeReportRows(allDetailRows).filter((row) =>
       row.kind === 'qc' &&
@@ -4976,7 +5160,7 @@ export const ResortingModule: React.FC = () => {
     return statusFilter === 'all' || statusFilter === 'completed'
       ? filtered.sort(compareAllDataReportRows)
       : filtered;
-  }, [allDetailRows, savedResortingLogs, resortingBatches, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, allDataFilters, searchQuery]);
+  }, [allDetailRows, effectiveSavedResortingLogs, resortingBatches, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, allDataFilters, searchQuery]);
   const numberingReportRows = useMemo(() => {
     const filtered = dedupeReportRows(allDetailRows).filter((row) =>
       row.kind === 'numbering' &&
@@ -4989,7 +5173,7 @@ export const ResortingModule: React.FC = () => {
     return statusFilter === 'all' || statusFilter === 'completed'
       ? filtered.sort(compareAllDataReportRows)
       : filtered;
-  }, [allDetailRows, savedResortingLogs, resortingBatches, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, allDataFilters, searchQuery]);
+  }, [allDetailRows, effectiveSavedResortingLogs, resortingBatches, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, allDataFilters, searchQuery]);
 
   // ── All Data / Completed pagination (50 parent entries per page) ────────
   // Input sheets are flat, but they must follow the same completed date range
@@ -5207,7 +5391,7 @@ export const ResortingModule: React.FC = () => {
     reportDate,
     reportMonth,
     reportSubTab,
-    savedResortingLogs,
+    savedResortingLogs: effectiveSavedResortingLogs,
     sqcGroupsByMachine,
     qcGroups,
     numberingGroupsByMachine,
@@ -5218,6 +5402,18 @@ export const ResortingModule: React.FC = () => {
     resortingDateByUiId,
     childProgressById,
   });
+
+  const rawTabCount = selectedLog.kind === 'sqc' || selectedLog.kind === 'qc' || selectedLog.kind === 'numbering'
+    ? dedupeReportRows(allDetailRows).filter((row) => row.kind === selectedLog.kind).length
+    : selectedLog.kind === 'pdi'
+      ? dedupeById(pdiRows).filter(isPersistedInputRow).length
+      : selectedLog.kind === 'packingConversion'
+        ? dedupeById(packingConversionRows).filter(isPersistedInputRow).length
+        : selectedLog.kind === 'repacking'
+          ? dedupeById(repackingRows).filter(isPersistedInputRow).length
+          : selectedLog.kind === 'rfc'
+            ? dedupeById(rfcRows).filter(isPersistedInputRow).length
+            : 0;
 
   const activeEntryCount = selectedLog.kind === 'sqc'
     ? sqcReportRows.length
@@ -5430,10 +5626,6 @@ export const ResortingModule: React.FC = () => {
     onCloseDatePicker: closeDatePicker,
   };
 
-  const sqcRowCount = sqcReportRows.length;
-  const qcRowCount = qcReportRows.length;
-  const numberingRowCount = numberingReportRows.length;
-
   /** Print CSS hides the toolbar and captions, leaving only the active grid. */
   const handlePrint = () => window.print();
 
@@ -5489,6 +5681,7 @@ export const ResortingModule: React.FC = () => {
   const handleRefresh = () => {
     setOpenDateUiId(null);
     setDirtyKinds(new Set());
+    repackingRepository.invalidateRepackingCache('');
     // Refresh adopts the current input-sheet values as the clean baseline, so
     // the unsaved badge clears without discarding any locally entered rows.
     setInputBaselines({
@@ -6956,13 +7149,71 @@ export const ResortingModule: React.FC = () => {
           )}
         </div>
 
-        {loading ? (
-          <p className="prm-status">Loading saved NUMBERING / SQC / QC HOLD entries…</p>
-        ) : loadError ? (
+        {loading && (
+          <p className="prm-status">Loading saved Resorting entries…</p>
+        )}
+        {loadError && (
           <p className="prm-status prm-status--error">{loadError}</p>
-        ) : sqcRowCount === 0 && qcRowCount === 0 && numberingRowCount === 0 ? (
-          <p className="prm-status">No NUMBERING / SQC / QC HOLD entries match the selected filters.</p>
-        ) : null}
+        )}
+        {!loading && activeEntryCount === 0 && (showResortingReport || statusFilter !== 'pending') && (() => {
+          const tabNames: Record<CategoryKind, string> = {
+            sqc: 'SQC',
+            qc: 'QC - HOLD',
+            numbering: 'Numbering',
+            pdi: 'PDI',
+            packingConversion: 'Packing Conversion',
+            repacking: 'Repacking',
+            rfc: 'Returned Stock',
+            report: 'Report',
+          };
+          const tabName = tabNames[selectedLog.kind];
+          if (rawTabCount === 0) {
+            return <p className="prm-status">No {tabName} entries returned from the backend.</p>;
+          }
+          if (statusFilter === 'pending') {
+            return (
+              <p className="prm-status">
+                No pending {tabName} entries ({rawTabCount} saved record{rawTabCount === 1 ? '' : 's'} exist in{' '}
+                <button
+                  type="button"
+                  onClick={() => handleStatusFilterChange('all')}
+                  className="font-semibold text-blue-700 underline hover:text-blue-900"
+                >
+                  All Data
+                </button>
+                ).
+              </p>
+            );
+          }
+          if (statusFilter === 'completed') {
+            return (
+              <p className="prm-status">
+                No completed {tabName} entries match {fromDate ? formatEntryDate(fromDate) : 'start'}–{toDate ? formatEntryDate(toDate) : 'end'} ({rawTabCount} saved record{rawTabCount === 1 ? '' : 's'} total —{' '}
+                <button
+                  type="button"
+                  onClick={() => handleStatusFilterChange('all')}
+                  className="font-semibold text-blue-700 underline hover:text-blue-900"
+                >
+                  View All Data
+                </button>
+                ).
+              </p>
+            );
+          }
+          return (
+            <p className="prm-status">
+              No {tabName} entries match the active filters ({rawTabCount} saved record{rawTabCount === 1 ? '' : 's'} exist — adjust dates or{' '}
+              <button
+                type="button"
+                onClick={() => setAllDataFilters((prev) => ({ ...prev, fromDate: '', toDate: '' }))}
+                className="font-semibold text-blue-700 underline hover:text-blue-900"
+              >
+                show all dates
+              </button>
+              ).
+            </p>
+          );
+        })()}
         </>
         )}
 
