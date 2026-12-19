@@ -252,7 +252,7 @@ const moduleToSlug = (mod: ActiveModule): string => MODULE_TO_SLUG[mod] ?? slugi
  *  catalog (from module_master) for modules registered after this build. */
 const getModuleFromHash = (modules: ModuleInfo[] = []): ActiveModule => {
   if (typeof window === 'undefined') return 'Production Planning';
-  const raw = window.location.hash.replace(/^#\/?/, '').trim().toLowerCase();
+  const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0].trim().toLowerCase();
   const known = SLUG_TO_MODULE[raw];
   if (known) return known;
   const match = modules.find((m) => m.is_active && slugifyModuleName(m.module_name) === raw);
@@ -263,7 +263,9 @@ const getModuleFromHash = (modules: ModuleInfo[] = []): ActiveModule => {
 const setHashForModule = (module: ActiveModule) => {
   if (typeof window === 'undefined') return;
   const targetHash = `/${moduleToSlug(module)}`;
-  if (window.location.hash.replace(/^#/, '') !== targetHash) {
+  const currentWithoutHash = window.location.hash.replace(/^#/, '');
+  const currentPathOnly = currentWithoutHash.split('?')[0];
+  if (currentPathOnly !== targetHash) {
     window.history.replaceState(null, '', `#${targetHash}`);
   }
 };
@@ -292,15 +294,29 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setHashForModule(mod);
   }, [canAccessModule]);
 
-  // Listen for hashchange events (e.g. browser back/forward or manual hash change)
+  // Listen for hashchange events and service-worker notification deep links
   useEffect(() => {
     const handleHashChange = () => {
       const next = getModuleFromHash(authUser?.modules);
       setActiveModuleState(canAccessModule(next) ? next : 'Dashboard');
     };
     window.addEventListener('hashchange', handleHashChange);
+
+    const handleSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'VITRUM_OPEN_DEEP_LINK' && typeof event.data.url === 'string') {
+        window.location.hash = event.data.url;
+        handleHashChange();
+      }
+    };
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    }
+
     return () => {
       window.removeEventListener('hashchange', handleHashChange);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      }
     };
   }, [canAccessModule, authUser]);
 

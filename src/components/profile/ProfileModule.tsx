@@ -1,6 +1,7 @@
 import React, { FormEvent, useState } from 'react';
 import { Shield, MapPin, Mail, KeyRound } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { PushNotificationSettings } from '../notifications/PushNotificationSettings';
 
 export const ProfileModule: React.FC = () => {
   const { user, changePassword } = useAuth();
@@ -78,6 +79,8 @@ export const ProfileModule: React.FC = () => {
         </div>
         <button disabled={isSubmitting} className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60">{isSubmitting ? 'Updating...' : 'Update Password'}</button>
       </form>
+
+      <PushNotificationSettings />
     </div>
   );
 };

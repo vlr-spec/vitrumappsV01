@@ -43,3 +43,13 @@ def sqc_fk(table_and_column: str) -> str:
 def sqc_table_args() -> dict[str, str]:
     schema = settings.sqc_schema
     return {"schema": schema} if schema else {}
+
+
+def hotend_fk(table_and_column: str) -> str:
+    schema = settings.hotend_schema
+    return f"{schema}.{table_and_column}" if schema else table_and_column
+
+
+def hotend_table_args() -> dict[str, str]:
+    schema = settings.hotend_schema
+    return {"schema": schema} if schema else {}

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Sliders, Save, Factory, Flame, Clock, Layers } from 'lucide-react';
+import { PushNotificationSettings } from '../notifications/PushNotificationSettings';
 
 export const SettingsModule: React.FC = () => {
   const [furnaceTarget, setFurnaceTarget] = useState(450);
@@ -15,7 +16,7 @@ export const SettingsModule: React.FC = () => {
 
   return (
     <div className="p-4 md:p-6 space-y-6 max-w-4xl mx-auto animate-in fade-in duration-200">
-      
+      <PushNotificationSettings />
     </div>
   );
 };

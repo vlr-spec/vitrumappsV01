@@ -4,6 +4,9 @@ import App from './App.tsx';
 import officialLogo from './assets/logo.ts';
 import './index.css';
 import './responsive.css';
+import { registerNotificationServiceWorker } from './utils/pushNotifications.ts';
+
+void registerNotificationServiceWorker();
 
 const favicon = document.createElement('link');
 favicon.rel = 'icon';

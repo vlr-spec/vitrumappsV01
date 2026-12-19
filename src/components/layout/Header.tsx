@@ -1,16 +1,32 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ChevronDown,
-  Layers,
   Menu,
   User,
   Settings,
   LogOut,
+  Bell,
+  BellOff,
+  CheckCircle2,
+  AlertTriangle,
+  Loader2,
+  Send,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { useERP } from '../../context/ERPContext';
 import officialLogo from '../../assets/logo';
 import { useAuth } from '../../context/AuthContext';
 import { MOBILE_SIDEBAR_EVENT } from './Sidebar';
+import { notificationsRepository } from '../../services/notificationsRepository';
+import {
+  enablePushNotifications,
+  getPushStatusSummary,
+  isNotificationTestEnabled,
+  PushStatusSummary,
+} from '../../utils/pushNotifications';
+
+// TEMP-TEST: Remove test notification button in user menu after verifying mobile push delivery.
+const ENABLE_NOTIFICATION_TEST = isNotificationTestEnabled();
 
 export const Header: React.FC = () => {
   const {
@@ -20,7 +36,58 @@ export const Header: React.FC = () => {
   const { user, logout } = useAuth();
 
   const [showUserDropdown, setShowUserDropdown] = useState(false);
-  // const [showSearchResults, setShowSearchResults] = useState(false);
+  const [pushSummary, setPushSummary] = useState<PushStatusSummary | null>(null);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushError, setPushError] = useState<string | null>(null);
+  const [testBusy, setTestBusy] = useState(false);
+
+  const refreshPushSummary = useCallback(async () => {
+    const summary = await getPushStatusSummary();
+    setPushSummary(summary);
+    if (summary.state === 'error' && summary.error) {
+      setPushError(summary.error);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (showUserDropdown) {
+      void refreshPushSummary();
+    }
+  }, [showUserDropdown, refreshPushSummary]);
+
+  const handleEnableFromMenu = async () => {
+    setPushBusy(true);
+    setPushError(null);
+    try {
+      await enablePushNotifications();
+      await refreshPushSummary();
+      toast.success('Push notifications enabled on this device.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to enable notifications.';
+      console.error('[Push] Header menu enable failed:', err);
+      setPushError(msg);
+      toast.error(msg);
+      await refreshPushSummary();
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  // TEMP-TEST: Remove test notification handler after verifying mobile push delivery.
+  const handleSendTestFromMenu = async () => {
+    setTestBusy(true);
+    try {
+      const res = await notificationsRepository.sendTestNotification();
+      if (res.ok) toast.success(res.detail);
+      else toast.error(res.detail);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Test notification failed.';
+      console.error('[Push] Header menu test failed:', err);
+      toast.error(msg);
+    } finally {
+      setTestBusy(false);
+    }
+  };
 
   const userName = user?.employee_name ?? 'User';
   const userRole = user?.role ?? 'Employee';
@@ -119,6 +186,89 @@ export const Header: React.FC = () => {
                   <Settings className="w-4 h-4 text-slate-400" />
                   Settings
                 </button>
+
+                <div className="my-1 border-t border-slate-100 pt-1.5 px-2 pb-1 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Defect Alerts
+                    </span>
+                    {pushSummary?.state === 'enabled' && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700">
+                        <CheckCircle2 className="w-3 h-3" /> Enabled
+                      </span>
+                    )}
+                    {pushSummary?.state === 'denied' && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-red-700">
+                        <BellOff className="w-3 h-3" /> Blocked
+                      </span>
+                    )}
+                    {(pushSummary?.state === 'unsupported' || pushSummary?.state === 'ios_needs_home_screen') && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-700">
+                        <AlertTriangle className="w-3 h-3" /> Not supported
+                      </span>
+                    )}
+                    {(pushError || pushSummary?.state === 'error') && pushSummary?.state !== 'enabled' && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-red-700">
+                        <AlertTriangle className="w-3 h-3" /> Error
+                      </span>
+                    )}
+                  </div>
+
+                  {pushSummary?.state === 'denied' && (
+                    <p className="text-[10px] text-red-700 leading-snug">
+                      Blocked in browser settings. Click the lock/tune icon next to the URL bar, set Notifications to Allow, then reload.
+                    </p>
+                  )}
+                  {(pushError || pushSummary?.error) && (
+                    <p className="text-[10px] text-red-700 leading-snug break-words">
+                      {pushError || pushSummary?.error}
+                    </p>
+                  )}
+
+                  {pushSummary?.state !== 'enabled' && (
+                    <button
+                      type="button"
+                      onClick={handleEnableFromMenu}
+                      disabled={
+                        pushBusy ||
+                        pushSummary?.state === 'denied' ||
+                        pushSummary?.state === 'unsupported' ||
+                        pushSummary?.state === 'ios_needs_home_screen'
+                      }
+                      className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors disabled:opacity-50"
+                    >
+                      {pushBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Bell className="w-3.5 h-3.5" />}
+                      Enable notifications
+                    </button>
+                  )}
+
+                  {/* TEMP-TEST: Remove after verifying mobile push notifications. */}
+                  {ENABLE_NOTIFICATION_TEST && (
+                    <button
+                      type="button"
+                      onClick={handleSendTestFromMenu}
+                      disabled={testBusy || pushSummary?.state !== 'enabled'}
+                      className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors disabled:opacity-50"
+                    >
+                      {testBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                      Send test notification
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveModule('Profile');
+                      setShowUserDropdown(false);
+                      setTimeout(() => {
+                        document.getElementById('push-notification-settings')?.scrollIntoView({ behavior: 'smooth' });
+                      }, 80);
+                    }}
+                    className="w-full text-left px-1 py-0.5 text-[11px] font-medium text-blue-700 hover:underline"
+                  >
+                    Notification preferences &rarr;
+                  </button>
+                </div>
               </div>
 
               <div className="pt-1 border-t border-slate-100">

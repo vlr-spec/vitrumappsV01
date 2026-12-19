@@ -1,4 +1,5 @@
 # pyrefly: ignore [missing-import]
+import logging
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import inspect, text
@@ -18,7 +19,9 @@ from app.api.production import resorting
 from app.api.production import packing_conversions
 from app.api.production import returned_stock
 from app.api.production import pdi
+from app.api.production import inspection_alerts
 from app.api import auth
+from app.api import notifications
 from app.api.auth import get_current_user
 
 # Import Database tools
@@ -38,9 +41,7 @@ from app.models.repacking import RepackingNumbering, RepackingSqcQcHold, Repacki
 from app.models.packing_conversion import PackingConversionHeader, PackingConversionLeg
 from app.models.returned_stock import ReturnedStockHeader, ReturnedStockDefect
 from app.models.pdi import PdiEntry
-
-# Auth schema models live on their own base so Base.metadata.create_all never
-# touches the server-provisioned auth.users / module_master / permissions tables.
+# Remove app-created notification/hourly models from Base.metadata.create_all
 from app.models.auth import AuthBase
 
 def _ensure_hourly_production_weight_efficiency_column() -> None:
@@ -179,7 +180,7 @@ app = FastAPI(
 # 2. Add CORS Middleware to whitelist the Frontend!
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # In production, change this to your specific domain
+    allow_origins=settings.cors_origins_list,  # Configurable via CORS_ORIGINS env var
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -199,11 +200,33 @@ app.include_router(resorting.router, prefix="/api/production/repacking", depende
 app.include_router(packing_conversions.router, prefix="/api/production/repacking", dependencies=[Depends(get_current_user)])
 app.include_router(returned_stock.router, prefix="/api/production/repacking", dependencies=[Depends(get_current_user)])
 app.include_router(pdi.router, prefix="/api/production/repacking", dependencies=[Depends(get_current_user)])
+app.include_router(inspection_alerts.router, prefix="/api/inspection", dependencies=[Depends(get_current_user)])
+app.include_router(notifications.router)
 app.include_router(auth.router)
+
+
+def _configure_app_logging() -> logging.Logger:
+    app_logger = logging.getLogger("app")
+    if not app_logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(levelname)s:%(name)s: %(message)s"))
+        app_logger.addHandler(handler)
+    app_logger.setLevel(logging.INFO)
+    app_logger.propagate = False
+    return app_logger
 
 
 @app.on_event("startup")
 def on_startup() -> None:
+    app_logger = _configure_app_logging()
+    u = engine.url
+    app_logger.info(
+        "[DB] driver=%s host=%s port=%s database=%s",
+        u.drivername,
+        u.host or "-",
+        u.port or "-",
+        u.database or "-",
+    )
     initialize_database()
 
 @app.get("/health")
