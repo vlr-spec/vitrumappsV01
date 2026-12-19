@@ -2123,17 +2123,70 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
     });
   }, [hourlyData, defectGroups, effectiveMachineViewDate, effectiveMachineViewHour, getEffectiveMouldFor]);
 
-  // Resolve job names from ERP context (jobId -> job name). Fallback to jobId.
+  // Resolve job/bottle names from ERP context. Keep IDs intact; display bottle/product names.
   const erp = useERP();
   const erpJobs = erp.jobs ?? [];
   const erpHistory = erp.productionHistory ?? [];
+  const bottleNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    const add = (idRaw: unknown, nameRaw: unknown) => {
+      const id = String(idRaw ?? '').trim();
+      const name = String(nameRaw ?? '').trim();
+      if (!id || !name) return;
+      const key = id.toLowerCase();
+      if (!map.has(key)) map.set(key, name);
+      // also support normalized job-id style keys (strip spaces/case)
+      const norm = normalizeJobId(id).toLowerCase();
+      if (norm && !map.has(norm)) map.set(norm, name);
+    };
+
+    // Bottle master (global + per-machine) - canonical bottle names
+    const allBottles = [
+      ...((erp as any).bottles ?? []),
+      ...Object.values(((erp as any).bottlesByMachine ?? {}) as Record<string, Array<{ id?: string; name?: string }>>).flat(),
+    ] as Array<{ id?: string; name?: string; bottleName?: string; bottle_name?: string; productName?: string }>;
+    for (const b of allBottles) {
+      add((b as any).id, (b as any).name ?? (b as any).bottleName ?? (b as any).bottle_name ?? (b as any).productName);
+      // allow resolving when a name was mistakenly stored as value
+      add((b as any).name, (b as any).name);
+    }
+
+    // Jobs/history may carry bottle IDs and bottle/product names
+    const all = [...(erpHistory || []), ...(erpJobs || [])] as any[];
+    for (const j of all) {
+      const bottleName = String(j?.bottleName ?? j?.bottle_name ?? j?.productName ?? j?.product_name ?? '').trim();
+      const jobName = String(j?.jobName ?? j?.name ?? '').trim();
+      const preferred = bottleName || jobName;
+      add(j?.bottleId ?? j?.bottle_id, preferred);
+      add(j?.jobId ?? j?.id ?? j?.jobNumber, preferred);
+      // if record has explicit bottleName, also map jobName->bottleName for display normalization
+      if (bottleName && jobName) add(jobName, bottleName);
+    }
+    return map;
+  }, [erp, erpJobs, erpHistory]);
+
+  const resolveBottleName = useCallback((raw: string): string => {
+    const val = String(raw ?? '').trim();
+    if (!val) return '';
+    const direct = bottleNameById.get(val.toLowerCase());
+    if (direct) return direct;
+    const norm = normalizeJobId(val).toLowerCase();
+    if (norm) {
+      const byNorm = bottleNameById.get(norm);
+      if (byNorm) return byNorm;
+    }
+    return val;
+  }, [bottleNameById]);
+
   const jobNameById = useMemo(() => {
     const map = new Map<string, string>();
     const all = [...(erpHistory || []), ...(erpJobs || [])];
     for (const j of all) {
       const jid = normalizeJobId((j as any).jobId ?? (j as any).id ?? (j as any).jobNumber);
       const jnum = normalizeJobId((j as any).jobNumber);
-      const name = String((j as any).jobName ?? (j as any).name ?? '').trim();
+      const bottleName = String((j as any).bottleName ?? (j as any).bottle_name ?? (j as any).productName ?? (j as any).product_name ?? '').trim();
+      const jobName = String((j as any).jobName ?? (j as any).name ?? '').trim();
+      const name = bottleName || jobName; // prefer bottle/product name for UI display
       if (jid && name) map.set(jid, name);
       if (jnum && name && !map.has(jnum)) map.set(jnum, name);
     }
@@ -2143,8 +2196,12 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
   const resolveJobName = useCallback((jobId: string): string => {
     const id = normalizeJobId(jobId);
     if (!id) return '';
-    return jobNameById.get(id) ?? id;
-  }, [jobNameById]);
+    const byJob = jobNameById.get(id);
+    if (byJob) return byJob;
+    const byBottle = resolveBottleName(id);
+    if (byBottle && byBottle !== id) return byBottle;
+    return id;
+  }, [jobNameById, resolveBottleName]);
 
   // Fetch hourly production report jobs when machine or date changes (decoupled from hourlyData keystrokes).
   useEffect(() => {
@@ -2490,7 +2547,7 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
   const getEffectiveProductForHour = (baseName: string, machineId: MachineId, dKey: string, slot: string): string => {
     const baseSlot = cycleMinuteToBaseSlot(slotCycleMinutes(slot));
     const base24 = baseSlot ? HOUR_SLOT_TO_24H[baseSlot] : undefined;
-    const slotBaseName = (base24 && hourlyProductByHour[base24]) || baseName;
+    const slotBaseName = resolveBottleName((base24 && hourlyProductByHour[base24]) || baseName);
 
     const md = hourlyData[machineId];
     const co = md?.changeoverByDate?.[dKey];
@@ -2498,14 +2555,15 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
     if (!isComplete || !co?.newJobBottle) {
       return slotBaseName;
     }
+    const newJobBottleName = resolveBottleName(co.newJobBottle);
     const endDisp = hhmmToDisplaySlot(co.endJobTime);
     const startDisp = hhmmToDisplaySlot(co.newJobStartTime);
     const slotMin = slotCycleMinutes(slot);
     if (startDisp && slotMin >= slotCycleMinutes(startDisp)) {
-      return co.newJobBottle;
+      return newJobBottleName;
     }
     if (endDisp && slotMin > slotCycleMinutes(endDisp)) {
-      return co.newJobBottle;
+      return newJobBottleName;
     }
     return slotBaseName;
   };
@@ -3612,8 +3670,9 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
                       >
                         <option value="">Select new job</option>
                         {hourlyBottleOptions.map((b: any) => {
-                          const name = String(b.name ?? b.id ?? '');
-                          return <option key={String(b.id)} value={name}>{name}</option>;
+                          const id = String(b.id ?? b.name ?? '');
+                          const name = resolveBottleName(String(b.name ?? b.bottleName ?? b.bottle_name ?? b.id ?? ''));
+                          return <option key={id || name} value={id}>{name}</option>;
                         })}
                       </select>
                     </label>
