@@ -5562,7 +5562,7 @@ export const QualityControlModule: React.FC = () => {
 
   return (
     <div
-      className={`print-container p-4 md:p-5 max-w-[1920px] mx-auto animate-in fade-in duration-200${printScope ? ` printing-${printScope}` : ''}`}
+      className={`print-container p-2 md:p-3 max-w-[1920px] mx-auto animate-in fade-in duration-200${printScope ? ` printing-${printScope}` : ''}`}
       style={{
         // Stable app-like shell: header + navbar are fixed-size siblings and
         // only the content area below scrolls, so switching Machine 1-4 /
@@ -5582,10 +5582,111 @@ export const QualityControlModule: React.FC = () => {
         .qm-navbar-scroll > button, .qm-navbar-scroll > label, .qm-navbar-scroll > div { flex-shrink: 0; }
         .qm-content-scroll { scrollbar-gutter: stable; }
         .qm-table-scroll { scrollbar-gutter: stable; }
+        .qm-mc-short { display: none; }
         /* One mounted report serves the selector's export + print flows. On
            screen it is only shown on the report tab; print shows it on demand. */
         .report-print-container { display: none !important; }
         .report-print-container.report-visible { display: block !important; }
+        @media (max-width: 767px) {
+          .qm-navbar-scroll {
+            flex-direction: column !important;
+            align-items: stretch !important;
+            flex-wrap: nowrap !important;
+            overflow-x: visible !important;
+            overflow-y: visible !important;
+            gap: 8px !important;
+            padding: 10px 8px !important;
+            min-height: 0 !important;
+          }
+          .qm-nav-machines {
+            display: grid !important;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 6px;
+            width: 100%;
+          }
+          .qm-nav-machines > button {
+            margin: 0 !important;
+            padding: 8px 4px !important;
+            width: 100%;
+            min-width: 0;
+            font-size: 12px !important;
+          }
+          .qm-mc-full { display: none !important; }
+          .qm-mc-short { display: inline !important; }
+          .qm-nav-views {
+            display: grid !important;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 6px;
+            width: 100%;
+          }
+          .qm-nav-views > button {
+            margin: 0 !important;
+            padding: 8px 6px !important;
+            width: 100%;
+            min-width: 0;
+            font-size: 12px !important;
+            white-space: normal !important;
+            line-height: 1.2;
+          }
+          /* Date on the left, Print / Export on the right, day nav full-width below. */
+          .qm-nav-date-actions {
+            display: grid !important;
+            grid-template-columns: minmax(0, 1fr) auto;
+            grid-template-areas:
+              "date actions"
+              "daynav daynav";
+            align-items: center;
+            column-gap: 8px;
+            row-gap: 8px;
+            width: 100%;
+          }
+          .qm-nav-date { display: contents !important; }
+          .qm-nav-date > label {
+            grid-area: date;
+            margin-left: 0 !important;
+            width: 100%;
+            min-width: 0;
+            justify-content: flex-start;
+            box-sizing: border-box;
+          }
+          .qm-nav-date > label input {
+            width: 100%;
+            min-width: 0 !important;
+          }
+          .qm-nav-daynav {
+            grid-area: daynav;
+            display: grid !important;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 6px;
+            width: 100%;
+            padding: 0 !important;
+          }
+          .qm-nav-daynav > button {
+            width: 100%;
+            min-width: 0;
+            justify-content: center;
+            padding: 8px 4px !important;
+            font-size: 12px !important;
+          }
+          .qm-nav-spacer { display: none !important; }
+          .qm-actions-desktop {
+            grid-area: actions;
+            display: flex !important;
+            align-items: center;
+            gap: 6px;
+            padding-left: 0 !important;
+            margin-left: 0;
+            flex-shrink: 0;
+          }
+          /* The SQC / Numbering tabs already select the report on mobile. */
+          .qm-actions-desktop > select { display: none !important; }
+          .qm-actions-desktop > button {
+            padding: 7px 10px !important;
+            font-size: 12px !important;
+            gap: 4px;
+            white-space: nowrap;
+          }
+        }
         @media print {
           @page { size: A4 landscape; margin: 6mm 7.5mm; }
           body { margin: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -5626,123 +5727,6 @@ export const QualityControlModule: React.FC = () => {
           {activeMachine === 0 ? `Month: ${monthlyDrawLabel}` : `Date: ${dateLabel}`} | {printHeaderDetail}
         </p>
       </div>
-      {/* Page title row — stable Quality Module header (never scrolls away) */}
-      <div className="no-print qm-title-row" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px', flexShrink: 0, width: '100%', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box' }}>
-        <div>
-          {/* <h1 style={{ margin: 0, fontSize: '18px', fontWeight: 700, color: '#1e293b', letterSpacing: '-0.01em' }}>
-            Hourly Production Monitor
-          </h1> */}
-          {/* <p style={{ margin: '2px 0 0', fontSize: '12px', color: C.textMuted }}>
-            Hourly quality log — {dateLabel}{loadedDates[dateKey] ? '' : ' (loading…)'}
-          </p> */}
-          {loadErrors[dateKey] && (
-            <p style={{ margin: '4px 0 0', fontSize: '12px', color: '#b91c1c', backgroundColor: '#fef2f2', border: '1px solid #fecaca', borderRadius: '6px', padding: '6px 10px', display: 'inline-block' }}>
-              {loadErrorDetails[dateKey]
-                ? `Could not load saved data — ${loadErrorDetails[dateKey]} The grid may be out of date.`
-                : 'Could not reach the server — showing an empty grid. Edits made now cannot be saved until the connection is restored.'}
-            </p>
-          )}
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          {/* Re-Packing Report tab: selector + report Print / Export only. */}
-          {activeMachine === 6 && (
-            <>
-              <select
-                aria-label="Select report for print and export"
-                value={selectedReportType}
-                onChange={(e) => setSelectedReportType(e.target.value as 'sqc' | 'numbering')}
-                title="Select report for Print and Export"
-                style={actionSelectorStyle}
-              >
-                <option value="sqc">SQC/QC HOLD Report</option>
-                <option value="numbering">Numbering Report</option>
-              </select>
-              <button
-                onClick={handlePrintReport}
-                title={`Print ${selectedReportType === 'sqc' ? 'SQC/QC HOLD' : 'Numbering'} Report`}
-                style={actionPrintStyle}
-                onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f8fafc'; }}
-                onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#ffffff'; }}
-              >
-                <Printer className="w-3.5 h-3.5" /> Print
-              </button>
-              <button
-                onClick={handleExportReport}
-                title={`Export ${selectedReportType === 'sqc' ? 'SQC/QC HOLD' : 'Numbering'} Report to Excel`}
-                style={actionExportStyle}
-                onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#1d4ed8'; }}
-                onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#2563eb'; }}
-              >
-                <Download className="w-3.5 h-3.5" /> Export
-              </button>
-            </>
-          )}
-
-          {/* Machine 1–4 tabs: production Print / Export only. */}
-          {activeMachine >= 1 && activeMachine <= 4 && (
-            <>
-              <button
-                onClick={handlePrint}
-                disabled={isPrinting}
-                title="Print / Save the machine production PDF"
-                style={{ ...actionPrintStyle, cursor: isPrinting ? 'wait' : 'pointer' }}
-                onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f8fafc'; }}
-                onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#ffffff'; }}
-              >
-                <Printer className="w-3.5 h-3.5" /> {isPrinting ? 'Preparing PDF…' : 'Print'}
-              </button>
-              <button
-                onClick={handleExport}
-                title="Export all 4 machines to Excel"
-                style={actionExportStyle}
-                onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#1d4ed8'; }}
-                onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#2563eb'; }}
-              >
-                <Download className="w-3.5 h-3.5" /> Export
-              </button>
-            </>
-          )}
-
-          {/* Speed & Weight / Monthly Draw: print + export. */}
-          {(activeMachine === 5 || activeMachine === 0) && (
-            <>
-              <button
-                onClick={handlePrintOther}
-                title={`Print ${activeMachine === 5 ? 'Speed & Weight' : 'Monthly Draw'} Report`}
-                style={actionPrintStyle}
-                onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f8fafc'; }}
-                onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#ffffff'; }}
-              >
-                <Printer className="w-3.5 h-3.5" /> Print
-              </button>
-              <button
-                onClick={() => {
-                  if (activeMachine === 5) {
-                    if (!dswrExportRef.current) {
-                      toast.error('Speed & Weight report is not ready yet.');
-                      return;
-                    }
-                    dswrExportRef.current.exportCsv();
-                  } else {
-                    if (!amrExportRef.current) {
-                      toast.error('Monthly Draw report is not ready yet.');
-                      return;
-                    }
-                    amrExportRef.current.exportCsv();
-                  }
-                }}
-                title={`Export ${activeMachine === 5 ? 'Speed & Weight' : 'Monthly Draw'} to Excel`}
-                style={actionExportStyle}
-                onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#1d4ed8'; }}
-                onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#2563eb'; }}
-              >
-                <Download className="w-3.5 h-3.5" /> Export
-              </button>
-            </>
-          )}
-        </div>
-      </div>
-
       {/* Shift Assignment cards
       <div className="no-print" style={{ display: 'flex', gap: '10px', marginBottom: '14px' }}>
         {DB_SHIFT_MASTER.map((sh, i) => {
@@ -5810,149 +5794,150 @@ export const QualityControlModule: React.FC = () => {
         })}
       </div> */}
 
-      {/* Stable navigation bar — always visible, fixed-size sibling, never affected by content height */}
+      {/* Stable navigation bar — single header row: tabs, date controls, actions */}
       <div className="no-print qm-navbar-stable" style={{ flexShrink: 0, width: '100%', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box', backgroundColor: C.white, border: `1px solid ${C.border}`, borderRadius: '10px', boxShadow: '0 1px 4px rgba(0,0,0,0.05)', overflow: 'hidden' }}>
-        {/* Machine tabs + date navigation (constant height regardless of selection) */}
-        <div className="no-print qm-navbar-scroll" style={{ display: 'flex', alignItems: 'center', padding: '0 8px', backgroundColor: '#f8fafc', gap: '2px', flexShrink: 0, width: '100%', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box', minHeight: '57px', flexWrap: 'nowrap', overflowX: 'auto', overflowY: 'hidden' }}>
-          {DB_MACHINE_MASTER.map((m) => {
-            const active = activeMachine === m.machine_no;
-            return (
-              <button
-                key={m.machine_no}
-                onClick={() => setActiveMachine(m.machine_no)}
-                style={{
-                  padding: '7px 18px',
-                  margin: '8px 4px',
-                  fontSize: '13px',
-                  fontWeight: active ? 600 : 400,
-                  color: active ? '#ffffff' : C.textMuted,
-                  backgroundColor: active ? '#2563eb' : 'transparent',
-                  border: `1px solid ${active ? '#2563eb' : C.border}`,
-                  borderRadius: '6px',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s',
-                  outline: 'none',
-                  whiteSpace: 'nowrap',
-                }}
-                onMouseEnter={(e) => { if (!active) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
-                onMouseLeave={(e) => { if (!active) e.currentTarget.style.backgroundColor = 'transparent'; }}
-              >
-                Machine {m.machine_no}
-              </button>
-            );
-          })}
-           {/* SQC/QC HOLD + NUMBERING — Re-Packing Report views, reachable
-               straight from the main navigation bar (same styling as the
-               other nav buttons). Both open the Re-Packing Report (machine
-               view 6) and select its layout. */}
-           <button
-            onClick={() => { setSelectedReportType('sqc'); setActiveMachine(6); }}
-            style={{
-              padding: '7px 18px',
-              margin: '8px 4px',
-              fontSize: '13px',
-              fontWeight: activeMachine === 6 && selectedReportType === 'sqc' ? 600 : 400,
-              color: activeMachine === 6 && selectedReportType === 'sqc' ? '#ffffff' : C.textMuted,
-              backgroundColor: activeMachine === 6 && selectedReportType === 'sqc' ? '#2563eb' : 'transparent',
-              border: `1px solid ${activeMachine === 6 && selectedReportType === 'sqc' ? '#2563eb' : C.border}`,
-              borderRadius: '6px',
-              cursor: 'pointer',
-              transition: 'all 0.15s',
-              outline: 'none',
-              whiteSpace: 'nowrap',
-            }}
-            onMouseEnter={(e) => { if (!(activeMachine === 6 && selectedReportType === 'sqc')) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
-            onMouseLeave={(e) => { if (!(activeMachine === 6 && selectedReportType === 'sqc')) e.currentTarget.style.backgroundColor = 'transparent'; }}
-          >
-            SQC/QC HOLD
-          </button>
-           <button
-            onClick={() => { setSelectedReportType('numbering'); setActiveMachine(6); }}
-            style={{
-              padding: '7px 18px',
-              margin: '8px 4px',
-              fontSize: '13px',
-              fontWeight: activeMachine === 6 && selectedReportType === 'numbering' ? 600 : 400,
-              color: activeMachine === 6 && selectedReportType === 'numbering' ? '#ffffff' : C.textMuted,
-              backgroundColor: activeMachine === 6 && selectedReportType === 'numbering' ? '#2563eb' : 'transparent',
-              border: `1px solid ${activeMachine === 6 && selectedReportType === 'numbering' ? '#2563eb' : C.border}`,
-              borderRadius: '6px',
-              cursor: 'pointer',
-              transition: 'all 0.15s',
-              outline: 'none',
-              whiteSpace: 'nowrap',
-            }}
-            onMouseEnter={(e) => { if (!(activeMachine === 6 && selectedReportType === 'numbering')) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
-            onMouseLeave={(e) => { if (!(activeMachine === 6 && selectedReportType === 'numbering')) e.currentTarget.style.backgroundColor = 'transparent'; }}
-          >
-            NUMBERING
-          </button>
-          <button
-            onClick={() => setActiveMachine(5)}
-            style={{
-              padding: '7px 18px',
-              margin: '8px 4px',
-              fontSize: '13px',
-              fontWeight: activeMachine === 5 ? 600 : 400,
-              color: activeMachine === 5 ? '#ffffff' : C.textMuted,
-              backgroundColor: activeMachine === 5 ? '#2563eb' : 'transparent',
-              border: `1px solid ${activeMachine === 5 ? '#2563eb' : C.border}`,
-              borderRadius: '6px',
-              cursor: 'pointer',
-              transition: 'all 0.15s',
-              outline: 'none',
-              whiteSpace: 'nowrap',
-            }}
-            onMouseEnter={(e) => { if (activeMachine !== 5) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
-            onMouseLeave={(e) => { if (activeMachine !== 5) e.currentTarget.style.backgroundColor = 'transparent'; }}
-          >
-            Speed & Weight
-          </button>
-          <button
-            onClick={() => setActiveMachine(0)}
-            style={{
-              padding: '7px 18px',
-              margin: '8px 4px',
-              fontSize: '13px',
-              fontWeight: activeMachine === 0 ? 600 : 400,
-              color: activeMachine === 0 ? '#ffffff' : C.textMuted,
-              backgroundColor: activeMachine === 0 ? '#2563eb' : 'transparent',
-              border: `1px solid ${activeMachine === 0 ? '#2563eb' : C.border}`,
-              borderRadius: '6px',
-              cursor: 'pointer',
-              transition: 'all 0.15s',
-              outline: 'none',
-              whiteSpace: 'nowrap',
-            }}
-            onMouseEnter={(e) => { if (activeMachine !== 0) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
-            onMouseLeave={(e) => { if (activeMachine !== 0) e.currentTarget.style.backgroundColor = 'transparent'; }}
-          >
-            Monthly Draw
-          </button>
-          {/* Report ID — always reserves identical space so the navbar never shifts */}
-          <div
-            aria-hidden={!reportId || activeMachine < 1 || activeMachine > 4}
-            style={{
-              display: 'flex', alignItems: 'center', gap: '6px', padding: '4px 10px',
-              backgroundColor: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '6px',
-              margin: '4px 0', flexShrink: 0, minWidth: '118px', justifyContent: 'center',
-              visibility: reportId && activeMachine >= 1 && activeMachine <= 4 ? 'visible' : 'hidden',
-            }}
-          >
-            <span style={{ fontSize: '11px', fontWeight: 600, color: '#2563eb', letterSpacing: '0.02em', whiteSpace: 'nowrap' }}>
-              Report ID: R{String(reportId || '000').padStart(3, '0')}
-            </span>
+        {loadErrors[dateKey] && (
+          <div style={{ padding: '6px 10px 0 10px', backgroundColor: '#f8fafc' }}>
+            <p style={{ margin: 0, fontSize: '12px', color: '#b91c1c', backgroundColor: '#fef2f2', border: '1px solid #fecaca', borderRadius: '6px', padding: '6px 10px', display: 'inline-block' }}>
+              {loadErrorDetails[dateKey]
+                ? `Could not load saved data — ${loadErrorDetails[dateKey]} The grid may be out of date.`
+                : 'Could not reach the server — showing an empty grid. Edits made now cannot be saved until the connection is restored.'}
+            </p>
           </div>
-          <div style={{ flex: '1 0 auto', minWidth: '8px' }} />
+        )}
+        <div className="no-print qm-navbar-scroll" style={{ display: 'flex', alignItems: 'center', padding: '0 8px', backgroundColor: '#f8fafc', gap: '2px', flexShrink: 0, width: '100%', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box', minHeight: '52px', flexWrap: 'nowrap', overflowX: 'auto', overflowY: 'hidden' }}>
+          <div className="qm-nav-machines" style={{ display: 'contents' }}>
+            {DB_MACHINE_MASTER.map((m) => {
+              const active = activeMachine === m.machine_no;
+              return (
+                <button
+                  key={m.machine_no}
+                  onClick={() => setActiveMachine(m.machine_no)}
+                  style={{
+                    padding: '7px 18px',
+                    margin: '8px 4px',
+                    fontSize: '13px',
+                    fontWeight: active ? 600 : 400,
+                    color: active ? '#ffffff' : C.textMuted,
+                    backgroundColor: active ? '#2563eb' : 'transparent',
+                    border: `1px solid ${active ? '#2563eb' : C.border}`,
+                    borderRadius: '6px',
+                    cursor: 'pointer',
+                    transition: 'all 0.15s',
+                    outline: 'none',
+                    whiteSpace: 'nowrap',
+                  }}
+                  onMouseEnter={(e) => { if (!active) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
+                  onMouseLeave={(e) => { if (!active) e.currentTarget.style.backgroundColor = 'transparent'; }}
+                >
+                  <span className="qm-mc-full">Machine {m.machine_no}</span>
+                  <span className="qm-mc-short">MC {m.machine_no}</span>
+                </button>
+              );
+            })}
+          </div>
 
-          {/* Date filter — day picker for day tabs, month selector for Monthly Draw */}
+          <div className="qm-nav-views" style={{ display: 'contents' }}>
+            {/* SQC/QC HOLD + NUMBERING — Re-Packing Report views, reachable
+                straight from the main navigation bar (same styling as the
+                other nav buttons). Both open the Re-Packing Report (machine
+                view 6) and select its layout. */}
+            <button
+              onClick={() => { setSelectedReportType('sqc'); setActiveMachine(6); }}
+              style={{
+                padding: '7px 18px',
+                margin: '8px 4px',
+                fontSize: '13px',
+                fontWeight: activeMachine === 6 && selectedReportType === 'sqc' ? 600 : 400,
+                color: activeMachine === 6 && selectedReportType === 'sqc' ? '#ffffff' : C.textMuted,
+                backgroundColor: activeMachine === 6 && selectedReportType === 'sqc' ? '#2563eb' : 'transparent',
+                border: `1px solid ${activeMachine === 6 && selectedReportType === 'sqc' ? '#2563eb' : C.border}`,
+                borderRadius: '6px',
+                cursor: 'pointer',
+                transition: 'all 0.15s',
+                outline: 'none',
+                whiteSpace: 'nowrap',
+              }}
+              onMouseEnter={(e) => { if (!(activeMachine === 6 && selectedReportType === 'sqc')) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
+              onMouseLeave={(e) => { if (!(activeMachine === 6 && selectedReportType === 'sqc')) e.currentTarget.style.backgroundColor = 'transparent'; }}
+            >
+              SQC/QC HOLD
+            </button>
+            <button
+              onClick={() => { setSelectedReportType('numbering'); setActiveMachine(6); }}
+              style={{
+                padding: '7px 18px',
+                margin: '8px 4px',
+                fontSize: '13px',
+                fontWeight: activeMachine === 6 && selectedReportType === 'numbering' ? 600 : 400,
+                color: activeMachine === 6 && selectedReportType === 'numbering' ? '#ffffff' : C.textMuted,
+                backgroundColor: activeMachine === 6 && selectedReportType === 'numbering' ? '#2563eb' : 'transparent',
+                border: `1px solid ${activeMachine === 6 && selectedReportType === 'numbering' ? '#2563eb' : C.border}`,
+                borderRadius: '6px',
+                cursor: 'pointer',
+                transition: 'all 0.15s',
+                outline: 'none',
+                whiteSpace: 'nowrap',
+              }}
+              onMouseEnter={(e) => { if (!(activeMachine === 6 && selectedReportType === 'numbering')) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
+              onMouseLeave={(e) => { if (!(activeMachine === 6 && selectedReportType === 'numbering')) e.currentTarget.style.backgroundColor = 'transparent'; }}
+            >
+              NUMBERING
+            </button>
+            <button
+              onClick={() => setActiveMachine(5)}
+              style={{
+                padding: '7px 18px',
+                margin: '8px 4px',
+                fontSize: '13px',
+                fontWeight: activeMachine === 5 ? 600 : 400,
+                color: activeMachine === 5 ? '#ffffff' : C.textMuted,
+                backgroundColor: activeMachine === 5 ? '#2563eb' : 'transparent',
+                border: `1px solid ${activeMachine === 5 ? '#2563eb' : C.border}`,
+                borderRadius: '6px',
+                cursor: 'pointer',
+                transition: 'all 0.15s',
+                outline: 'none',
+                whiteSpace: 'nowrap',
+              }}
+              onMouseEnter={(e) => { if (activeMachine !== 5) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
+              onMouseLeave={(e) => { if (activeMachine !== 5) e.currentTarget.style.backgroundColor = 'transparent'; }}
+            >
+              Speed & Weight
+            </button>
+            <button
+              onClick={() => setActiveMachine(0)}
+              style={{
+                padding: '7px 18px',
+                margin: '8px 4px',
+                fontSize: '13px',
+                fontWeight: activeMachine === 0 ? 600 : 400,
+                color: activeMachine === 0 ? '#ffffff' : C.textMuted,
+                backgroundColor: activeMachine === 0 ? '#2563eb' : 'transparent',
+                border: `1px solid ${activeMachine === 0 ? '#2563eb' : C.border}`,
+                borderRadius: '6px',
+                cursor: 'pointer',
+                transition: 'all 0.15s',
+                outline: 'none',
+                whiteSpace: 'nowrap',
+              }}
+              onMouseEnter={(e) => { if (activeMachine !== 0) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
+              onMouseLeave={(e) => { if (activeMachine !== 0) e.currentTarget.style.backgroundColor = 'transparent'; }}
+            >
+              Monthly Draw
+            </button>
+          </div>
+
+          <div className="qm-nav-date-actions" style={{ display: 'contents' }}>
+            <div className="qm-nav-date" style={{ display: 'contents' }}>
+              {/* Date filter — day picker for day tabs, month selector for Monthly Draw */}
             <label
               style={{
                 display: 'flex', alignItems: 'center', gap: '5px', padding: '3px 8px',
                 fontSize: '12px', fontWeight: 500, color: C.textMuted,
                 backgroundColor: C.white,
                 border: `1px solid ${C.border}`, borderRadius: '6px', cursor: 'pointer',
-                whiteSpace: 'nowrap', transition: 'background-color 0.15s',
+                whiteSpace: 'nowrap', transition: 'background-color 0.15s', marginLeft: '6px',
               }}
               onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
               onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = C.white; }}
@@ -5989,60 +5974,161 @@ export const QualityControlModule: React.FC = () => {
               )}
             </label>
 
-          {/* Date navigation (hidden for Monthly Draw month view) */}
-          {activeMachine !== 0 && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '0 6px' }}>
-            <button
-              onClick={() => shiftDate(-1)}
-              style={{
-                display: 'flex', alignItems: 'center', gap: '4px', padding: '5px 11px',
-                fontSize: '12px', fontWeight: 500, color: C.textMuted, backgroundColor: 'transparent',
-                border: `1px solid ${C.border}`, borderRadius: '6px', cursor: 'pointer',
-                whiteSpace: 'nowrap', transition: 'background-color 0.15s',
-              }}
-              onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
-              onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
-            >
-              <span style={{ fontSize: '14px', lineHeight: 1 }}>&lt;</span> Previous Day
-            </button>
+            {/* Date navigation (hidden for Monthly Draw month view) */}
+            {activeMachine !== 0 && (
+              <div className="qm-nav-daynav" style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '0 6px' }}>
+                <button
+                  onClick={() => shiftDate(-1)}
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: '4px', padding: '5px 11px',
+                    fontSize: '12px', fontWeight: 500, color: C.textMuted, backgroundColor: 'transparent',
+                    border: `1px solid ${C.border}`, borderRadius: '6px', cursor: 'pointer',
+                    whiteSpace: 'nowrap', transition: 'background-color 0.15s',
+                  }}
+                  onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
+                >
+                  <span style={{ fontSize: '14px', lineHeight: 1 }}>&lt;</span> Previous Day
+                </button>
 
-            <button
-              onClick={() => setNavDate(new Date())}
-              style={{
-                display: 'flex', alignItems: 'center', gap: '5px', padding: '5px 12px',
-                fontSize: '12px', fontWeight: isToday ? 700 : 500,
-                color: isToday ? '#2563eb' : C.textMuted,
-                backgroundColor: isToday ? '#eff6ff' : 'transparent',
-                border: `1px solid ${isToday ? '#bfdbfe' : C.border}`,
-                borderRadius: '6px', cursor: 'pointer', whiteSpace: 'nowrap',
-                transition: 'background-color 0.15s',
-              }}
-              onMouseEnter={(e) => { if (!isToday) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
-              onMouseLeave={(e) => { if (!isToday) e.currentTarget.style.backgroundColor = 'transparent'; }}
-            >
-              <CalendarDays className="w-3.5 h-3.5" /> Today
-            </button>
+                <button
+                  onClick={() => setNavDate(new Date())}
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: '5px', padding: '5px 12px',
+                    fontSize: '12px', fontWeight: isToday ? 700 : 500,
+                    color: isToday ? '#2563eb' : C.textMuted,
+                    backgroundColor: isToday ? '#eff6ff' : 'transparent',
+                    border: `1px solid ${isToday ? '#bfdbfe' : C.border}`,
+                    borderRadius: '6px', cursor: 'pointer', whiteSpace: 'nowrap',
+                    transition: 'background-color 0.15s',
+                  }}
+                  onMouseEnter={(e) => { if (!isToday) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
+                  onMouseLeave={(e) => { if (!isToday) e.currentTarget.style.backgroundColor = 'transparent'; }}
+                >
+                  <CalendarDays className="w-3.5 h-3.5" /> Today
+                </button>
 
-            <button
-              onClick={() => shiftDate(1)}
-              style={{
-                display: 'flex', alignItems: 'center', gap: '4px', padding: '5px 11px',
-                fontSize: '12px', fontWeight: 500, color: C.textMuted, backgroundColor: 'transparent',
-                border: `1px solid ${C.border}`, borderRadius: '6px', cursor: 'pointer',
-                whiteSpace: 'nowrap', transition: 'background-color 0.15s',
-              }}
-              onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
-              onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
-            >
-              Next Day <span style={{ fontSize: '14px', lineHeight: 1 }}>&gt;</span>
-            </button>
+                <button
+                  onClick={() => shiftDate(1)}
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: '4px', padding: '5px 11px',
+                    fontSize: '12px', fontWeight: 500, color: C.textMuted, backgroundColor: 'transparent',
+                    border: `1px solid ${C.border}`, borderRadius: '6px', cursor: 'pointer',
+                    whiteSpace: 'nowrap', transition: 'background-color 0.15s',
+                  }}
+                  onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
+                >
+                  Next Day <span style={{ fontSize: '14px', lineHeight: 1 }}>&gt;</span>
+                </button>
+              </div>
+            )}
           </div>
-          )}
+
+          <div className="qm-nav-spacer" style={{ flex: '1 0 8px' }} />
+
+          {/* Right edge: report selector (report tab only) + Print / Export (desktop) */}
+          <div className="qm-actions-desktop" style={{ display: 'flex', alignItems: 'center', gap: '8px', paddingLeft: '8px', flexShrink: 0 }}>
+            {activeMachine === 6 && (
+              <>
+                <select
+                  aria-label="Select report for print and export"
+                  value={selectedReportType}
+                  onChange={(e) => setSelectedReportType(e.target.value as 'sqc' | 'numbering')}
+                  title="Select report for Print and Export"
+                  style={actionSelectorStyle}
+                >
+                  <option value="sqc">SQC/QC HOLD Report</option>
+                  <option value="numbering">Numbering Report</option>
+                </select>
+                <button
+                  onClick={handlePrintReport}
+                  title={`Print ${selectedReportType === 'sqc' ? 'SQC/QC HOLD' : 'Numbering'} Report`}
+                  style={actionPrintStyle}
+                  onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f8fafc'; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#ffffff'; }}
+                >
+                  <Printer className="w-3.5 h-3.5" /> Print
+                </button>
+                <button
+                  onClick={handleExportReport}
+                  title={`Export ${selectedReportType === 'sqc' ? 'SQC/QC HOLD' : 'Numbering'} Report to Excel`}
+                  style={actionExportStyle}
+                  onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#1d4ed8'; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#2563eb'; }}
+                >
+                  <Download className="w-3.5 h-3.5" /> Export
+                </button>
+              </>
+            )}
+
+            {activeMachine >= 1 && activeMachine <= 4 && (
+              <>
+                <button
+                  onClick={handlePrint}
+                  disabled={isPrinting}
+                  title="Print / Save the machine production PDF"
+                  style={{ ...actionPrintStyle, cursor: isPrinting ? 'wait' : 'pointer' }}
+                  onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f8fafc'; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#ffffff'; }}
+                >
+                  <Printer className="w-3.5 h-3.5" /> {isPrinting ? 'Preparing PDF…' : 'Print'}
+                </button>
+                <button
+                  onClick={handleExport}
+                  title="Export all 4 machines to Excel"
+                  style={actionExportStyle}
+                  onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#1d4ed8'; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#2563eb'; }}
+                >
+                  <Download className="w-3.5 h-3.5" /> Export
+                </button>
+              </>
+            )}
+
+            {(activeMachine === 5 || activeMachine === 0) && (
+              <>
+                <button
+                  onClick={handlePrintOther}
+                  title={`Print ${activeMachine === 5 ? 'Speed & Weight' : 'Monthly Draw'} Report`}
+                  style={actionPrintStyle}
+                  onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f8fafc'; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#ffffff'; }}
+                >
+                  <Printer className="w-3.5 h-3.5" /> Print
+                </button>
+                <button
+                  onClick={() => {
+                    if (activeMachine === 5) {
+                      if (!dswrExportRef.current) {
+                        toast.error('Speed & Weight report is not ready yet.');
+                        return;
+                      }
+                      dswrExportRef.current.exportCsv();
+                    } else {
+                      if (!amrExportRef.current) {
+                        toast.error('Monthly Draw report is not ready yet.');
+                        return;
+                      }
+                      amrExportRef.current.exportCsv();
+                    }
+                  }}
+                  title={`Export ${activeMachine === 5 ? 'Speed & Weight' : 'Monthly Draw'} to Excel`}
+                  style={actionExportStyle}
+                  onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#1d4ed8'; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#2563eb'; }}
+                >
+                  <Download className="w-3.5 h-3.5" /> Export
+                </button>
+              </>
+            )}
+          </div>
+          </div>
         </div>
       </div>
 
       {/* Scrollable / dynamic content area — only this region changes size/scrolls */}
-      <div className="qm-content-scroll" style={{ flex: 1, minHeight: 0, minWidth: 0, width: '100%', maxWidth: '100%', boxSizing: 'border-box', overflow: 'auto', marginTop: '12px', display: 'flex', flexDirection: 'column', gap: '12px', paddingBottom: '4px' }}>
+      <div className="qm-content-scroll" style={{ flex: 1, minHeight: 0, minWidth: 0, width: '100%', maxWidth: '100%', boxSizing: 'border-box', overflow: 'auto', marginTop: '8px', display: 'flex', flexDirection: 'column', gap: '12px', paddingBottom: '4px' }}>
 
         {activeMachine >= 1 && activeMachine <= 4 && (
         <div className="qm-table-card qm-production-print-target qm-active-view" style={{ backgroundColor: C.white, border: `1px solid ${C.border}`, borderRadius: '10px', boxShadow: '0 1px 4px rgba(0,0,0,0.05)', overflow: 'clip', flexShrink: 0, minWidth: `${(hasM ? 1278 : 1218) + (showThirdPacking ? 114 : 0)}px`, width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}>

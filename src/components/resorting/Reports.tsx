@@ -464,19 +464,18 @@ export const QAF24_COLUMNS: ReadonlyArray<{ label: string; width: string }> = [
   { label: 'SQC / Stock', width: '5.5%' },
   { label: 'Pack Type', width: '5.5%' },
   { label: 'Pcs/ pack', width: '4.5%' },
-  { label: 'Total Box', width: '5%' },
-  { label: 'Total Qty.', width: '6%' },
-  { label: 'OK Box', width: '4.5%' },
-  { label: 'OK Qty.', width: '6%' },
-  { label: 'Rej Box', width: '4.5%' },
-  { label: 'Rej. Qty.', width: '6%' },
-  { label: 'Completed', width: '5.5%' },
+  { label: 'Total Box', width: '6%' },
+  { label: 'Total Qty.', width: '7%' },
+  { label: 'OK Box', width: '5%' },
+  { label: 'OK Qty.', width: '7%' },
+  { label: 'Rej Box', width: '5%' },
+  { label: 'Rej. Qty.', width: '7%' },
   { label: '% Rej.', width: '5%' },
-  { label: 'Defects', width: '16%' },
+  { label: 'Defects', width: '17%' },
 ];
 
 export const DISPOSAL_NUMBERING_COLUMNS: ReadonlyArray<{ label: string; width: string }> =
-  QAF24_COLUMNS.map((col, idx) => (idx === 3 ? { ...col, label: 'Numbering' } : col));
+  QAF24_COLUMNS.map((col) => (col.label === 'SQC / Stock' ? { ...col, label: 'Machine No.' } : col));
 
 export const NUMBERING_REPORT_COLUMNS: ReadonlyArray<{ label: string; width: string }> = [
   { label: 'M/c.', width: '3.5%' },
@@ -871,7 +870,7 @@ export const useResortingReportsData = ({
     for (const machineRows of numberingGroupsByMachine.values()) {
       for (const group of machineRows) {
         const detail = detailRowFromNumberingGroup(group);
-        const refLabel = asText(detail.lotNo) || (detail.machineNo ? `MC-${detail.machineNo}` : 'Numbering');
+        const refLabel = detail.machineNo ? String(detail.machineNo) : '';
         builder.pushResortingSessions(detail, refLabel, false);
       }
     }
@@ -1891,7 +1890,6 @@ export const DisposalOfNonConformityReportSheet: React.FC<{
 }) => {
   const monthLabel = formatMonthLabel(reportMonth);
   const resolvedEmptyText = emptyText ?? `No SQC / QC Hold / PDI entries for ${monthLabel}.`;
-  const totalBoxes = rows.reduce((s, r) => s + r.totalBox, 0);
   const totalQty = rows.reduce((s, r) => s + r.totalQty, 0);
   const okBoxes = rows.reduce((s, r) => s + r.okBox, 0);
   const okQty = rows.reduce((s, r) => s + r.okQty, 0);
@@ -1903,18 +1901,18 @@ export const DisposalOfNonConformityReportSheet: React.FC<{
   const fmtPct = (pct: number, hasData: boolean) => (!hasData ? '-' : pct.toFixed(2));
 
   const n = rows.length;
-  // Compact, consistent density for disposal reports (matches numbering-style density across 20-60 rows).
+  // Compact but readable density for disposal reports (consistent across 20-60 rows).
   const density = n > 70
-    ? { fontSize: 6.6, cellPadY: 1.2, cellPadX: 2, rowH: 13, headH: 18 }
+    ? { fontSize: 7.8, cellPadY: 1.5, cellPadX: 2.5, rowH: 15, headH: 20 }
     : n > 55
-      ? { fontSize: 7.2, cellPadY: 1.5, cellPadX: 2.5, rowH: 15, headH: 18 }
-      : { fontSize: 7.8, cellPadY: 2, cellPadX: 3, rowH: 17, headH: 20 };
+      ? { fontSize: 8.6, cellPadY: 2, cellPadX: 3, rowH: 18, headH: 21 }
+      : { fontSize: 9.5, cellPadY: 3, cellPadX: 4, rowH: 20, headH: 22 };
   const { fontSize, cellPadY, cellPadX, rowH, headH } = density;
 
-  const printRowH = Math.max(7, Math.min(16, 520 / Math.max(n, 1)));
-  const printFont = Math.max(5.2, Math.min(7.8, printRowH * 0.56));
-  const printPadY = Math.max(0.2, Math.min(1.5, printRowH * 0.06));
-  const printPadX = Math.max(0.8, Math.min(2.5, cellPadX * 0.7));
+  const printRowH = Math.max(8, Math.min(18, 520 / Math.max(n, 1)));
+  const printFont = Math.max(6.2, Math.min(8.8, printRowH * 0.58));
+  const printPadY = Math.max(0.3, Math.min(1.8, printRowH * 0.07));
+  const printPadX = Math.max(1, Math.min(2.8, cellPadX * 0.75));
 
   return (
     <div className="prm-qaf10-sheet prm-disposal-sheet">
@@ -1944,10 +1942,9 @@ export const DisposalOfNonConformityReportSheet: React.FC<{
   .prm-disposal-grid td:nth-child(10),
   .prm-disposal-grid td:nth-child(11),
   .prm-disposal-grid td:nth-child(12),
-  .prm-disposal-grid td:nth-child(13),
-  .prm-disposal-grid td:nth-child(14) { white-space: nowrap !important; }
+  .prm-disposal-grid td:nth-child(13) { white-space: nowrap !important; }
   .prm-disposal-grid td:nth-child(3),
-  .prm-disposal-grid td:nth-child(15) { white-space: normal !important; overflow-wrap: anywhere !important; }
+  .prm-disposal-grid td:nth-child(14) { white-space: normal !important; overflow-wrap: anywhere !important; }
 }`}</style>
       <ReportControlBar
         subTab={subTab}
@@ -2016,13 +2013,12 @@ export const DisposalOfNonConformityReportSheet: React.FC<{
                 <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{row.sqcStock}</td>
                 <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{row.packType || ''}</td>
                 <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{row.pcsPerPack || ''}</td>
-                <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{row.totalBox || ''}</td>
+                <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{row.completedCartons || ''}</td>
                 <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{row.totalQty || ''}</td>
                 <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{row.okBox || ''}</td>
                 <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{row.okQty || ''}</td>
                 <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{row.rejBox || ''}</td>
                 <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{row.rejQty || ''}</td>
-                <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{row.completedCartons || ''}</td>
                 <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{fmtPct(row.rejPct, row.okQty + row.rejQty > 0)}</td>
                 <td className="prm-disposal-defects" style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'left', verticalAlign: 'middle', whiteSpace: 'normal', overflowWrap: 'anywhere', overflow: 'visible', lineHeight: 1.2 }} title={row.defects}>
                   {row.defects
@@ -2038,13 +2034,12 @@ export const DisposalOfNonConformityReportSheet: React.FC<{
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, verticalAlign: 'middle' }}></td>
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, verticalAlign: 'middle' }}></td>
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, verticalAlign: 'middle' }}></td>
-              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{totalBoxes}</td>
+              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{totalCompletedCartons}</td>
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{totalQty}</td>
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{okBoxes}</td>
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{okQty}</td>
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{rejBoxes}</td>
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{rejQty}</td>
-              <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{totalCompletedCartons}</td>
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{fmtPct(totalRejPct, denom > 0)}</td>
               <td style={{ padding: `${cellPadY}px ${cellPadX}px`, verticalAlign: 'middle' }}></td>
             </tr>
@@ -2551,7 +2546,7 @@ export const exportResortingReportToExcel = async ({
       const head = sheet.addRow(columns.map((c) => c.label));
       head.height = 26;
       head.eachCell({ includeEmpty: true }, (cell: any) => {
-        cell.font = { bold: true, size: 9.5, name: 'Calibri' };
+        cell.font = { bold: true, size: 10, name: 'Calibri' };
         cell.fill = headerFill;
         cell.border = border;
         cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
@@ -2565,21 +2560,20 @@ export const exportResortingReportToExcel = async ({
           row.sqcStock,
           row.packType || '',
           numOrBlank(row.pcsPerPack),
-          numOrBlank(row.totalBox),
+          numOrBlank(row.completedCartons),
           numOrBlank(row.totalQty),
           numOrBlank(row.okBox),
           numOrBlank(row.okQty),
           numOrBlank(row.rejBox),
           numOrBlank(row.rejQty),
-          numOrBlank(row.completedCartons),
           fmtPct(row.rejPct, row.okQty + row.rejQty > 0),
           row.defects || '-',
         ]);
-        r.height = 18;
+        r.height = 20;
         r.eachCell({ includeEmpty: true }, (cell: any, colNum: number) => {
           cell.border = border;
-          cell.font = { bold: true, size: 9, name: 'Calibri' };
-          const isWrappedText = colNum === 3 || colNum === 15;
+          cell.font = { bold: true, size: 9.5, name: 'Calibri' };
+          const isWrappedText = colNum === 3 || colNum === 14;
           cell.alignment = {
             horizontal: isWrappedText ? 'left' : 'center',
             vertical: 'middle',
@@ -2588,7 +2582,6 @@ export const exportResortingReportToExcel = async ({
         });
       });
 
-      const totalBoxes = exportRows.reduce((s, r) => s + r.totalBox, 0);
       const totalQty = exportRows.reduce((s, r) => s + r.totalQty, 0);
       const okBoxes = exportRows.reduce((s, r) => s + r.okBox, 0);
       const okQty = exportRows.reduce((s, r) => s + r.okQty, 0);
@@ -2598,20 +2591,21 @@ export const exportResortingReportToExcel = async ({
       const totalDenom = okQty + rejQty;
       const totalRow = sheet.addRow([
         '', 'Total', '', '', '', '',
-        totalBoxes, totalQty, okBoxes, okQty, rejBoxes, rejQty, completedCartons,
+        completedCartons,
+        totalQty, okBoxes, okQty, rejBoxes, rejQty,
         fmtPct(totalDenom > 0 ? (rejQty / totalDenom) * 100 : 0, totalDenom > 0),
         '',
       ]);
-      totalRow.height = 20;
+      totalRow.height = 22;
       totalRow.eachCell({ includeEmpty: true }, (cell: any, colNum: number) => {
         cell.border = border;
-        cell.font = { bold: true, size: 9.5, name: 'Calibri' };
+        cell.font = { bold: true, size: 10, name: 'Calibri' };
         cell.fill = headerFill;
         cell.alignment = { horizontal: colNum === 2 ? 'left' : 'center', vertical: 'middle', wrapText: false };
       });
 
       // Same column widths for both Disposal and Disposal of Numbering to keep layout consistent.
-      const qaf24Widths = [5, 12, 24, 9, 8, 7, 8, 9, 7, 9, 7, 9, 9, 7, 30];
+      const qaf24Widths = [5, 12, 24, 9, 8, 7, 9, 9, 7, 9, 7, 9, 7, 30];
       qaf24Widths.forEach((width, idx) => {
         sheet.getColumn(idx + 1).width = width;
       });

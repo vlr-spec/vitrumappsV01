@@ -80,7 +80,7 @@ const MACHINE_NOS = [1, 2, 3, 4];
 
 // Fixed report identity used by the WH-F-08 form, its print layout and its
 // Excel export. These are display constants only — no production calculation.
-const WH_F08_COMPANY = 'EMPIRE INDUSTRIES LTD. - VITRUM GLASS';
+const WH_F08_COMPANY = 'VITRUM GLASS';
 
 /** Last hourly key of each shift — the production-time boundary after it. */
 const SHIFT_END_KEYS = [1, 2, 3].map((shiftId) => {
@@ -1064,9 +1064,7 @@ interface ShiftWiseCartonsRow {
 /** One printed/exported WH-F-08 line: a single pack type + pack size across shifts. */
 interface CartonsDisplayRow {
   key: string;
-  srNo: number;
   machineNo: number;
-  bottleId: string;
   bottleName: string;
   /** One matching line per shift, or undefined when that shift has no such pack. */
   shifts: (JobPackLine | undefined)[];
@@ -1812,7 +1810,6 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
   // ST and BT gets two clean single-line rows instead of stacked cell text.
   const shiftWiseCartonsDisplayRows = useMemo<CartonsDisplayRow[]>(() => {
     const out: CartonsDisplayRow[] = [];
-    let srNo = 0;
     for (const row of shiftWiseCartonsRows) {
       const byPack = new Map<string, {
         packType: string;
@@ -1840,9 +1837,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
       const pushRow = (key: string, shifts: (JobPackLine | undefined)[]): void => {
         out.push({
           key: `${row.key}|${key}`,
-          srNo: ++srNo,
           machineNo: row.machineNo,
-          bottleId: row.bottleId,
           bottleName: row.bottleName,
           shifts,
           cartons: shifts.reduce((sum, line) => sum + (line?.cartons ?? 0), 0),
@@ -1905,10 +1900,10 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
         };
       };
 
-      const LAST_COL = 18; // 4 identifiers + 3×4 shift columns + 2 totals
+      const LAST_COL = 16; // 2 identifiers + 3×4 shift columns + 2 totals
 
       // Explicit widths keep wide formatted numbers from collapsing to #######.
-      [5, 6, 8, 20, 8, 8, 9, 9, 8, 8, 9, 9, 8, 8, 9, 9, 10, 11]
+      [7, 26, 9, 9, 10, 10, 9, 9, 10, 10, 9, 9, 10, 10, 12, 13]
         .forEach((width, index) => { worksheet.getColumn(index + 1).width = width; });
 
       // Rows 1-2 mirror the on-screen WH-F-08 report header: company and
@@ -1935,20 +1930,20 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
         setBorder(cell, GRID);
       }
 
-      // Rows 3-4: the four identifier columns span both rows, then the exact
+      // Rows 3-4: identifier columns span both rows, then the exact
       // Shift 1/2/3 and Total groups/sub-headers used on screen and in print.
       const groupRow = worksheet.getRow(3);
       groupRow.height = 22;
-      ['Sr. No.', 'M/C No.', 'Bottle Code No.', 'Bottle Description']
+      ['M/C No', 'Bottle Description']
         .forEach((label, index) => { groupRow.getCell(index + 1).value = label; });
       [0, 1, 2].forEach((shiftIndex) => {
-        const start = 5 + shiftIndex * 4;
+        const start = 3 + shiftIndex * 4;
         groupRow.getCell(start).value = `Shift ${shiftIndex + 1}`;
         worksheet.mergeCells(3, start, 3, start + 3);
       });
-      groupRow.getCell(17).value = 'Total';
-      worksheet.mergeCells(3, 17, 3, 18);
-      [1, 2, 3, 4].forEach((col) => { worksheet.mergeCells(3, col, 4, col); });
+      groupRow.getCell(15).value = 'Total';
+      worksheet.mergeCells(3, 15, 3, 16);
+      [1, 2].forEach((col) => { worksheet.mergeCells(3, col, 4, col); });
       for (let c = 1; c <= LAST_COL; c++) {
         const cell = groupRow.getCell(c);
         cell.font = { bold: true, size: 9, color: { argb: BLUE_TEXT } };
@@ -1960,13 +1955,13 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
       const subRow = worksheet.getRow(4);
       subRow.height = 20;
       for (let shiftIndex = 0; shiftIndex < 3; shiftIndex++) {
-        const start = 5 + shiftIndex * 4;
+        const start = 3 + shiftIndex * 4;
         ['Pack Type', 'Pack Size', 'Cartons', 'Bottles']
           .forEach((label, offset) => { subRow.getCell(start + offset).value = label; });
       }
-      subRow.getCell(17).value = 'Cartons';
-      subRow.getCell(18).value = 'Bottles';
-      for (let c = 5; c <= LAST_COL; c++) {
+      subRow.getCell(15).value = 'Cartons';
+      subRow.getCell(16).value = 'Bottles';
+      for (let c = 3; c <= LAST_COL; c++) {
         const cell = subRow.getCell(c);
         cell.font = { bold: true, size: 8.5, color: { argb: BLUE_TEXT } };
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: LIGHT_BLUE } };
@@ -1982,26 +1977,24 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
         const excelRow = worksheet.getRow(rowNum);
         excelRow.height = 18;
 
-        excelRow.getCell(1).value = row.srNo;
-        excelRow.getCell(2).value = row.machineNo;
-        excelRow.getCell(3).value = row.bottleId || '—';
-        excelRow.getCell(4).value = row.bottleName || '—';
+        excelRow.getCell(1).value = row.machineNo;
+        excelRow.getCell(2).value = row.bottleName || '—';
         row.shifts.forEach((line, shiftIndex) => {
-          const col = 5 + shiftIndex * 4;
+          const col = 3 + shiftIndex * 4;
           excelRow.getCell(col).value = line?.packType || '—';
           excelRow.getCell(col + 1).value = line && line.packSize > 0 ? line.packSize : '—';
           excelRow.getCell(col + 2).value = line ? line.cartons : '—';
           excelRow.getCell(col + 3).value = line ? line.totalBottles : '—';
         });
-        excelRow.getCell(17).value = row.cartons > 0 ? row.cartons : '—';
-        excelRow.getCell(18).value = row.bottles > 0 ? row.bottles : '—';
+        excelRow.getCell(15).value = row.cartons > 0 ? row.cartons : '—';
+        excelRow.getCell(16).value = row.bottles > 0 ? row.bottles : '—';
 
         for (let c = 1; c <= LAST_COL; c++) {
           const cell = excelRow.getCell(c);
           cell.font = {
             size: 9,
             color: { argb: DARK_TEXT },
-            bold: c <= 4 || c >= 17,
+            bold: c <= 2 || c >= 15,
           };
           cell.fill = {
             type: 'pattern',
@@ -2009,7 +2002,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
             fgColor: { argb: index % 2 === 0 ? 'FFFFFFFF' : 'FFF8FAFC' },
           };
           cell.alignment = {
-            horizontal: c === 4 ? 'left' : 'center',
+            horizontal: c === 2 ? 'left' : 'center',
             vertical: 'middle',
             wrapText: true,
           };
@@ -2019,20 +2012,20 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
         rowNum++;
       });
 
-      // Clean TOTAL row: label spans the four identifier columns, shift
+      // Clean TOTAL row: label spans the identifier columns, shift
       // carton/bottle totals sit under their shift groups, grand totals at the
       // end. No pack-type summary rows are added.
       const totalExcelRow = worksheet.getRow(rowNum);
       totalExcelRow.height = 22;
       totalExcelRow.getCell(1).value = 'TOTAL';
-      worksheet.mergeCells(rowNum, 1, rowNum, 4);
+      worksheet.mergeCells(rowNum, 1, rowNum, 2);
       [0, 1, 2].forEach((shiftIndex) => {
-        const col = 5 + shiftIndex * 4;
+        const col = 3 + shiftIndex * 4;
         totalExcelRow.getCell(col + 2).value = shiftWiseCartonsTotals[shiftIndex];
         totalExcelRow.getCell(col + 3).value = shiftWiseBottlesTotals[shiftIndex];
       });
-      totalExcelRow.getCell(17).value = shiftWiseGrandTotalCartons;
-      totalExcelRow.getCell(18).value = shiftWiseGrandTotalBottles;
+      totalExcelRow.getCell(15).value = shiftWiseGrandTotalCartons;
+      totalExcelRow.getCell(16).value = shiftWiseGrandTotalBottles;
       for (let c = 1; c <= LAST_COL; c++) {
         const cell = totalExcelRow.getCell(c);
         cell.font = { bold: true, size: 9, color: { argb: BLUE_TEXT } };
@@ -2482,7 +2475,26 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
         @media screen and (max-width: 640px) {
           .dppr-sw-card { width: 100%; max-width: 100%; }
           .dppr-sw-scroll .dppr-table { min-width: 400px; }
-          .dppr-cartons-no-scroll .dppr-table { min-width: 0 !important; }
+
+          /* WH-F-08 Daily Production Report — mobile only: keep header readable
+             and allow horizontal scroll so 16 columns stay legible. */
+          .dppr-cartons-report-header { padding: 8px 10px 6px; }
+          .dppr-cartons-company { font-size: 14px; line-height: 1.25; }
+          .dppr-cartons-report-date { font-size: 10.5px; line-height: 1.35; margin-top: 4px; }
+          .dppr-cartons-header-bottom { justify-content: center; margin-top: 8px; min-height: 0; }
+          .dppr-cartons-actions { width: 100%; justify-content: center; flex-wrap: wrap; }
+          .dppr-cartons-no-scroll {
+            overflow-x: auto;
+            overflow-y: hidden;
+            -webkit-overflow-scrolling: touch;
+          }
+          .dppr-cartons-no-scroll .dppr-table { min-width: 980px !important; }
+          .dppr-cartons-no-scroll .dppr-table th,
+          .dppr-cartons-no-scroll .dppr-table td {
+            font-size: 10px !important;
+            padding: 5px 4px !important;
+            line-height: 1.25 !important;
+          }
         }
         @media print {
           .dppr-table tbody tr:hover td { background-color: transparent; }
@@ -2870,40 +2882,37 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
               style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}
             >
               <colgroup>
-                <col style={{ width: '3.5%' }} />
-                <col style={{ width: '4%' }} />
+                <col style={{ width: '5.5%' }} />
+                <col style={{ width: '18.5%' }} />
+                <col style={{ width: '5.5%' }} />
+                <col style={{ width: '5%' }} />
+                <col style={{ width: '5.5%' }} />
                 <col style={{ width: '6%' }} />
-                <col style={{ width: '13.5%' }} />
-                <col style={{ width: '5%' }} />
-                <col style={{ width: '5%' }} />
-                <col style={{ width: '5.5%' }} />
                 <col style={{ width: '5.5%' }} />
                 <col style={{ width: '5%' }} />
-                <col style={{ width: '5%' }} />
                 <col style={{ width: '5.5%' }} />
-                <col style={{ width: '5.5%' }} />
-                <col style={{ width: '5%' }} />
-                <col style={{ width: '5%' }} />
-                <col style={{ width: '5.5%' }} />
+                <col style={{ width: '6%' }} />
                 <col style={{ width: '5.5%' }} />
                 <col style={{ width: '5%' }} />
-                <col style={{ width: '5%' }} />
+                <col style={{ width: '5.5%' }} />
+                <col style={{ width: '6%' }} />
+                <col style={{ width: '5.5%' }} />
+                <col style={{ width: '5.5%' }} />
               </colgroup>
 
               <thead>
-                {/* Shift groups — the four identifier columns span both header
-                    rows; the 3×4 shift columns and 2 totals are unchanged. */}
+                {/* Shift groups — identifier columns span both header rows; the
+                    3×4 shift columns and 2 totals are unchanged. */}
                 <tr>
-                  {['Sr. No.', 'M/C No.', 'Bottle Code No.', 'Bottle Description']
-                    .map((label) => (
-                      <th
-                        key={`cartons-id-${label}`}
-                        rowSpan={2}
-                        style={{ ...swThBottom(), textTransform: 'none' }}
-                      >
-                        {label}
-                      </th>
-                    ))}
+                  {['M/C No', 'Bottle Description'].map((label) => (
+                    <th
+                      key={`cartons-id-${label}`}
+                      rowSpan={2}
+                      style={{ ...swThBottom(), textTransform: 'none' }}
+                    >
+                      {label}
+                    </th>
+                  ))}
 
                   {[0, 1, 2].map((shiftIndex) => (
                     <th
@@ -2970,9 +2979,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
                       printColorAdjust: 'exact',
                     }}
                   >
-                    <td style={{ ...swTd, fontWeight: 600 }}>{r.srNo}</td>
                     <td style={{ ...swTd, fontWeight: 600 }}>{r.machineNo}</td>
-                    <td style={swTd}>{r.bottleId || '—'}</td>
                     <td style={{ ...swTd, textAlign: 'left', whiteSpace: 'normal' }}>
                       {r.bottleName || '—'}
                     </td>
@@ -3015,7 +3022,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
                   }}
                 >
                   <td
-                    colSpan={4}
+                    colSpan={2}
                     style={{
                       ...swTd,
                       textAlign: 'center',

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { ClipboardList, Clock, LayoutDashboard, Snowflake } from 'lucide-react';
 import { toast, Toaster } from 'sonner';
 import { qualityRepository } from '../../services/qualityRepository';
 import { repackingRepository, type EmployeeItem } from '../../services/repackingRepository';
@@ -419,11 +420,11 @@ const getEffectiveMouldForCell = (
   return { value: '', source: 'none' };
 };
 
-const TOP_TABS: { id: TopTab; label: string }[] = [
-  { id: 'machine-view', label: 'Machine View' },
-  { id: 'hourly-hot-end', label: 'Hourly Hotend Inspection Report' },
-  { id: 'hot-end', label: 'Hot End Inspection Register' },
-  { id: 'cold-end', label: 'Cold End Inspection' },
+const TOP_TABS: { id: TopTab; label: string; icon: React.ReactNode }[] = [
+  { id: 'machine-view', label: 'Machine View', icon: <LayoutDashboard className="h-4 w-4" aria-hidden="true" /> },
+  { id: 'hourly-hot-end', label: 'Hourly Hotend Inspection Report', icon: <Clock className="h-4 w-4" aria-hidden="true" /> },
+  { id: 'hot-end', label: 'Hot End Inspection Register', icon: <ClipboardList className="h-4 w-4" aria-hidden="true" /> },
+  { id: 'cold-end', label: 'Cold End Inspection', icon: <Snowflake className="h-4 w-4" aria-hidden="true" /> },
 ];
 
 const MACHINES: MachineId[] = [1, 2, 3, 4];
@@ -469,9 +470,6 @@ const C = {
   white: '#ffffff',
 };
 const SHIFT_ROW_BG = ['#f4f8ff', '#f3fdf6', '#fffdf2'];
-const SHIFT_CELL_BG = ['#eaf2ff', '#e8faf0', '#fffce8'];
-const SHIFT_CELL_COLOR = ['#3b72cc', '#2d8a58', '#b07c1a'];
-const SHIFT_BORDERS = ['#c7daff', '#b6efd1', '#f0dfa0'];
 
 const getLayout = (machine: MachineId): { sections: number[]; subCols: string[]; layoutName: string } => {
   if (machine === 1 || machine === 4) {
@@ -1343,9 +1341,6 @@ const HourlyHotEndTable: React.FC<HourlyHotEndTableProps> = ({
     textAlign: 'center',
     whiteSpace: 'nowrap',
     verticalAlign: 'middle',
-    position: 'sticky',
-    top: 0,
-    zIndex: 20,
     boxShadow: 'inset 0 -1px 0 #bfdbfe',
   };
   const td: React.CSSProperties = {
@@ -1367,23 +1362,23 @@ const HourlyHotEndTable: React.FC<HourlyHotEndTableProps> = ({
   }));
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col" style={{ backgroundColor: C.white, border: `1px solid ${BLUE.border}`, borderRadius: 10, boxShadow: '0 1px 2px rgba(37,99,235,0.06)', overflow: 'hidden' }}>
-      {/* Single vertical/horizontal scroll container (bounded to remaining viewport space) */}
+    <div className="flex flex-col w-full md:flex-1 md:min-h-0 md:overflow-hidden" style={{ backgroundColor: C.white, border: `1px solid ${BLUE.border}`, borderRadius: 10, boxShadow: '0 1px 2px rgba(37,99,235,0.06)' }}>
+      {/* Mobile: continuous page-height table with horizontal scroll only. Desktop: bounded scroll container. */}
       <div
         ref={scrollRef}
-        className="flex-1 min-h-0 min-w-0 w-full overflow-y-auto overflow-x-auto"
-        style={{ WebkitOverflowScrolling: 'touch', minHeight: 0 } as React.CSSProperties}
+        className="min-w-0 w-full overflow-x-auto md:flex-1 md:min-h-0 md:overflow-y-auto"
+        style={{ WebkitOverflowScrolling: 'touch' } as React.CSSProperties}
         onScroll={() => setHoveredCellId(null)}
       >
         <table className="border-separate border-spacing-0 w-full min-w-[760px]" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '12px', tableLayout: 'fixed' }}>
           <thead>
             <tr>
-              <th className="sticky top-0 z-20" style={{ ...th, width: 28, minWidth: 26, maxWidth: 28, textAlign: 'center', padding: '6px 2px' }}>Sec No</th>
-              <th className="sticky top-0 z-20" style={{ ...th, width: 28, minWidth: 26, maxWidth: 28, textAlign: 'center', padding: '6px 2px' }}>Cavity</th>
-              <th className="sticky top-0 z-20" style={{ ...th, width: 80, minWidth: 72, maxWidth: 88, padding: '6px 4px' }}>Mould</th>
-              <th className="sticky top-0 z-20" style={{ ...th, width: 80, minWidth: 72, maxWidth: 88, padding: '6px 4px' }}>Weight</th>
-              <th className="sticky top-0 z-20" style={{ ...th, width: 420, minWidth: 340, maxWidth: 480, textAlign: 'left', paddingLeft: 8, paddingRight: 6 }}>Defects</th>
-              <th className="sticky top-0 z-20" style={{ ...th, width: 120, minWidth: 100, maxWidth: 160, textAlign: 'left', paddingLeft: 8, borderRight: 'none' }}>Remark</th>
+              <th className="sticky left-0 top-auto z-30 md:left-auto md:top-0 md:z-20" style={{ ...th, width: 28, minWidth: 26, maxWidth: 28, textAlign: 'center', padding: '6px 2px' }}>Sec No</th>
+              <th className="sticky left-7 top-auto z-30 md:left-auto md:top-0 md:z-20" style={{ ...th, width: 28, minWidth: 26, maxWidth: 28, textAlign: 'center', padding: '6px 2px' }}>Cavity</th>
+              <th className="static md:sticky md:top-0 md:z-20" style={{ ...th, width: 80, minWidth: 72, maxWidth: 88, padding: '6px 4px' }}>Mould</th>
+              <th className="static md:sticky md:top-0 md:z-20" style={{ ...th, width: 80, minWidth: 72, maxWidth: 88, padding: '6px 4px' }}>Weight</th>
+              <th className="static md:sticky md:top-0 md:z-20" style={{ ...th, width: 420, minWidth: 340, maxWidth: 480, textAlign: 'left', paddingLeft: 8, paddingRight: 6 }}>Defects</th>
+              <th className="static md:sticky md:top-0 md:z-20" style={{ ...th, width: 120, minWidth: 100, maxWidth: 160, textAlign: 'left', paddingLeft: 8, borderRight: 'none' }}>Remark</th>
             </tr>
           </thead>
           <tbody>
@@ -1400,6 +1395,7 @@ const HourlyHotEndTable: React.FC<HourlyHotEndTableProps> = ({
                       {rowInSection === 0 && (
                         <td
                           rowSpan={sectionRows.length}
+                          className="sticky left-0 z-10 md:static"
                           style={{
                             ...td,
                             textAlign: 'center',
@@ -1419,6 +1415,7 @@ const HourlyHotEndTable: React.FC<HourlyHotEndTableProps> = ({
                         </td>
                       )}
                       <td
+                        className="sticky left-7 z-10 md:static"
                         style={{
                           ...td,
                           textAlign: 'center',
@@ -1646,7 +1643,6 @@ const InspectionTable: React.FC<InspectionTableProps> = ({
 
   // Sticky column widths (CSS vars so header/body stay aligned). Kept as narrow as possible.
   const stickyColsStyle = {
-    ['--shift-col' as any]: '48px',
     ['--sec-label-col' as any]: '54px',
     WebkitOverflowScrolling: 'touch',
   } as React.CSSProperties & Record<string, string>;
@@ -1654,8 +1650,7 @@ const InspectionTable: React.FC<InspectionTableProps> = ({
   return (
     <div className="flex-1 min-h-0 flex flex-col" style={{ backgroundColor: C.white, border: `1px solid ${C.border}`, borderRadius: 8, boxShadow: '0 1px 2px rgba(0,0,0,0.04)', overflow: 'hidden' }}>
       <style>{`
-        .insp-sticky-shift { width: var(--shift-col); min-width: var(--shift-col); max-width: var(--shift-col); }
-        .insp-sticky-sec { width: var(--sec-label-col); min-width: var(--sec-label-col); max-width: var(--sec-label-col); left: var(--shift-col) !important; }
+        .insp-sticky-sec { width: var(--sec-label-col); min-width: var(--sec-label-col); max-width: var(--sec-label-col); left: 0 !important; }
       `}</style>
       {/* Single vertical/horizontal scroll container; no ancestor overflow-hidden clips sticky thead inside this scroll area */}
       <div
@@ -1667,8 +1662,7 @@ const InspectionTable: React.FC<InspectionTableProps> = ({
         <table style={{ width: '100%', minWidth: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '11px', tableLayout: 'auto' }}>
         <thead>
           <tr ref={headRow1Ref}>
-            <th rowSpan={2} className="insp-sticky-shift" style={{ ...thBase, position: 'sticky', top: 0, left: 0, zIndex: 30, textAlign: 'left', padding: '4px 6px', boxShadow: `inset 0 -1px 0 ${C.border}`, backgroundColor: C.headerBg }}>Shift</th>
-            <th rowSpan={2} className="insp-sticky-sec" style={{ ...thBase, position: 'sticky', top: 0, zIndex: 30, textAlign: 'left', padding: '4px 6px', boxShadow: `inset 0 -1px 0 ${C.border}`, borderRight: sectionEndBorder, backgroundColor: C.headerBg }}>Sections</th>
+            <th rowSpan={2} className="insp-sticky-sec" style={{ ...thBase, position: 'sticky', top: 0, left: 0, zIndex: 30, textAlign: 'left', padding: '4px 6px', boxShadow: `inset 0 -1px 0 ${C.border}`, borderRight: sectionEndBorder, backgroundColor: C.headerBg }}>Sections</th>
             {sections.map((section) => (
               <th
                 key={`sec-${section}`}
@@ -1699,11 +1693,7 @@ const InspectionTable: React.FC<InspectionTableProps> = ({
           {data.shifts.map((shift, shiftIndex) => {
             const shiftLabel = SHIFT_LABELS[shiftIndex];
             const rows = shift.rows;
-            const rowsInShift = rows.length;
             const rowBg = SHIFT_ROW_BG[shiftIndex] ?? '#ffffff';
-            const shiftBg = SHIFT_CELL_BG[shiftIndex] ?? '#f8fafc';
-            const shiftColor = SHIFT_CELL_COLOR[shiftIndex] ?? C.textMain;
-            const shiftBorder = SHIFT_BORDERS[shiftIndex] ?? C.border;
             return (
               <React.Fragment key={shiftLabel}>
                 {rows.map((row, rowIndex) => {
@@ -1725,30 +1715,6 @@ const InspectionTable: React.FC<InspectionTableProps> = ({
                       onMouseEnter={(e) => { if (!isMould) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
                       onMouseLeave={(e) => { if (!isMould) e.currentTarget.style.backgroundColor = bg; }}
                     >
-                      {rowIndex === 0 && (
-                        <td
-                          rowSpan={rowsInShift}
-                          className="insp-sticky-shift"
-                          style={{
-                            ...tdBase,
-                            position: 'sticky',
-                            left: 0,
-                            zIndex: 10,
-                            backgroundColor: shiftBg,
-                            color: shiftColor,
-                            fontWeight: 800,
-                            fontSize: '11px',
-                            padding: '4px 6px',
-                            borderRight: `1px solid ${shiftBorder}`,
-                            borderBottom: shiftEndBorder,
-                            verticalAlign: 'top',
-                            whiteSpace: 'nowrap',
-                          }}
-                          title={shiftLabel}
-                        >
-                          {shiftLabel}
-                        </td>
-                      )}
                       <td
                         className="insp-sticky-sec"
                         style={{
@@ -2895,11 +2861,6 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
 
   const shiftForCycleMin = (min: number): 1 | 2 | 3 => (min < 480 ? 1 : min < 960 ? 2 : 3);
   const activeHourlyShift: 1 | 2 | 3 = shiftForCycleMin(slotCycleMinutes(effectiveHourlyHour));
-  const SHIFT_SPAN_LABEL: Record<1 | 2 | 3, string> = {
-    1: 'Shift 1 · 7 AM - 3 PM',
-    2: 'Shift 2 · 3 PM - 11 PM',
-    3: 'Shift 3 · 11 PM - 7 AM',
-  };
   const currentTimelineItems = allTimelineItems.filter(
     (item) => shiftForCycleMin(item.cycleMin) === activeHourlyShift,
   );
@@ -3572,7 +3533,7 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
     <div
       className={`p-1.5 sm:p-3 lg:p-6 w-full max-w-[1800px] mx-auto animate-in fade-in duration-200 ${
         isHourlyHotEnd
-          ? 'h-[calc(100dvh-var(--app-header-h))] overflow-hidden flex flex-col'
+          ? 'min-h-[calc(100dvh-var(--app-header-h))] flex flex-col md:h-[calc(100dvh-var(--app-header-h))] md:overflow-hidden'
           : 'min-h-[calc(100dvh-var(--app-header-h))] lg:h-[calc(100dvh-var(--app-header-h))]'
       }`}
       style={{ ['--app-header-h' as any]: `${appHeaderH}px` }}
@@ -3581,18 +3542,26 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
       <div
         className={`min-h-0 flex flex-col bg-white border border-slate-200 rounded-lg sm:rounded-xl shadow-sm ${
           isHourlyHotEnd
-            ? 'flex-1 h-full overflow-hidden'
+            ? 'md:flex-1 md:h-full md:overflow-hidden'
             : 'overflow-visible lg:overflow-hidden lg:h-full'
         }`}
       >
         <div className="shrink-0 bg-white z-20">
           <div className="px-2 sm:px-4 md:px-5 pt-2 sm:pt-3 border-b border-slate-200 bg-white">
-            <div className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [-webkit-overflow-scrolling:touch]">
+            <div className="grid grid-cols-4 gap-1 sm:flex sm:items-center sm:gap-1 sm:overflow-x-auto sm:[scrollbar-width:none] sm:[&::-webkit-scrollbar]:hidden sm:[-webkit-overflow-scrolling:touch]">
               {TOP_TABS.map((tab) => {
                 const active = activeTab === tab.id;
                 return (
-                  <button key={tab.id} type="button" onClick={() => setActiveTab(tab.id)} className={`relative shrink-0 px-3 py-2 text-xs sm:px-4 sm:py-2.5 sm:text-sm font-semibold whitespace-nowrap border-b-2 transition-colors ${active ? 'border-blue-700 text-blue-700' : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300'}`}>
-                    {tab.label}
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveTab(tab.id)}
+                    aria-label={tab.label}
+                    title={tab.label}
+                    className={`relative flex min-w-0 items-center justify-center px-1.5 py-2 text-xs sm:shrink-0 sm:px-4 sm:py-2.5 sm:text-sm sm:font-semibold sm:whitespace-nowrap sm:border-b-2 sm:transition-colors ${active ? 'border-blue-700 text-blue-700' : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300'}`}
+                  >
+                    <span className="sm:hidden" aria-hidden="true">{tab.icon}</span>
+                    <span className="hidden sm:inline">{tab.label}</span>
                   </button>
                 );
               })}
@@ -3857,36 +3826,29 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
                   {hourlySaveStatus.kind !== 'idle' && (
                     <p className={`mt-1.5 text-[11px] font-semibold ${hourlySaveStatus.kind === 'exported' ? 'text-emerald-700' : hourlySaveStatus.kind === 'error' ? 'text-red-600' : 'text-slate-600'}`} role="status" aria-live="polite">{hourlySaveStatus.message}</p>
                   )}
-                  {pushStatus && pushStatus.state !== 'enabled' && (
+                  {pushStatus && (
+                    pushStatus.state === 'ios_needs_home_screen' ||
+                    pushStatus.state === 'denied' ||
+                    pushStatus.state === 'unsupported'
+                  ) && (
                     <p className="mt-1.5 text-[11px] font-medium text-amber-700" role="note">
                       {pushStatus.state === 'ios_needs_home_screen'
                         ? 'Notifications not enabled on this iPhone — Add to Home Screen first, then enable in Profile / Settings.'
                         : pushStatus.state === 'denied'
                         ? 'Notifications are blocked in your browser — unblock site notifications in browser settings to receive defect alerts.'
-                        : pushStatus.state === 'unsupported'
-                        ? 'Push notifications are not supported on this browser.'
-                        : 'Defect notifications are not enabled on this device — enable them from your Profile menu or Settings.'}
+                        : 'Push notifications are not supported on this browser.'}
                     </p>
                   )}
 
                   <div className="mt-2 pt-2 border-t border-slate-100">
-                    <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[11px] sm:text-xs font-bold text-slate-700">Time (7 AM - 7 AM) · Shift-wise Hourly Slots</span>
-                        <span className="inline-flex items-center rounded bg-blue-50 border border-blue-200 px-1.5 py-0.5 text-[10px] font-bold text-blue-700">
-                          {SHIFT_SPAN_LABEL[activeHourlyShift]}
-                        </span>
-                      </div>
-                      <span className="text-[11px] font-semibold text-blue-700">Selected: {slotTimelineItems.find((i) => i.key === effectiveHourlyHour)?.label ?? effectiveHourlyHour}</span>
-                    </div>
-                    <div className="flex overflow-x-auto gap-1.5 pb-0.5 [scrollbar-width:thin] [-webkit-overflow-scrolling:touch] sm:flex-wrap sm:overflow-visible">
+                    <div className="grid grid-cols-4 gap-1.5 pb-0.5 sm:flex sm:flex-wrap sm:gap-1.5 sm:overflow-visible [scrollbar-width:thin] [-webkit-overflow-scrolling:touch]">
                       {currentTimelineItems.map((item) => {
                         if (item.kind === 'gap') {
                           return (
                             <div
                               key={item.key}
                               title={`Job Changeover gap: ${item.durationLabel} (${hhmmToDisplayLabel(currentChangeover.endJobTime) ?? ''} → ${hhmmToDisplayLabel(currentChangeover.newJobStartTime) ?? ''})`}
-                              className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-dashed border-amber-400 bg-amber-50/90 px-2.5 text-[11px] font-bold text-amber-900 shadow-xs"
+                              className="inline-flex h-7 min-w-0 shrink-0 items-center gap-1.5 rounded-md border border-dashed border-amber-400 bg-amber-50/90 px-1.5 text-[11px] font-bold text-amber-900 shadow-xs sm:px-2.5"
                             >
                               <span className="inline-block h-1.5 w-1.5 rounded-full bg-amber-500" aria-hidden="true" />
                               <span>{item.label}</span>
@@ -3903,7 +3865,7 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
                             key={item.key}
                             type="button"
                             onClick={() => { setHourTouched(true); setActiveHourlyHour(item.key); setMachineViewHour(item.key); }}
-                            className={`h-7 px-2 rounded-md text-[11px] font-bold border transition-colors min-w-[58px] shrink-0 ${
+                            className={`h-7 px-1.5 sm:px-2 rounded-md text-[11px] font-bold border transition-colors min-w-0 sm:min-w-[58px] shrink-0 ${
                               active
                                 ? (isSplit ? 'bg-amber-500 text-white border-amber-600 shadow-sm ring-2 ring-amber-200' : 'bg-blue-700 text-white border-blue-700 shadow-sm')
                                 : (isSplit
@@ -3929,7 +3891,9 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
 
         <div
           className={`flex-1 min-h-0 p-1.5 sm:p-3 md:p-5 bg-slate-50/30 ${
-            (isHourlyHotEnd || activeTab === 'hot-end')
+            isHourlyHotEnd
+              ? 'overflow-visible flex flex-col md:overflow-hidden'
+              : activeTab === 'hot-end'
               ? 'overflow-hidden flex flex-col'
               : 'overflow-visible lg:overflow-auto'
           }`}
@@ -3982,8 +3946,8 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
           )}
           {activeTab === 'cold-end' && (<EmptyState title="Cold End Inspection" description="This view is reserved for cold end inspection records. Configure inspection checkpoints, defect logging, and review workflows here when the cold end module is defined." />)}
           {activeTab === 'hourly-hot-end' && (
-            <div className="grid grid-cols-1 grid-rows-[minmax(0,1fr)_auto] 2xl:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-rows-[minmax(0,1fr)] gap-3 min-h-0 min-w-0 flex-1 h-full overflow-hidden">
-              <div className="h-full min-w-0 min-h-0 flex flex-col overflow-hidden gap-2">
+            <div className="grid grid-cols-1 grid-rows-[auto_auto_auto] md:grid-rows-[minmax(0,1fr)_auto] 2xl:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-rows-[minmax(0,1fr)] gap-3 min-h-0 min-w-0 flex-1 md:h-full md:overflow-hidden">
+              <div className="min-w-0 min-h-0 flex flex-col gap-2 max-md:order-2 md:h-full md:overflow-hidden 2xl:col-start-1 2xl:row-start-1">
                 {hourlyDataLoading && (
                   <div className="shrink-0 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-800" role="status">
                     Loading saved inspection data...
@@ -4020,9 +3984,9 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
               </div>
 
               {/* Right panel: pinned job changeover + locked 24h summary across all 4 machines */}
-              <aside className="min-w-0 max-h-[38vh] 2xl:max-h-full overflow-y-auto self-start space-y-3 [scrollbar-width:thin]">
+              <aside className="contents min-w-0 [scrollbar-width:thin] md:block md:max-h-[38vh] md:overflow-y-auto md:self-start md:space-y-3 2xl:col-start-2 2xl:row-start-1 2xl:max-h-full">
                 {/* Job Changeover (per machine + date) directly above the locked defect summary */}
-                <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+                <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden max-md:order-first">
                   <div className="px-3.5 py-2.5 border-b border-slate-200 bg-gradient-to-b from-slate-50 to-white">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
@@ -4171,7 +4135,7 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+                <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden max-md:order-3">
                   <div className="px-3.5 py-3 border-b border-slate-200 bg-gradient-to-b from-slate-50 to-white">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">

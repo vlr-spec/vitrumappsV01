@@ -805,11 +805,108 @@ const errorMessageOf = (err: unknown, fallback: string): string =>
 
 const stripPcsFromSourceKey = (sourceKey: string): string | null => {
   const parts = sourceKey.split('|');
-  if (parts.length !== 10) return null;
-  return [
-    parts[0], parts[1], parts[2], parts[3], parts[4], parts[5],
-    parts[7], parts[8], parts[9],
-  ].join('|');
+  if (parts.length < 10) return null;
+  return [...parts.slice(0, 6), ...parts.slice(7)].join('|');
+};
+
+/**
+ * Reconcile persisted resorting logs with current 9-part detail rows:
+ * - Exact 9-part DB records always take precedence over legacy 8-part records.
+ * - A legacy 8-part record is only mapped to a 9-part sourceKey when
+ *   unambiguous AND no exact 9-part chain exists for that target key.
+ * - Deduplicates by (kind, resolved source_key, depth) so stale legacy rows
+ *   never overwrite newly saved values.
+ */
+const reconcileResortingRecords = (
+  records: ResortingLogRecord[],
+  details: ReadonlyArray<ResortingDetailRow>
+): ResortingLogRecord[] => {
+  const exactDetailKeys = new Set(details.map((d) => `${d.kind}|${d.sourceKey}`));
+  const detailsByLegacyKey = new Map<string, ResortingDetailRow[]>();
+  for (const detail of details) {
+    const legacy = stripPcsFromSourceKey(detail.sourceKey);
+    if (!legacy) continue;
+    const key = `${detail.kind}|${legacy}`;
+    const list = detailsByLegacyKey.get(key) ?? [];
+    list.push(detail);
+    detailsByLegacyKey.set(key, list);
+  }
+
+  const exactSavedKindKeys = new Set<string>();
+  const legacyDepthZeroByKindKey = new Map<string, ResortingLogRecord>();
+  for (const rec of records) {
+    const kindKey = `${rec.kind}|${rec.source_key}`;
+    if (exactDetailKeys.has(kindKey)) {
+      exactSavedKindKeys.add(kindKey);
+    } else if (rec.depth === 0) {
+      legacyDepthZeroByKindKey.set(kindKey, rec);
+    }
+  }
+
+  const resolved: ResortingLogRecord[] = [];
+  const seenDepthKeys = new Set<string>();
+
+  for (const rec of records) {
+    const kindKey = `${rec.kind}|${rec.source_key}`;
+    if (!exactDetailKeys.has(kindKey)) continue;
+    const depthKey = `${kindKey}|${rec.depth}`;
+    if (seenDepthKeys.has(depthKey)) continue;
+    seenDepthKeys.add(depthKey);
+    resolved.push({
+      ...rec,
+      resorting_date: normalizeIsoDate(rec.resorting_date) || asText(rec.resorting_date),
+    });
+  }
+
+  for (const rec of records) {
+    const kindKey = `${rec.kind}|${rec.source_key}`;
+    if (exactDetailKeys.has(kindKey)) continue;
+    const candidates = detailsByLegacyKey.get(kindKey);
+    let targetSourceKey = rec.source_key;
+    if (candidates && candidates.length > 0) {
+      if (candidates.length === 1) {
+        targetSourceKey = candidates[0].sourceKey;
+      } else {
+        const depthZero = legacyDepthZeroByKindKey.get(kindKey);
+        if (depthZero) {
+          const openingMatches = candidates.filter((c) => c.packs === depthZero.opening_packs);
+          if (openingMatches.length === 1) {
+            targetSourceKey = openingMatches[0].sourceKey;
+          }
+        }
+      }
+    }
+    const targetKindKey = `${rec.kind}|${targetSourceKey}`;
+    if (targetSourceKey !== rec.source_key && exactSavedKindKeys.has(targetKindKey)) {
+      continue;
+    }
+    const depthKey = `${targetKindKey}|${rec.depth}`;
+    if (seenDepthKeys.has(depthKey)) continue;
+    seenDepthKeys.add(depthKey);
+    resolved.push({
+      ...rec,
+      source_key: targetSourceKey,
+      resorting_date: normalizeIsoDate(rec.resorting_date) || asText(rec.resorting_date),
+    });
+  }
+
+  return resolved;
+};
+
+const shallowEqualRecord = (
+  a: Record<string, unknown> | undefined,
+  b: Record<string, unknown> | undefined
+): boolean => {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i += 1) {
+    const k = keysA[i];
+    if (a[k] !== b[k]) return false;
+  }
+  return true;
 };
 
 /** Entry date for the new Date column; blank when a legacy row has no date. */
@@ -1750,6 +1847,8 @@ const PRM_STYLES = `
 }
 `;
 
+const ResortingStyles = React.memo(() => <style>{PRM_STYLES}</style>);
+
 // ─── Aggregation helpers ────────────────────────────────────────────────────
 
 const bottleNameFor = (
@@ -2152,6 +2251,213 @@ const renderColumnHeader = (label: string): React.ReactNode => {
   );
 };
 
+interface DetailTableRowProps {
+  row: DisplayDetailRow;
+  matrixLabel: string;
+  showLot: boolean;
+  canEdit: boolean;
+  viewOnly: boolean;
+  isEdited: boolean;
+  okQty: number;
+  rejected: number;
+  balance: number;
+  pickedDate: string;
+  effectiveDate: string;
+  dateOpen: boolean;
+  dateDraft: DateDraft | null;
+  defectCategoryByName: Map<string, string>;
+  onProgressChange: (row: DisplayDetailRow, field: 'okQty' | 'rejected', value: string) => void;
+  onToggleDatePicker: (uiId: string, seedIso: string) => void;
+  onClearResortingDate: (uiId: string) => void;
+  onDateDraftChange: (draft: DateDraft) => void;
+  onPickResortingDate: (day: number) => void;
+  onCommitResortingDate: () => void;
+  onCloseDatePicker: () => void;
+}
+
+const DetailTableRow = React.memo<DetailTableRowProps>(({
+  row,
+  matrixLabel,
+  showLot,
+  canEdit,
+  viewOnly,
+  isEdited,
+  okQty,
+  rejected,
+  balance,
+  pickedDate,
+  effectiveDate,
+  dateOpen,
+  dateDraft,
+  defectCategoryByName,
+  onProgressChange,
+  onToggleDatePicker,
+  onClearResortingDate,
+  onDateDraftChange,
+  onPickResortingDate,
+  onCommitResortingDate,
+  onCloseDatePicker,
+}) => {
+  const active = row.packs > 0;
+  const dateArrow = row.isChild ? (
+    <CornerDownRight
+      size={10}
+      strokeWidth={2.5}
+      aria-hidden="true"
+      className="prm-date-arrow"
+    />
+  ) : null;
+  const resortingDateButton = (
+    <button
+      type="button"
+      data-prm-date-trigger
+      className="prm-date-value"
+      title="Select resorting date"
+      aria-label={`${matrixLabel} resorting date for ${row.bottleName}`}
+      onClick={() => onToggleDatePicker(row.uiId, effectiveDate)}
+    >
+      <span className="prm-date-text">
+        {dateArrow}
+        {formatEntryDate(effectiveDate)}
+      </span>
+      <CalendarDays size={14} />
+    </button>
+  );
+  const clearResortingDateButton = pickedDate ? (
+    <button
+      type="button"
+      className="prm-date-clear"
+      title="Clear resorting date"
+      aria-label="Clear resorting date"
+      onClick={() => onClearResortingDate(row.uiId)}
+    >
+      ×
+    </button>
+  ) : null;
+  return (
+    <tr
+      className={[
+        row.isChild ? 'prm-continuation-row' : '',
+        isEdited ? 'prm-row-edited' : '',
+      ].filter(Boolean).join(' ') || undefined}
+    >
+      <td className="text-center whitespace-nowrap">
+        {row.isChild ? '' : row.machineNo}
+      </td>
+      <td className="prm-name-cell">
+        {row.isChild ? '' : (
+          <>
+            <span>{row.bottleName}</span>
+            {jobIdForDisplay(row) && (
+              <span className="ml-1 text-[10px] font-medium text-slate-500">({jobIdForDisplay(row)})</span>
+            )}
+          </>
+        )}
+      </td>
+      <td className="prm-date-cell">
+        {!row.isChild && (
+          <span className="prm-production-date">{formatEntryDate(row.productionDate)}</span>
+        )}
+      </td>
+      <td>{!row.isChild && row.shift ? ROMAN_SHIFT[row.shift] || String(row.shift) : ''}</td>
+      {showLot && <td>{row.isChild ? '' : blankOr(row.lotNo)}</td>}
+      <td>{row.isChild ? '' : row.packType || '—'}</td>
+      <td>{!row.isChild && row.pcsPerPack > 0 ? row.pcsPerPack : ''}</td>
+      <td>{!row.isChild && row.packs > 0 ? row.packs : ''}</td>
+      <td>{!row.isChild && row.pcsPerPack > 0 && row.packs > 0 ? row.pcsPerPack * row.packs : ''}</td>
+      <td className="prm-reason-cell">
+        {!row.isChild && <DefectTags value={row.reason} categoryByName={defectCategoryByName} />}
+      </td>
+      <td>{row.isChild ? '' : row.cav}</td>
+      <td>{row.isChild ? '' : row.section}</td>
+      <td className="prm-resorting-date-cell">
+        {canEdit && active ? (
+          <>
+            <span className="prm-date-value-wrap">
+              {resortingDateButton}
+              {clearResortingDateButton}
+            </span>
+            {dateOpen && dateDraft && (
+              <InlineDatePicker
+                draft={dateDraft}
+                onChange={onDateDraftChange}
+                onPick={onPickResortingDate}
+                onCommit={onCommitResortingDate}
+                onClose={onCloseDatePicker}
+              />
+            )}
+          </>
+        ) : (
+          <span className="prm-date-text">
+            {dateArrow}
+            {formatEntryDate(effectiveDate)}
+          </span>
+        )}
+      </td>
+      <td className="prm-progress-cell">
+        {active ? (
+          viewOnly ? (
+            <span>{okQty}</span>
+          ) : (
+            <input
+              type="number" min={0} max={row.packs} step={1}
+              className="prm-grid-progress-input" readOnly={!canEdit}
+              value={okQty}
+              aria-label={`${matrixLabel} OK Packs for ${row.bottleName} on ${row.productionDate}`}
+              onChange={(e) => onProgressChange(row, 'okQty', e.target.value)}
+            />
+          )
+        ) : ''}
+      </td>
+      <td className="prm-progress-cell">
+        {active ? (
+          viewOnly ? (
+            <span>{rejected}</span>
+          ) : (
+            <input
+              type="number" min={0} max={row.packs} step={1}
+              className="prm-grid-progress-input" readOnly={!canEdit}
+              value={rejected}
+              aria-label={`${matrixLabel} Rejected Packs for ${row.bottleName} on ${row.productionDate}`}
+              onChange={(e) => onProgressChange(row, 'rejected', e.target.value)}
+            />
+          )
+        ) : ''}
+      </td>
+      <td>{active ? balance : ''}</td>
+      <td>{active && row.pcsPerPack > 0 ? balance * row.pcsPerPack : ''}</td>
+      <td className="prm-remarks-cell prm-name-cell">{row.notes}</td>
+    </tr>
+  );
+}, (prev, next) => (
+  (prev.row === next.row || (
+    prev.row.uiId === next.row.uiId
+    && prev.row.packs === next.row.packs
+    && prev.row.qty === next.row.qty
+    && prev.row.notes === next.row.notes
+  ))
+  && prev.matrixLabel === next.matrixLabel
+  && prev.showLot === next.showLot
+  && prev.canEdit === next.canEdit
+  && prev.viewOnly === next.viewOnly
+  && prev.isEdited === next.isEdited
+  && prev.okQty === next.okQty
+  && prev.rejected === next.rejected
+  && prev.balance === next.balance
+  && prev.pickedDate === next.pickedDate
+  && prev.effectiveDate === next.effectiveDate
+  && prev.dateOpen === next.dateOpen
+  && prev.dateDraft === next.dateDraft
+  && prev.defectCategoryByName === next.defectCategoryByName
+  && prev.onProgressChange === next.onProgressChange
+  && prev.onToggleDatePicker === next.onToggleDatePicker
+  && prev.onClearResortingDate === next.onClearResortingDate
+  && prev.onDateDraftChange === next.onDateDraftChange
+  && prev.onPickResortingDate === next.onPickResortingDate
+  && prev.onCommitResortingDate === next.onCommitResortingDate
+  && prev.onCloseDatePicker === next.onCloseDatePicker
+));
+
 /** Shared detail sheet for SQC, QC HOLD and NUMBERING selections. */
 const DetailTable: React.FC<{
   kind: ResortingKind;
@@ -2185,7 +2491,7 @@ const DetailTable: React.FC<{
   note?: string;
   /** Pending SQC/QC/Numbering rows default to yesterday when no resorting date is picked. */
   pendingDateDefault?: boolean;
-}> = ({
+}> = React.memo(({
   kind, matrixLabel, rows, allMachines,
   defectCategoryByName, canEdit, viewOnly = false, editedUiIds, progressFor, onProgressChange,
   resortingDateFor, datePickerOpenFor, onToggleDatePicker,
@@ -2196,22 +2502,27 @@ const DetailTable: React.FC<{
   const columns = kind === 'numbering' ? NUMBERING_TABLE_COLUMNS : DETAIL_TABLE_COLUMNS;
   const columnCount = columns.length;
   const showLot = kind !== 'numbering';
-  const nowrapHeaders = new Set([
+  const nowrapHeaders = useMemo(() => new Set([
     'MC No', 'Date', 'Shift', 'Lot',
     'Cartons', 'Bottles', 'Mould', 'Section', 'Resorting Date', 'OK Qty', 'Rejected', 'Balance',
-  ]);
+  ]), []);
   // Newest production dates first inside each machine block. The sort is stable,
   // so a linked continuation row stays under its parent when dates match.
-  const machineBlocks = groupByMachine
-    ? allMachines
-        .map((machineNo) => ({
-          machineNo,
-          rows: rows
-            .filter((row) => row.machineNo === machineNo)
-            .sort(compareDetailDisplayOrder),
-        }))
-        .filter((block) => block.rows.length > 0)
-    : [];
+  const machineBlocks = useMemo(() => (
+    groupByMachine
+      ? allMachines
+          .map((machineNo) => ({
+            machineNo,
+            rows: rows
+              .filter((row) => row.machineNo === machineNo)
+              .sort(compareDetailDisplayOrder),
+          }))
+          .filter((block) => block.rows.length > 0)
+      : []
+  ), [allMachines, groupByMachine, rows]);
+
+  const todayIso = todayIsoDate();
+  const yesterdayIso = shiftIsoByDays(todayIso, -1);
 
   const renderDetailRow = (row: DisplayDetailRow) => {
     const active = row.packs > 0;
@@ -2219,146 +2530,38 @@ const DetailTable: React.FC<{
       ? progressFor(row, row.packs)
       : { okQty: 0, rejected: 0, balance: 0 };
     const pickedDate = resortingDateFor(row.uiId);
-    // Pending SQC/QC/Numbering rows show yesterday until a date is picked/saved.
-    // Child balance rows still default to today; parents keep their entry date
-    // outside the Pending view.
     const effectiveDate = pickedDate
       || (row.isChild
-        ? todayIsoDate()
+        ? todayIso
         : pendingDateDefault
-          ? shiftIsoByDays(todayIsoDate(), -1)
+          ? yesterdayIso
           : row.productionDate);
     const dateOpen = datePickerOpenFor(row.uiId);
-    const dateArrow = row.isChild ? (
-      <CornerDownRight
-        size={10}
-        strokeWidth={2.5}
-        aria-hidden="true"
-        className="prm-date-arrow"
-      />
-    ) : null;
-    const resortingDateButton = (
-      <button
-        type="button"
-        data-prm-date-trigger
-        className="prm-date-value"
-        title="Select resorting date"
-        aria-label={`${matrixLabel} resorting date for ${row.bottleName}`}
-        onClick={() => onToggleDatePicker(row.uiId, effectiveDate)}
-      >
-        <span className="prm-date-text">
-          {dateArrow}
-          {formatEntryDate(effectiveDate)}
-        </span>
-        <CalendarDays size={14} />
-      </button>
-    );
-    const clearResortingDateButton = pickedDate ? (
-      <button
-        type="button"
-        className="prm-date-clear"
-        title="Clear resorting date"
-        aria-label="Clear resorting date"
-        onClick={() => onClearResortingDate(row.uiId)}
-      >
-        ×
-      </button>
-    ) : null;
     return (
-      <tr
+      <DetailTableRow
         key={row.uiId}
-        className={[
-          row.isChild ? 'prm-continuation-row' : '',
-          editedUiIds?.has(row.uiId) ? 'prm-row-edited' : '',
-        ].filter(Boolean).join(' ') || undefined}
-      >
-        <td className="text-center whitespace-nowrap">
-          {row.isChild ? '' : row.machineNo}
-        </td>
-        <td className="prm-name-cell">
-          {row.isChild ? '' : (
-            <>
-              <span>{row.bottleName}</span>
-              {jobIdForDisplay(row) && (
-                <span className="ml-1 text-[10px] font-medium text-slate-500">({jobIdForDisplay(row)})</span>
-              )}
-            </>
-          )}
-        </td>
-        <td className="prm-date-cell">
-          {!row.isChild && (
-            <span className="prm-production-date">{formatEntryDate(row.productionDate)}</span>
-          )}
-        </td>
-        <td>{!row.isChild && row.shift ? ROMAN_SHIFT[row.shift] || String(row.shift) : ''}</td>
-        {showLot && <td>{row.isChild ? '' : blankOr(row.lotNo)}</td>}
-        <td>{row.isChild ? '' : row.packType || '—'}</td>
-        <td>{!row.isChild && row.pcsPerPack > 0 ? row.pcsPerPack : ''}</td>
-        <td>{!row.isChild && row.packs > 0 ? row.packs : ''}</td>
-        <td>{!row.isChild && row.pcsPerPack > 0 && row.packs > 0 ? row.pcsPerPack * row.packs : ''}</td>
-        <td className="prm-reason-cell">
-          {!row.isChild && <DefectTags value={row.reason} categoryByName={defectCategoryByName} />}
-        </td>
-        <td>{row.isChild ? '' : row.cav}</td>
-        <td>{row.isChild ? '' : row.section}</td>
-        <td className="prm-resorting-date-cell">
-          {canEdit && active ? (
-            <>
-              <span className="prm-date-value-wrap">
-                {resortingDateButton}
-                {clearResortingDateButton}
-              </span>
-              {dateOpen && dateDraft && (
-                <InlineDatePicker
-                  draft={dateDraft}
-                  onChange={onDateDraftChange}
-                  onPick={onPickResortingDate}
-                  onCommit={onCommitResortingDate}
-                  onClose={onCloseDatePicker}
-                />
-              )}
-            </>
-          ) : (
-            <span className="prm-date-text">
-              {dateArrow}
-              {formatEntryDate(effectiveDate)}
-            </span>
-          )}
-        </td>
-        <td className="prm-progress-cell">
-          {active ? (
-            viewOnly ? (
-              <span>{progress.okQty}</span>
-            ) : (
-              <input
-                type="number" min={0} max={row.packs} step={1}
-                className="prm-grid-progress-input" readOnly={!canEdit}
-                value={progress.okQty}
-                aria-label={`${matrixLabel} OK Packs for ${row.bottleName} on ${row.productionDate}`}
-                onChange={(e) => onProgressChange(row, 'okQty', e.target.value)}
-              />
-            )
-          ) : ''}
-        </td>
-        <td className="prm-progress-cell">
-          {active ? (
-            viewOnly ? (
-              <span>{progress.rejected}</span>
-            ) : (
-              <input
-                type="number" min={0} max={row.packs} step={1}
-                className="prm-grid-progress-input" readOnly={!canEdit}
-                value={progress.rejected}
-                aria-label={`${matrixLabel} Rejected Packs for ${row.bottleName} on ${row.productionDate}`}
-                onChange={(e) => onProgressChange(row, 'rejected', e.target.value)}
-              />
-            )
-          ) : ''}
-        </td>
-        <td>{active ? progress.balance : ''}</td>
-        <td>{active && row.pcsPerPack > 0 ? progress.balance * row.pcsPerPack : ''}</td>
-        <td className="prm-remarks-cell prm-name-cell">{row.notes}</td>
-      </tr>
+        row={row}
+        matrixLabel={matrixLabel}
+        showLot={showLot}
+        canEdit={canEdit}
+        viewOnly={viewOnly}
+        isEdited={Boolean(editedUiIds?.has(row.uiId))}
+        okQty={progress.okQty}
+        rejected={progress.rejected}
+        balance={progress.balance}
+        pickedDate={pickedDate}
+        effectiveDate={effectiveDate}
+        dateOpen={dateOpen}
+        dateDraft={dateOpen ? dateDraft : null}
+        defectCategoryByName={defectCategoryByName}
+        onProgressChange={onProgressChange}
+        onToggleDatePicker={onToggleDatePicker}
+        onClearResortingDate={onClearResortingDate}
+        onDateDraftChange={onDateDraftChange}
+        onPickResortingDate={onPickResortingDate}
+        onCommitResortingDate={onCommitResortingDate}
+        onCloseDatePicker={onCloseDatePicker}
+      />
     );
   };
 
@@ -2412,7 +2615,7 @@ const DetailTable: React.FC<{
   </table>
   </div>
   );
-};
+});
 
 /**
  * Shared column layout for the PDI / Packing Conversion / Repacking / RFC input sheets. The final
@@ -2717,7 +2920,7 @@ const AllDataReadOnlySheet: React.FC<{
   emptyMessage: string;
   getContinuationRows?: (row: unknown) => InputContinuationRow[];
   renderExtraRows?: (row: unknown) => React.ReactNode;
-}> = ({ kind, title, columns, rows, emptyMessage, getContinuationRows, renderExtraRows }) => {
+}> = React.memo(({ kind, title, columns, rows, emptyMessage, getContinuationRows, renderExtraRows }) => {
   // The editable sheets reserve column 0 for the checkbox; read-only views omit it.
   const displayColumns = columns[0]?.checkbox ? columns.slice(1) : columns;
   return (
@@ -2764,7 +2967,7 @@ const AllDataReadOnlySheet: React.FC<{
       </div>
     </div>
   );
-};
+});
 
 /**
  * Searchable Bottle Name picker for the PDI / Packing Conversion / Repacking /
@@ -3034,7 +3237,13 @@ export const ResortingModule: React.FC = () => {
       return null;
     };
 
+    let rafId = 0;
+    let lastToolbarTop = -1;
+    let lastFilterTop = -1;
+    let lastStickyThTop = -1;
+
     const measure = () => {
+      rafId = 0;
       const scroller = findVerticalScroller(root);
       const appHeader = document.querySelector<HTMLElement>('.app-header, header');
       let toolbarTop = 0;
@@ -3059,44 +3268,57 @@ export const ResortingModule: React.FC = () => {
       const secondary = root.querySelector<HTMLElement>('.prm-filter-bar, .prm-qaf10-bar');
       const secondaryHeight = secondary ? Math.floor(secondary.getBoundingClientRect().height) : 0;
       const filterTop = toolbarTop + toolbarHeight;
-      // On <=1024px report/input tables scroll inside .prm-table-scroll (max-height + overflow-y auto),
-      // so sticky th offsets must be relative to that container, not the page.
       const useContainerSticky = typeof window !== 'undefined' && window.innerWidth <= 1024;
       const stickyThTop = useContainerSticky ? 0 : filterTop + secondaryHeight;
 
-      root.style.setProperty('--prm-toolbar-top', `${toolbarTop}px`);
-      root.style.setProperty('--prm-filter-top', `${filterTop}px`);
-      root.style.setProperty('--prm-sticky-th-top', `${stickyThTop}px`);
+      if (toolbarTop !== lastToolbarTop) {
+        lastToolbarTop = toolbarTop;
+        root.style.setProperty('--prm-toolbar-top', `${toolbarTop}px`);
+      }
+      if (filterTop !== lastFilterTop) {
+        lastFilterTop = filterTop;
+        root.style.setProperty('--prm-filter-top', `${filterTop}px`);
+      }
+      if (stickyThTop !== lastStickyThTop) {
+        lastStickyThTop = stickyThTop;
+        root.style.setProperty('--prm-sticky-th-top', `${stickyThTop}px`);
+      }
 
-      // Stack multi-row report headers: each thead row starts where the
-      // previous one ends, so sticky title / group / column rows never overlap
-      // (flooring avoids sub-pixel slivers where rows would peek through).
       root
         .querySelectorAll<HTMLElement>('.prm-grid thead, .prm-num-grid thead, .prm-qaf10-grid thead')
         .forEach((thead) => {
           let offset = stickyThTop;
           thead.querySelectorAll<HTMLElement>('tr').forEach((row) => {
-            row.style.setProperty('--prm-th-top', `${Math.floor(offset)}px`);
+            const nextTop = `${Math.floor(offset)}px`;
+            if (row.style.getPropertyValue('--prm-th-top') !== nextTop) {
+              row.style.setProperty('--prm-th-top', nextTop);
+            }
             offset += row.getBoundingClientRect().height;
           });
         });
     };
 
+    const scheduleMeasure = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(measure);
+    };
+
     measure();
     const appHeader = document.querySelector<HTMLElement>('.app-header, header');
     const secondary = root.querySelector<HTMLElement>('.prm-filter-bar, .prm-qaf10-bar');
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleMeasure);
     if (observer) {
       if (appHeader) observer.observe(appHeader);
       observer.observe(toolbar);
       if (secondary) observer.observe(secondary);
     }
-    window.addEventListener('resize', measure);
-    window.addEventListener('orientationchange', measure);
+    window.addEventListener('resize', scheduleMeasure);
+    window.addEventListener('orientationchange', scheduleMeasure);
     return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
       observer?.disconnect();
-      window.removeEventListener('resize', measure);
-      window.removeEventListener('orientationchange', measure);
+      window.removeEventListener('resize', scheduleMeasure);
+      window.removeEventListener('orientationchange', scheduleMeasure);
     };
   }, [selectedLog.kind, reportSubTab, statusFilter, loading, completedPage, allDataLoaded]);
   // Any filter, search or tab change returns the Completed/All Data table to page 1.
@@ -3195,12 +3417,28 @@ export const ResortingModule: React.FC = () => {
     };
   }, [refreshKey]);
 
-  // The report is date-independent: one combined fetch returns every saved
-  // numbering and SQC / QC HOLD entry on every date. The Status Filter is the
-  // only visibility control here.
+  // Core load: SQC / QC HOLD / Numbering + saved resorting logs load immediately.
+  // Secondary input tabs (PDI, Packing Conversion, Repacking, Returned Stock)
+  // are fetched lazily on first visit to avoid blocking initial mount.
   const hydratedRowBottleIdsRef = useRef<Map<string, number>>(new Map());
+  const [secondaryLoading, setSecondaryLoading] = useState(false);
+  const [secondaryLoadError, setSecondaryLoadError] = useState('');
+  const loadedSecondaryTabsRef = useRef<Set<InputSheetKind>>(new Set());
+  const inFlightSecondaryTabsRef = useRef<Set<InputSheetKind>>(new Set());
+  const secondaryErrorsRef = useRef<Partial<Record<InputSheetKind, string>>>({});
+  const dirtyInputKindsRef = useRef<Set<InputSheetKind>>(new Set());
+  const bottleContextRef = useRef<{ bottles: typeof bottles; bottleNames: BottleNameItem[] }>({
+    bottles,
+    bottleNames,
+  });
+  bottleContextRef.current = { bottles, bottleNames };
+
   useEffect(() => {
     let active = true;
+    loadedSecondaryTabsRef.current.clear();
+    inFlightSecondaryTabsRef.current.clear();
+    secondaryErrorsRef.current = {};
+    setSecondaryLoadError('');
     setLoading(true);
     setLoadError('');
     setAllDataLoaded(false);
@@ -3208,21 +3446,9 @@ export const ResortingModule: React.FC = () => {
     Promise.allSettled([
       repackingRepository.getAllRepackingData(),
       repackingRepository.getResortingLogs(),
-      repackingRepository.getPackingConversions({ status: 'all', page_size: 500 }),
-      repackingRepository.getReturnedStock({ status: 'all', page_size: 2000 }),
-      repackingRepository.getPdiRecords({ status: 'all', page_size: 2000 }),
-      repackingRepository.getRepackingEntries(),
-    ]).then((results) => {
+    ]).then(([repackingRes, logsRes]) => {
       if (!active) return;
-
-      const [repackingRes, logsRes, packingConvResult, returnedStockResult, pdiResult, entriesResult] = results;
       const loadErrors: string[] = [];
-
-      const bottleNameMap = new Map<string, string>();
-      for (const b of bottles) {
-        const id = asText(b.id);
-        if (id) bottleNameMap.set(id, asText(b.name));
-      }
 
       if (repackingRes.status === 'fulfilled') {
         const sqcList = asArray<RepackingSqcQcHoldEntry>(repackingRes.value?.sqc);
@@ -3231,9 +3457,6 @@ export const ResortingModule: React.FC = () => {
         setEntries(sqcList);
         setNumberingEntries(numberingList);
         setBottleNames(nextBottles);
-        for (const b of nextBottles) {
-          bottleNameMap.set(String(b.bottle_id), asText(b.bottle_name));
-        }
       } else {
         console.error('Failed to load SQC / QC HOLD / Numbering data:', repackingRes.reason);
         setEntries([]);
@@ -3257,124 +3480,6 @@ export const ResortingModule: React.FC = () => {
         loadErrors.push(`Resorting logs: ${errorMessageOf(logsRes.reason, 'Request failed')}`);
       }
 
-      const nextRowBottleIds = new Map<string, number>();
-
-      if (packingConvResult.status === 'fulfilled') {
-        const items = asArray<PackingConversionRecord>(packingConvResult.value);
-        for (const rec of items) {
-          if (rec.bottle_id != null) nextRowBottleIds.set(`rpk-db-${rec.id}`, Number(rec.bottle_id));
-        }
-        const hydrated = hydratePackingConversions(items, bottleNameMap);
-        setPackingConversionRows(hydrated.rows);
-        setPackingSplitRows(hydrated.splits);
-        setPackingAutoById({});
-        setInputBaselines((prev) => ({
-          ...prev,
-          packingConversion: {
-            rows: JSON.stringify(hydrated.rows),
-            continuation: '',
-            extras: JSON.stringify({ splits: hydrated.splits, auto: {} }),
-          },
-        }));
-      } else {
-        console.error('Failed to load packing conversions:', packingConvResult.reason);
-        loadErrors.push(`Packing Conversion: ${errorMessageOf(packingConvResult.reason, 'Request failed')}`);
-      }
-
-      let hydratedRfc: { rows: RfcRow[]; continuations: Record<string, InputContinuationState> } | null = null;
-      if (returnedStockResult.status === 'fulfilled') {
-        const items = asArray<ReturnedStockRecord>(returnedStockResult.value);
-        for (const rec of items) {
-          if (rec.bottle_id != null) nextRowBottleIds.set(`rfc-db-${rec.id}`, Number(rec.bottle_id));
-        }
-        hydratedRfc = hydrateReturnedStock(items, bottleNameMap);
-        setRfcRows(hydratedRfc.rows);
-      } else {
-        console.error('Failed to load returned stock:', returnedStockResult.reason);
-        loadErrors.push(`Returned Stock: ${errorMessageOf(returnedStockResult.reason, 'Request failed')}`);
-      }
-
-      let hydratedPdi: { rows: PdiRow[]; continuations: Record<string, InputContinuationState> } | null = null;
-      if (pdiResult.status === 'fulfilled') {
-        const items = asArray<PdiRecord>(pdiResult.value);
-        for (const rec of items) {
-          if (rec.bottle_id != null) nextRowBottleIds.set(`pdi-db-${rec.id}`, Number(rec.bottle_id));
-        }
-        hydratedPdi = hydratePdiRows(items, bottleNameMap);
-        setPdiRows(hydratedPdi.rows);
-      } else {
-        console.error('Failed to load PDI records:', pdiResult.reason);
-        loadErrors.push(`PDI: ${errorMessageOf(pdiResult.reason, 'Request failed')}`);
-      }
-
-      let hydratedRepacking: { rows: RepackingRow[]; continuations: Record<string, InputContinuationState> } | null = null;
-      if (entriesResult.status === 'fulfilled') {
-        const items = asArray<RepackingEntryRecord>(entriesResult.value);
-        for (const rec of items) {
-          if (rec.bottle_id != null) nextRowBottleIds.set(`rep-db-${rec.id}`, Number(rec.bottle_id));
-        }
-        hydratedRepacking = hydrateRepackingRows(items, bottleNameMap);
-        setRepackingRows(hydratedRepacking.rows);
-      } else {
-        console.error('Failed to load repacking entries:', entriesResult.reason);
-        loadErrors.push(`Repacking: ${errorMessageOf(entriesResult.reason, 'Request failed')}`);
-      }
-
-      for (const [rowId, bottleId] of nextRowBottleIds) {
-        hydratedRowBottleIdsRef.current.set(rowId, bottleId);
-      }
-
-      if (hydratedRfc || hydratedPdi || hydratedRepacking) {
-        setInputContinuationById((prev) => {
-          const next = { ...prev };
-          const stripPrefix = (prefix: string) => {
-            for (const key of Object.keys(next)) {
-              if (key.startsWith(prefix)) delete next[key];
-            }
-          };
-          if (hydratedRfc) {
-            stripPrefix(INPUT_SHEET_ID_PREFIX.rfc);
-            Object.assign(next, hydratedRfc.continuations);
-          }
-          if (hydratedPdi) {
-            stripPrefix(INPUT_SHEET_ID_PREFIX.pdi);
-            Object.assign(next, hydratedPdi.continuations);
-          }
-          if (hydratedRepacking) {
-            stripPrefix(INPUT_SHEET_ID_PREFIX.repacking);
-            Object.assign(next, hydratedRepacking.continuations);
-          }
-          return next;
-        });
-        setInputBaselines((prev) => ({
-          ...prev,
-          ...(hydratedRfc
-            ? {
-                rfc: {
-                  rows: JSON.stringify(hydratedRfc.rows),
-                  continuation: continuationSnapshot(hydratedRfc.continuations, 'rfc'),
-                },
-              }
-            : {}),
-          ...(hydratedPdi
-            ? {
-                pdi: {
-                  rows: JSON.stringify(hydratedPdi.rows),
-                  continuation: continuationSnapshot(hydratedPdi.continuations, 'pdi'),
-                },
-              }
-            : {}),
-          ...(hydratedRepacking
-            ? {
-                repacking: {
-                  rows: JSON.stringify(hydratedRepacking.rows),
-                  continuation: continuationSnapshot(hydratedRepacking.continuations, 'repacking'),
-                },
-              }
-            : {}),
-        }));
-      }
-
       if (loadErrors.length > 0) {
         setLoadError(`Could not load resorting data: ${loadErrors.join(' | ')}`);
       }
@@ -3387,6 +3492,191 @@ export const ResortingModule: React.FC = () => {
       active = false;
     };
   }, [refreshKey]);
+
+  useEffect(() => {
+    const needed: InputSheetKind[] =
+      selectedLog.kind === 'pdi' || selectedLog.kind === 'report'
+        ? ['pdi']
+        : selectedLog.kind === 'packingConversion'
+          ? ['packingConversion']
+          : selectedLog.kind === 'repacking'
+            ? ['repacking']
+            : selectedLog.kind === 'rfc'
+              ? ['rfc']
+              : [];
+
+    const updateActiveSecondaryError = () => {
+      const messages = needed
+        .map((tab) => secondaryErrorsRef.current[tab])
+        .filter((msg): msg is string => Boolean(msg));
+      setSecondaryLoadError(messages.length > 0 ? `Could not load tab data: ${messages.join(' | ')}` : '');
+    };
+
+    const toFetch = needed.filter(
+      (tab) => !loadedSecondaryTabsRef.current.has(tab) && !inFlightSecondaryTabsRef.current.has(tab)
+    );
+    if (toFetch.length === 0) {
+      updateActiveSecondaryError();
+      return;
+    }
+
+    let active = true;
+    for (const tab of toFetch) inFlightSecondaryTabsRef.current.add(tab);
+    setSecondaryLoading(true);
+    setSecondaryLoadError('');
+
+    const buildBottleNameMap = () => {
+      const map = new Map<string, string>();
+      for (const b of bottleContextRef.current.bottles) {
+        const id = asText(b.id);
+        if (id) map.set(id, asText(b.name));
+      }
+      for (const b of bottleContextRef.current.bottleNames) {
+        map.set(String(b.bottle_id), asText(b.bottle_name));
+      }
+      return map;
+    };
+
+    Promise.allSettled(
+      toFetch.map(async (tab) => {
+        if (tab === 'packingConversion') {
+          return { tab, data: await repackingRepository.getPackingConversions({ status: 'all', page_size: 500 }) };
+        }
+        if (tab === 'rfc') {
+          return { tab, data: await repackingRepository.getReturnedStock({ status: 'all', page_size: 2000 }) };
+        }
+        if (tab === 'pdi') {
+          return { tab, data: await repackingRepository.getPdiRecords({ status: 'all', page_size: 2000 }) };
+        }
+        return { tab, data: await repackingRepository.getRepackingEntries() };
+      })
+    ).then((results) => {
+      if (!active) return;
+      const bottleNameMap = buildBottleNameMap();
+      const nextRowBottleIds = new Map<string, number>();
+
+      results.forEach((result, idx) => {
+        const tab = toFetch[idx];
+        inFlightSecondaryTabsRef.current.delete(tab);
+        if (result.status !== 'fulfilled') {
+          console.error(`Failed to load ${tab} records:`, result.reason);
+          const labelMap: Record<InputSheetKind, string> = {
+            pdi: 'PDI',
+            packingConversion: 'Packing Conversion',
+            repacking: 'Repacking',
+            rfc: 'Returned Stock',
+          };
+          secondaryErrorsRef.current[tab] = `${labelMap[tab]}: ${errorMessageOf(result.reason, 'Request failed')}`;
+          return;
+        }
+        delete secondaryErrorsRef.current[tab];
+        loadedSecondaryTabsRef.current.add(tab);
+
+        if (dirtyInputKindsRef.current.has(tab)) return;
+
+        if (tab === 'packingConversion') {
+          const items = asArray<PackingConversionRecord>(result.value.data);
+          for (const rec of items) {
+            if (rec.bottle_id != null) nextRowBottleIds.set(`rpk-db-${rec.id}`, Number(rec.bottle_id));
+          }
+          const hydrated = hydratePackingConversions(items, bottleNameMap);
+          setPackingConversionRows(hydrated.rows);
+          setPackingSplitRows(hydrated.splits);
+          setPackingAutoById({});
+          setInputBaselines((prev) => ({
+            ...prev,
+            packingConversion: {
+              rows: JSON.stringify(hydrated.rows),
+              continuation: '',
+              extras: JSON.stringify({ splits: hydrated.splits, auto: {} }),
+            },
+          }));
+          return;
+        }
+
+        if (tab === 'rfc') {
+          const items = asArray<ReturnedStockRecord>(result.value.data);
+          for (const rec of items) {
+            if (rec.bottle_id != null) nextRowBottleIds.set(`rfc-db-${rec.id}`, Number(rec.bottle_id));
+          }
+          const hydratedRfc = hydrateReturnedStock(items, bottleNameMap);
+          setRfcRows(hydratedRfc.rows);
+          setInputContinuationById((prev) => {
+            const next = { ...prev };
+            for (const key of Object.keys(next)) {
+              if (key.startsWith(INPUT_SHEET_ID_PREFIX.rfc)) delete next[key];
+            }
+            return Object.assign(next, hydratedRfc.continuations);
+          });
+          setInputBaselines((prev) => ({
+            ...prev,
+            rfc: {
+              rows: JSON.stringify(hydratedRfc.rows),
+              continuation: continuationSnapshot(hydratedRfc.continuations, 'rfc'),
+            },
+          }));
+          return;
+        }
+
+        if (tab === 'pdi') {
+          const items = asArray<PdiRecord>(result.value.data);
+          for (const rec of items) {
+            if (rec.bottle_id != null) nextRowBottleIds.set(`pdi-db-${rec.id}`, Number(rec.bottle_id));
+          }
+          const hydratedPdi = hydratePdiRows(items, bottleNameMap);
+          setPdiRows(hydratedPdi.rows);
+          setInputContinuationById((prev) => {
+            const next = { ...prev };
+            for (const key of Object.keys(next)) {
+              if (key.startsWith(INPUT_SHEET_ID_PREFIX.pdi)) delete next[key];
+            }
+            return Object.assign(next, hydratedPdi.continuations);
+          });
+          setInputBaselines((prev) => ({
+            ...prev,
+            pdi: {
+              rows: JSON.stringify(hydratedPdi.rows),
+              continuation: continuationSnapshot(hydratedPdi.continuations, 'pdi'),
+            },
+          }));
+          return;
+        }
+
+        const items = asArray<RepackingEntryRecord>(result.value.data);
+        for (const rec of items) {
+          if (rec.bottle_id != null) nextRowBottleIds.set(`rep-db-${rec.id}`, Number(rec.bottle_id));
+        }
+        const hydratedRepacking = hydrateRepackingRows(items, bottleNameMap);
+        setRepackingRows(hydratedRepacking.rows);
+        setInputContinuationById((prev) => {
+          const next = { ...prev };
+          for (const key of Object.keys(next)) {
+            if (key.startsWith(INPUT_SHEET_ID_PREFIX.repacking)) delete next[key];
+          }
+          return Object.assign(next, hydratedRepacking.continuations);
+        });
+        setInputBaselines((prev) => ({
+          ...prev,
+          repacking: {
+            rows: JSON.stringify(hydratedRepacking.rows),
+            continuation: continuationSnapshot(hydratedRepacking.continuations, 'repacking'),
+          },
+        }));
+      });
+
+      for (const [rowId, bottleId] of nextRowBottleIds) {
+        hydratedRowBottleIdsRef.current.set(rowId, bottleId);
+      }
+
+      updateActiveSecondaryError();
+      setSecondaryLoading(false);
+    });
+
+    return () => {
+      active = false;
+      for (const tab of toFetch) inFlightSecondaryTabsRef.current.delete(tab);
+    };
+  }, [selectedLog.kind, refreshKey]);
 
   // Same bottle-name sources the Quality Module uses for the JOB NAME column.
   const bottleLookup = useMemo(() => {
@@ -3826,32 +4116,16 @@ export const ResortingModule: React.FC = () => {
     repacking: { rows: JSON.stringify(repackingRows), continuation: continuationSnapshot(inputContinuationById, 'repacking') },
     rfc: { rows: JSON.stringify(rfcRows), continuation: continuationSnapshot(inputContinuationById, 'rfc') },
   }));
-  const dirtyInputKinds = useMemo(() => {
-    const next = new Set<InputSheetKind>();
-    const changed = (kind: InputSheetKind, rows: unknown): boolean => {
-      const baseline = inputBaselines[kind];
-      const rowsChanged = JSON.stringify(rows) !== baseline.rows;
-      if (kind === 'packingConversion') {
-        return rowsChanged || packingExtrasSnapshot() !== (baseline.extras ?? '');
-      }
-      return rowsChanged || continuationSnapshot(inputContinuationById, kind) !== baseline.continuation;
-    };
-    if (changed('pdi', pdiRows)) next.add('pdi');
-    if (changed('packingConversion', packingConversionRows)) next.add('packingConversion');
-    if (changed('repacking', repackingRows)) next.add('repacking');
-    if (changed('rfc', rfcRows)) next.add('rfc');
-    return next;
-  }, [inputBaselines, inputContinuationById, packingConversionRows, packingSplitRows, packingAutoById, pdiRows, repackingRows, rfcRows]);
-  /** Baseline row snapshots keyed by row id, so one edited row can be tinted. */
+  /** Baseline row objects keyed by row id, parsed once per baseline change. */
   const inputRowBaselineMaps = useMemo(() => {
     const build = (kind: InputSheetKind) => {
-      const map = new Map<string, string>();
+      const map = new Map<string, Record<string, unknown>>();
       try {
         const parsed: unknown = JSON.parse(inputBaselines[kind].rows);
         if (Array.isArray(parsed)) {
           for (const row of parsed) {
             if (row && typeof row === 'object' && typeof (row as { id?: unknown }).id === 'string') {
-              map.set((row as { id: string }).id, JSON.stringify(row));
+              map.set((row as { id: string }).id, row as Record<string, unknown>);
             }
           }
         }
@@ -3867,16 +4141,16 @@ export const ResortingModule: React.FC = () => {
       rfc: build('rfc'),
     };
   }, [inputBaselines]);
-  /** Baseline continuation snapshots keyed by `${row.id}#${depth}`. */
+  /** Baseline continuation objects keyed by `${row.id}#${depth}`. */
   const inputContinuationBaselineMaps = useMemo(() => {
     const build = (kind: InputSheetKind) => {
-      const map = new Map<string, string>();
+      const map = new Map<string, Record<string, unknown>>();
       try {
         const parsed: unknown = JSON.parse(inputBaselines[kind].continuation);
         if (Array.isArray(parsed)) {
           for (const entry of parsed) {
-            if (Array.isArray(entry) && typeof entry[0] === 'string') {
-              map.set(entry[0], JSON.stringify(entry[1]));
+            if (Array.isArray(entry) && typeof entry[0] === 'string' && entry[1] && typeof entry[1] === 'object') {
+              map.set(entry[0], entry[1] as Record<string, unknown>);
             }
           }
         }
@@ -3892,44 +4166,139 @@ export const ResortingModule: React.FC = () => {
       rfc: build('rfc'),
     };
   }, [inputBaselines]);
-  /** Baseline snapshots for Packing Conversion manual splits and auto legs. */
+  /** Baseline objects for Packing Conversion manual splits and auto legs. */
   const packingBaselineExtras = useMemo(() => {
-    const splitMap = new Map<string, string>();
-    const autoMap = new Map<string, string>();
+    const splitMap = new Map<string, Record<string, unknown>>();
+    const autoMap = new Map<string, Record<string, unknown>>();
     try {
       const parsed = JSON.parse(inputBaselines.packingConversion.extras ?? '{}') as {
         splits?: Record<string, PackingSplitRow[]>;
         auto?: Record<string, PackingAutoLegState>;
       };
       for (const list of Object.values(parsed.splits ?? {})) {
-        for (const split of list) splitMap.set(split.id, JSON.stringify(split));
+        for (const split of list) splitMap.set(split.id, split as unknown as Record<string, unknown>);
       }
       for (const [key, state] of Object.entries(parsed.auto ?? {})) {
-        autoMap.set(key, JSON.stringify(state));
+        autoMap.set(key, state as unknown as Record<string, unknown>);
       }
     } catch {
       // A malformed snapshot simply means nothing is highlighted.
     }
     return { splitMap, autoMap };
   }, [inputBaselines]);
+
+  const editedInputRowIdsByKind = useMemo(() => {
+    const buildSet = (kind: InputSheetKind, rows: ReadonlyArray<{ id: string }>) => {
+      const base = inputRowBaselineMaps[kind];
+      const set = new Set<string>();
+      for (const row of rows) {
+        if (!shallowEqualRecord(base.get(row.id), row as unknown as Record<string, unknown>)) {
+          set.add(row.id);
+        }
+      }
+      return set;
+    };
+    return {
+      pdi: buildSet('pdi', pdiRows),
+      packingConversion: buildSet('packingConversion', packingConversionRows),
+      repacking: buildSet('repacking', repackingRows),
+      rfc: buildSet('rfc', rfcRows),
+    };
+  }, [inputRowBaselineMaps, packingConversionRows, pdiRows, repackingRows, rfcRows]);
+
+  const editedContinuationKeysByKind = useMemo(() => {
+    const buildSet = (kind: InputSheetKind) => {
+      const base = inputContinuationBaselineMaps[kind];
+      const prefix = INPUT_SHEET_ID_PREFIX[kind];
+      const set = new Set<string>();
+      for (const [key, state] of Object.entries(inputContinuationById)) {
+        if (!key.startsWith(prefix)) continue;
+        if (!shallowEqualRecord(base.get(key), state as unknown as Record<string, unknown>)) {
+          set.add(key);
+        }
+      }
+      for (const key of base.keys()) {
+        if (!(key in inputContinuationById)) set.add(key);
+      }
+      return set;
+    };
+    return {
+      pdi: buildSet('pdi'),
+      packingConversion: buildSet('packingConversion'),
+      repacking: buildSet('repacking'),
+      rfc: buildSet('rfc'),
+    };
+  }, [inputContinuationBaselineMaps, inputContinuationById]);
+
+  const editedPackingExtras = useMemo(() => {
+    const splitIds = new Set<string>();
+    const autoKeys = new Set<string>();
+    let totalSplits = 0;
+    for (const list of Object.values(packingSplitRows)) {
+      for (const split of list) {
+        totalSplits += 1;
+        if (!shallowEqualRecord(packingBaselineExtras.splitMap.get(split.id), split as unknown as Record<string, unknown>)) {
+          splitIds.add(split.id);
+        }
+      }
+    }
+    const hasDeletedSplit = totalSplits !== packingBaselineExtras.splitMap.size;
+    for (const [key, state] of Object.entries(packingAutoById)) {
+      if (!shallowEqualRecord(packingBaselineExtras.autoMap.get(key), state as unknown as Record<string, unknown>)) {
+        autoKeys.add(key);
+      }
+    }
+    for (const key of packingBaselineExtras.autoMap.keys()) {
+      if (!(key in packingAutoById)) autoKeys.add(key);
+    }
+    return { splitIds, autoKeys, hasChanges: splitIds.size > 0 || hasDeletedSplit || autoKeys.size > 0 };
+  }, [packingAutoById, packingBaselineExtras, packingSplitRows]);
+
+  const dirtyInputKinds = useMemo(() => {
+    const next = new Set<InputSheetKind>();
+    if (
+      pdiRows.length !== inputRowBaselineMaps.pdi.size
+      || editedInputRowIdsByKind.pdi.size > 0
+      || editedContinuationKeysByKind.pdi.size > 0
+    ) next.add('pdi');
+    if (
+      packingConversionRows.length !== inputRowBaselineMaps.packingConversion.size
+      || editedInputRowIdsByKind.packingConversion.size > 0
+      || editedPackingExtras.hasChanges
+    ) next.add('packingConversion');
+    if (
+      repackingRows.length !== inputRowBaselineMaps.repacking.size
+      || editedInputRowIdsByKind.repacking.size > 0
+      || editedContinuationKeysByKind.repacking.size > 0
+    ) next.add('repacking');
+    if (
+      rfcRows.length !== inputRowBaselineMaps.rfc.size
+      || editedInputRowIdsByKind.rfc.size > 0
+      || editedContinuationKeysByKind.rfc.size > 0
+    ) next.add('rfc');
+    dirtyInputKindsRef.current = next;
+    return next;
+  }, [
+    editedContinuationKeysByKind,
+    editedInputRowIdsByKind,
+    editedPackingExtras.hasChanges,
+    inputRowBaselineMaps,
+    packingConversionRows.length,
+    pdiRows.length,
+    repackingRows.length,
+    rfcRows.length,
+  ]);
+
   const packingSplitIsEdited = (split: PackingSplitRow): boolean =>
-    packingBaselineExtras.splitMap.get(split.id) !== JSON.stringify(split);
-  const packingAutoIsEdited = (key: string): boolean => {
-    const state = packingAutoById[key];
-    const saved = packingBaselineExtras.autoMap.get(key);
-    if (!state) return saved !== undefined;
-    return saved !== JSON.stringify(state);
-  };
+    editedPackingExtras.splitIds.has(split.id);
+  const packingAutoIsEdited = (key: string): boolean =>
+    editedPackingExtras.autoKeys.has(key);
   /** True when a local input row differs from the last Save / Refresh copy. */
   const inputRowIsEdited = (kind: InputSheetKind, row: { id: string }): boolean =>
-    inputRowBaselineMaps[kind].get(row.id) !== JSON.stringify(row);
+    editedInputRowIdsByKind[kind].has(row.id);
   /** True when one continuation row differs from (or was removed since) its saved copy. */
-  const inputContinuationIsEdited = (kind: InputSheetKind, key: string): boolean => {
-    const state = inputContinuationById[key];
-    const saved = inputContinuationBaselineMaps[kind].get(key);
-    if (!state) return saved !== undefined;
-    return saved !== JSON.stringify(state);
-  };
+  const inputContinuationIsEdited = (kind: InputSheetKind, key: string): boolean =>
+    editedContinuationKeysByKind[kind].has(key);
   const batchLookup = useMemo(() => {
     const map = new Map<string, { bottleName: string; packSize: string; packType: string; bottles: string }>();
     const add = (jobId: unknown, bottleName: unknown, packSize: unknown, packType: unknown, bottles: unknown) => {
@@ -4057,8 +4426,7 @@ export const ResortingModule: React.FC = () => {
     };
   };
 
-  /** Builds the visible continuation chain for one local input row. */
-  const buildInputContinuationChain = (
+  const computeInputContinuationChain = useCallback((
     parentId: string,
     totalCartons: number,
     parentOk: string,
@@ -4091,7 +4459,36 @@ export const ResortingModule: React.FC = () => {
       opening = balance;
     }
     return rows;
-  };
+  }, [inputContinuationById]);
+
+  const inputContinuationChainByRowId = useMemo(() => {
+    const map = new Map<string, { sig: string; chain: InputContinuationRow[] }>();
+    const addRows = (rows: ReadonlyArray<{ id: string; cartons: string; okQty: string; rejected: string }>) => {
+      for (const r of rows) {
+        const total = asNum(r.cartons);
+        const chain = computeInputContinuationChain(r.id, total, r.okQty, r.rejected);
+        map.set(r.id, { sig: `${total}|${r.okQty}|${r.rejected}`, chain });
+      }
+    };
+    addRows(pdiRows);
+    addRows(repackingRows);
+    addRows(rfcRows);
+    return map;
+  }, [computeInputContinuationChain, pdiRows, repackingRows, rfcRows]);
+
+  /** Builds (or returns cached) visible continuation chain for one local input row. */
+  const buildInputContinuationChain = useCallback((
+    parentId: string,
+    totalCartons: number,
+    parentOk: string,
+    parentRejected: string
+  ): InputContinuationRow[] => {
+    const cached = inputContinuationChainByRowId.get(parentId);
+    if (cached && cached.sig === `${totalCartons}|${parentOk}|${parentRejected}`) {
+      return cached.chain;
+    }
+    return computeInputContinuationChain(parentId, totalCartons, parentOk, parentRejected);
+  }, [computeInputContinuationChain, inputContinuationChainByRowId]);
 
   const removeInputContinuations = (parentId: string) => {
     setInputContinuationById((prev) => {
@@ -4232,7 +4629,7 @@ export const ResortingModule: React.FC = () => {
     remark: '',
   });
 
-  const buildPackingChain = (parent: PackingConversionRow): PackingChain => {
+  const computePackingChain = useCallback((parent: PackingConversionRow): PackingChain => {
     const sourceBottles = Math.max(0, asNum(parent.packSize)) * Math.max(0, asNum(parent.cartons));
     const parentCalc = calcPackingLeg(
       sourceBottles,
@@ -4288,7 +4685,21 @@ export const ResortingModule: React.FC = () => {
         ? manual[manual.length - 1].calc.balanceBottles
         : parentCalc.balanceBottles;
     return { sourceBottles, parentCalc, manual, auto, leafBalance };
-  };
+  }, [packingAutoById, packingSplitRows]);
+
+  const packingChainByRowId = useMemo(() => {
+    const map = new Map<string, { row: PackingConversionRow; chain: PackingChain }>();
+    for (const row of packingConversionRows) {
+      map.set(row.id, { row, chain: computePackingChain(row) });
+    }
+    return map;
+  }, [computePackingChain, packingConversionRows]);
+
+  const buildPackingChain = useCallback((parent: PackingConversionRow): PackingChain => {
+    const cached = packingChainByRowId.get(parent.id);
+    if (cached && cached.row === parent) return cached.chain;
+    return computePackingChain(parent);
+  }, [computePackingChain, packingChainByRowId]);
 
   const packingLimitToast = (opening: number) => {
     toast.error(
@@ -4522,60 +4933,59 @@ export const ResortingModule: React.FC = () => {
     () => aggregateNumbering(numberingEntries, bottleLookup),
     [numberingEntries, bottleLookup]
   );
-  const allDetailRows = useMemo(() => {
-    const rows: ResortingDetailRow[] = [];
+  const detailRowsByKind = useMemo(() => {
+    const sqc: ResortingDetailRow[] = [];
     for (const groups of sqcGroupsByMachine.values()) {
-      for (const group of groups) rows.push(detailRowFromSqcGroup(group));
+      for (const group of groups) sqc.push(detailRowFromSqcGroup(group));
     }
-    for (const group of qcGroups) rows.push(detailRowFromQcGroup(group));
+    const qc = qcGroups.map(detailRowFromQcGroup);
+    const numbering: ResortingDetailRow[] = [];
     for (const groups of numberingGroupsByMachine.values()) {
-      for (const group of groups) rows.push(detailRowFromNumberingGroup(group));
+      for (const group of groups) numbering.push(detailRowFromNumberingGroup(group));
     }
-    return rows;
+    return {
+      sqc: dedupeReportRows(sqc),
+      qc: dedupeReportRows(qc),
+      numbering: dedupeReportRows(numbering),
+    };
   }, [sqcGroupsByMachine, qcGroups, numberingGroupsByMachine]);
 
-  /** Reconcile 9-part sourceKey rows with unambiguous legacy 8-part saved logs. */
-  const effectiveSavedResortingLogs = useMemo(() => {
-    const exactDetailKeys = new Set(allDetailRows.map((d) => `${d.kind}|${d.sourceKey}`));
-    const detailsByLegacyKey = new Map<string, ResortingDetailRow[]>();
-    for (const detail of allDetailRows) {
-      const legacy = stripPcsFromSourceKey(detail.sourceKey);
-      if (!legacy) continue;
-      const key = `${detail.kind}|${legacy}`;
-      const list = detailsByLegacyKey.get(key) ?? [];
-      list.push(detail);
-      detailsByLegacyKey.set(key, list);
-    }
-
-    const depthZeroByKindKey = new Map<string, ResortingLogRecord>();
-    for (const rec of savedResortingLogs) {
-      if (rec.depth === 0) depthZeroByKindKey.set(`${rec.kind}|${rec.source_key}`, rec);
-    }
-
-    return savedResortingLogs.map((rec) => {
-      const kindKey = `${rec.kind}|${rec.source_key}`;
-      if (exactDetailKeys.has(kindKey)) return rec;
-      const candidates = detailsByLegacyKey.get(kindKey);
-      if (!candidates || candidates.length === 0) return rec;
-      if (candidates.length === 1) {
-        return { ...rec, source_key: candidates[0].sourceKey };
-      }
-      const depthZero = depthZeroByKindKey.get(kindKey);
-      if (depthZero) {
-        const openingMatches = candidates.filter((c) => c.packs === depthZero.opening_packs);
-        if (openingMatches.length === 1) {
-          return { ...rec, source_key: openingMatches[0].sourceKey };
-        }
-      }
-      return rec;
-    });
-  }, [savedResortingLogs, allDetailRows]);
-
-  /** Exact key of one persisted depth, used to decide which rows Save sends. */
-  const savedDepthKeys = useMemo(
-    () => new Set(effectiveSavedResortingLogs.map((rec) => `${rec.kind}|${rec.source_key}|${rec.depth}`)),
-    [effectiveSavedResortingLogs]
+  const allDetailRows = useMemo(
+    () => [...detailRowsByKind.sqc, ...detailRowsByKind.qc, ...detailRowsByKind.numbering],
+    [detailRowsByKind]
   );
+
+  /** Reconcile 9-part sourceKey rows with legacy 8-part saved logs without clobbering exact 9-part rows. */
+  const effectiveSavedResortingLogs = useMemo(
+    () => reconcileResortingRecords(savedResortingLogs, allDetailRows),
+    [savedResortingLogs, allDetailRows]
+  );
+
+  /** Pre-indexed lookups for persisted resorting logs (O(1) per row). */
+  const savedLogsIndex = useMemo(() => {
+    const byKindKey = new Map<string, Map<number, ResortingLogRecord>>();
+    const byKindUiId: Record<ResortingKind, Map<string, ResortingLogRecord>> = {
+      sqc: new Map(),
+      qc: new Map(),
+      numbering: new Map(),
+    };
+    const depthKeys = new Set<string>();
+    for (const rec of effectiveSavedResortingLogs) {
+      const kindKey = `${rec.kind}|${rec.source_key}`;
+      let depthMap = byKindKey.get(kindKey);
+      if (!depthMap) {
+        depthMap = new Map<number, ResortingLogRecord>();
+        byKindKey.set(kindKey, depthMap);
+      }
+      depthMap.set(rec.depth, rec);
+      const uiId = rec.depth === 0 ? rec.source_key : `${rec.source_key}#${rec.depth}`;
+      byKindUiId[rec.kind].set(uiId, rec);
+      depthKeys.add(`${kindKey}|${rec.depth}`);
+    }
+    return { byKindKey, byKindUiId, depthKeys };
+  }, [effectiveSavedResortingLogs]);
+
+  const savedDepthKeys = savedLogsIndex.depthKeys;
 
   // Category lookup comes from the DB master so inline Reason badges keep their
   // category colours; the separate breakdown legend is intentionally removed.
@@ -4595,24 +5005,24 @@ export const ResortingModule: React.FC = () => {
       kind: InputSheetKind,
       setRows: React.Dispatch<React.SetStateAction<T[]>>
     ) => {
-      const patchedSnapshots = new Map<string, string>();
+      const patchedRows = new Map<string, Record<string, unknown>>();
       setRows((prev) => {
         let changed = false;
         const next = prev.map((row) => {
           if (row.bottleName.trim() !== '') return row;
-          if (inputRowBaselineMaps[kind].get(row.id) !== JSON.stringify(row)) return row;
+          if (!shallowEqualRecord(inputRowBaselineMaps[kind].get(row.id), row as unknown as Record<string, unknown>)) return row;
           const bottleId = hydratedRowBottleIdsRef.current.get(row.id);
           if (bottleId === undefined) return row;
           const resolved = bottleLookup.get(String(bottleId));
           if (!resolved) return row;
           changed = true;
           const updated = { ...row, bottleName: resolved };
-          patchedSnapshots.set(row.id, JSON.stringify(updated));
+          patchedRows.set(row.id, updated as unknown as Record<string, unknown>);
           return updated;
         });
         return changed ? next : prev;
       });
-      if (patchedSnapshots.size > 0) {
+      if (patchedRows.size > 0) {
         setInputBaselines((prev) => {
           try {
             const parsed: unknown = JSON.parse(prev[kind].rows);
@@ -4620,10 +5030,10 @@ export const ResortingModule: React.FC = () => {
             let baselineChanged = false;
             const updatedRows = parsed.map((item) => {
               if (item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string') {
-                const snap = patchedSnapshots.get((item as { id: string }).id);
-                if (snap) {
+                const patched = patchedRows.get((item as { id: string }).id);
+                if (patched) {
                   baselineChanged = true;
-                  return JSON.parse(snap);
+                  return patched;
                 }
               }
               return item;
@@ -4711,7 +5121,7 @@ export const ResortingModule: React.FC = () => {
     [resortingBatches]
   );
   /** All progress values are pack counts, capped against the row's Packs. */
-  const reportProgressFor = (sourceKey: string, holdPacks: number) => {
+  const reportProgressFor = useCallback((sourceKey: string, holdPacks: number) => {
     const entry = reportBatchBySourceKey.get(sourceKey)?.entries[0];
     const okQty = Math.min(Math.max(0, entry?.okQty ?? 0), Math.max(0, holdPacks));
     const rejected = Math.min(
@@ -4719,10 +5129,10 @@ export const ResortingModule: React.FC = () => {
       Math.max(0, holdPacks - okQty)
     );
     return { okQty, rejected, balance: Math.max(0, holdPacks - okQty - rejected) };
-  };
+  }, [reportBatchBySourceKey]);
 
   /** Same pack-based clamp as the report rows, applied to continuation rows. */
-  const childProgressFor = (uiId: string, holdPacks: number): ProgressSnapshot => {
+  const childProgressFor = useCallback((uiId: string, holdPacks: number): ProgressSnapshot => {
     const saved = childProgressById[uiId];
     const okQty = Math.min(Math.max(0, saved?.okQty ?? 0), Math.max(0, holdPacks));
     const rejected = Math.min(
@@ -4730,101 +5140,48 @@ export const ResortingModule: React.FC = () => {
       Math.max(0, holdPacks - okQty)
     );
     return { okQty, rejected, balance: Math.max(0, holdPacks - okQty - rejected) };
-  };
+  }, [childProgressById]);
 
-  /**
-   * Live status: decided by the LAST continuation row. Used for display/totals.
-   */
-  const finalBalanceFor = (row: ResortingDetailRow): number => {
-    if (row.packs <= 0) return 0;
-    const parent = reportProgressFor(row.sourceKey, row.packs);
-    let balance = parent.balance;
-    let progress = parent.okQty + parent.rejected;
-    let depth = 0;
-    while (balance > 0 && progress > 0) {
-      depth += 1;
-      const child = childProgressFor(`${row.sourceKey}#${depth}`, balance);
-      balance = child.balance;
-      progress = child.okQty + child.rejected;
-    }
-    return balance;
-  };
-
-  /**
-   * Saved/persisted status from the last successful load/save. Pending/Completed
-   * tab filtering uses this so rows don't jump tabs during editing; they move
-   * only after Save persists a final balance of 0.
-   */
-  const savedFinalBalanceFor = (row: ResortingDetailRow): number => {
-    if (row.packs <= 0) return 0;
-    const byDepth = new Map<number, ResortingLogRecord>();
-    for (const rec of effectiveSavedResortingLogs) {
-      if (rec.kind === row.kind && rec.source_key === row.sourceKey) byDepth.set(rec.depth, rec);
-    }
-    const parent = byDepth.get(0);
-    if (!parent) return row.packs;
-    let balance = Math.max(0, parent.opening_packs - parent.ok_qty - parent.rejected);
-    let progress = parent.ok_qty + parent.rejected;
-    let depth = 0;
-    while (balance > 0 && progress > 0) {
-      depth += 1;
-      const child = byDepth.get(depth);
-      if (!child) break;
-      balance = Math.max(0, child.opening_packs - child.ok_qty - child.rejected);
-      progress = child.ok_qty + child.rejected;
-    }
-    return balance;
-  };
-
-  /**
-   * UI ids in one report sheet whose resorting date or progress differs from
-   * the last saved log. Used both for the amber badge and for tinting the
-   * exact edited row (parent or `↳` continuation).
-   */
-  const reportEditedUiIdsForKind = (kind: ResortingKind): Set<string> => {
-    const edited = new Set<string>();
-    const savedByUiId = new Map<string, ResortingLogRecord>();
-    for (const rec of effectiveSavedResortingLogs) {
-      if (rec.kind !== kind) continue;
-      const uiId = rec.depth === 0 ? rec.source_key : `${rec.source_key}#${rec.depth}`;
-      savedByUiId.set(uiId, rec);
-    }
-    for (const [uiId, date] of Object.entries(resortingDateByUiId)) {
-      if (kindFromUiId(uiId) !== kind) continue;
-      const saved = savedByUiId.get(uiId);
-      if (!saved || (saved.resorting_date || '') !== date) edited.add(uiId);
-    }
-    for (const [uiId, rec] of savedByUiId) {
-      if (rec.resorting_date && !(uiId in resortingDateByUiId)) edited.add(uiId);
-    }
-    for (const batch of resortingBatches) {
-      if (batch.kind !== kind) continue;
-      const entry = batch.entries[0];
-      const saved = savedByUiId.get(batch.sourceKey);
-      const okQty = entry?.okQty ?? 0;
-      const rejected = entry?.rejected ?? 0;
-      if (!saved) {
-        if (okQty !== 0 || rejected !== 0) edited.add(batch.sourceKey);
+  /** Precomputed saved final leaf balance per detail row (O(1) status checks). */
+  const savedFinalBalanceByKey = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const row of allDetailRows) {
+      const kindKey = `${row.kind}|${row.sourceKey}`;
+      if (row.packs <= 0) {
+        map.set(kindKey, 0);
         continue;
       }
-      if (okQty !== saved.ok_qty || rejected !== saved.rejected) {
-        edited.add(batch.sourceKey);
+      const byDepth = savedLogsIndex.byKindKey.get(kindKey);
+      const parent = byDepth?.get(0);
+      if (!parent) {
+        map.set(kindKey, row.packs);
+        continue;
       }
-    }
-    for (const [uiId, progress] of Object.entries(childProgressById)) {
-      if (kindFromUiId(uiId) !== kind) continue;
-      const saved = savedByUiId.get(uiId);
-      if (!saved || saved.ok_qty !== progress.okQty || saved.rejected !== progress.rejected) {
-        edited.add(uiId);
+      let balance = Math.max(0, parent.opening_packs - parent.ok_qty - parent.rejected);
+      let progress = parent.ok_qty + parent.rejected;
+      let depth = 0;
+      while (balance > 0 && progress > 0) {
+        depth += 1;
+        const child = byDepth?.get(depth);
+        if (!child) break;
+        balance = Math.max(0, child.opening_packs - child.ok_qty - child.rejected);
+        progress = child.ok_qty + child.rejected;
       }
+      map.set(kindKey, balance);
     }
-    for (const [uiId, rec] of savedByUiId) {
-      if (rec.depth === 0) continue;
-      const progress = childProgressById[uiId];
-      if (!progress && (rec.ok_qty !== 0 || rec.rejected !== 0)) edited.add(uiId);
-    }
-    return edited;
-  };
+    return map;
+  }, [allDetailRows, savedLogsIndex]);
+
+  const savedFinalBalanceFor = useCallback(
+    (row: ResortingDetailRow): number =>
+      savedFinalBalanceByKey.get(`${row.kind}|${row.sourceKey}`) ?? row.packs,
+    [savedFinalBalanceByKey]
+  );
+
+  /**
+   * UI ids in each report sheet whose resorting date or progress differs from
+   * the last saved log. Computed in a single pass across all three kinds.
+   */
   const reportEditedUiIdsByKind = useMemo(() => {
     const byKind: Record<ResortingKind, Set<string>> = {
       sqc: new Set(),
@@ -4834,19 +5191,51 @@ export const ResortingModule: React.FC = () => {
     if (loading || !allDataLoaded || hydratedReportToken !== resortingHydrationToken) {
       return byKind;
     }
+    for (const [uiId, date] of Object.entries(resortingDateByUiId)) {
+      const kind = kindFromUiId(uiId);
+      if (!kind) continue;
+      const saved = savedLogsIndex.byKindUiId[kind].get(uiId);
+      if (!saved || (saved.resorting_date || '') !== date) byKind[kind].add(uiId);
+    }
     for (const kind of ['sqc', 'qc', 'numbering'] as const) {
-      byKind[kind] = reportEditedUiIdsForKind(kind);
+      for (const [uiId, rec] of savedLogsIndex.byKindUiId[kind]) {
+        if (rec.resorting_date && !(uiId in resortingDateByUiId)) byKind[kind].add(uiId);
+        if (rec.depth > 0 && !childProgressById[uiId] && (rec.ok_qty !== 0 || rec.rejected !== 0)) {
+          byKind[kind].add(uiId);
+        }
+      }
+    }
+    for (const batch of resortingBatches) {
+      const entry = batch.entries[0];
+      const saved = savedLogsIndex.byKindUiId[batch.kind].get(batch.sourceKey);
+      const okQty = entry?.okQty ?? 0;
+      const rejected = entry?.rejected ?? 0;
+      if (!saved) {
+        if (okQty !== 0 || rejected !== 0) byKind[batch.kind].add(batch.sourceKey);
+        continue;
+      }
+      if (okQty !== saved.ok_qty || rejected !== saved.rejected) {
+        byKind[batch.kind].add(batch.sourceKey);
+      }
+    }
+    for (const [uiId, progress] of Object.entries(childProgressById)) {
+      const kind = kindFromUiId(uiId);
+      if (!kind) continue;
+      const saved = savedLogsIndex.byKindUiId[kind].get(uiId);
+      if (!saved || saved.ok_qty !== progress.okQty || saved.rejected !== progress.rejected) {
+        byKind[kind].add(uiId);
+      }
     }
     return byKind;
   }, [
     allDataLoaded,
     childProgressById,
-    effectiveSavedResortingLogs,
     hydratedReportToken,
     loading,
     resortingBatches,
     resortingDateByUiId,
     resortingHydrationToken,
+    savedLogsIndex,
   ]);
   const reportKindsWithChanges = useMemo(() => {
     const next = new Set<ResortingKind>();
@@ -5110,7 +5499,7 @@ export const ResortingModule: React.FC = () => {
       return { mcNos: [], shifts: [] };
     }
     const source: unknown[] = isResortingKind(kind)
-      ? dedupeReportRows(allDetailRows.filter((row) => row.kind === kind))
+      ? detailRowsByKind[kind]
       : kind === 'pdi'
         ? dedupeById(pdiRows)
         : kind === 'packingConversion'
@@ -5130,50 +5519,37 @@ export const ResortingModule: React.FC = () => {
       mcNos: [...mcNos].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })),
       shifts: [...shifts].sort((a, b) => a.localeCompare(b)),
     };
-  }, [selectedLog.kind, allDetailRows, pdiRows, packingConversionRows, repackingRows, rfcRows]);
+  }, [selectedLog.kind, detailRowsByKind, pdiRows, packingConversionRows, repackingRows, rfcRows]);
+
+  const filterReportRows = (kind: ResortingKind): ResortingDetailRow[] => {
+    const filtered = detailRowsByKind[kind].filter((row) =>
+      statusFilter === 'all'
+        ? matchesAllHeaderFilters(kind, row)
+        : (statusFilter !== 'completed' || reportMatchesResortingRange(row)) &&
+          matchesStatus(savedFinalBalanceFor(row), statusFilter) &&
+          matchesRowSearch(kind, row)
+    );
+    return statusFilter === 'all' || statusFilter === 'completed'
+      ? filtered.sort(compareAllDataReportRows)
+      : filtered;
+  };
 
   /** Excel exports the same merged detail rows as the sheet, status-filtered.
    *  Pending/Completed is based on the last saved state so rows stay visible in
    *  Pending while being edited, and move only after Save persists them. */
-  const sqcReportRows = useMemo(() => {
-    const filtered = dedupeReportRows(allDetailRows).filter((row) =>
-      row.kind === 'sqc' &&
-      (statusFilter === 'all'
-        ? matchesAllHeaderFilters('sqc', row)
-        : (statusFilter !== 'completed' || reportMatchesResortingRange(row)) &&
-          matchesStatus(savedFinalBalanceFor(row), statusFilter) &&
-          matchesRowSearch('sqc', row))
-    );
-    return statusFilter === 'all' || statusFilter === 'completed'
-      ? filtered.sort(compareAllDataReportRows)
-      : filtered;
-  }, [allDetailRows, effectiveSavedResortingLogs, resortingBatches, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, allDataFilters, searchQuery]);
-  const qcReportRows = useMemo(() => {
-    const filtered = dedupeReportRows(allDetailRows).filter((row) =>
-      row.kind === 'qc' &&
-      (statusFilter === 'all'
-        ? matchesAllHeaderFilters('qc', row)
-        : (statusFilter !== 'completed' || reportMatchesResortingRange(row)) &&
-          matchesStatus(savedFinalBalanceFor(row), statusFilter) &&
-          matchesRowSearch('qc', row))
-    );
-    return statusFilter === 'all' || statusFilter === 'completed'
-      ? filtered.sort(compareAllDataReportRows)
-      : filtered;
-  }, [allDetailRows, effectiveSavedResortingLogs, resortingBatches, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, allDataFilters, searchQuery]);
-  const numberingReportRows = useMemo(() => {
-    const filtered = dedupeReportRows(allDetailRows).filter((row) =>
-      row.kind === 'numbering' &&
-      (statusFilter === 'all'
-        ? matchesAllHeaderFilters('numbering', row)
-        : (statusFilter !== 'completed' || reportMatchesResortingRange(row)) &&
-          matchesStatus(savedFinalBalanceFor(row), statusFilter) &&
-          matchesRowSearch('numbering', row))
-    );
-    return statusFilter === 'all' || statusFilter === 'completed'
-      ? filtered.sort(compareAllDataReportRows)
-      : filtered;
-  }, [allDetailRows, effectiveSavedResortingLogs, resortingBatches, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, allDataFilters, searchQuery]);
+  const hasSearchQuery = searchQuery.trim() !== '';
+  const sqcReportRows = useMemo(
+    () => (selectedLog.kind === 'sqc' ? filterReportRows('sqc') : []),
+    [selectedLog.kind, detailRowsByKind, savedFinalBalanceFor, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, allDataFilters, searchQuery, hasSearchQuery ? resortingBatches : null]
+  );
+  const qcReportRows = useMemo(
+    () => (selectedLog.kind === 'qc' ? filterReportRows('qc') : []),
+    [selectedLog.kind, detailRowsByKind, savedFinalBalanceFor, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, allDataFilters, searchQuery, hasSearchQuery ? resortingBatches : null]
+  );
+  const numberingReportRows = useMemo(
+    () => (selectedLog.kind === 'numbering' ? filterReportRows('numbering') : []),
+    [selectedLog.kind, detailRowsByKind, savedFinalBalanceFor, statusFilter, fromDate, toDate, resortingDateByUiId, resortingSessionDatesBySourceKey, allDataFilters, searchQuery, hasSearchQuery ? resortingBatches : null]
+  );
 
   // ── All Data / Completed pagination (50 parent entries per page) ────────
   // Input sheets are flat, but they must follow the same completed date range
@@ -5356,36 +5732,51 @@ export const ResortingModule: React.FC = () => {
     return row.status === 'pending' && matchesRowSearch(kind, row);
   };
 
-  const pdiFilteredRows = dedupeById(pdiRows).filter((r) => matchesInputStatusAndRange('pdi', r));
-  const pdiVisibleRows = statusFilter === 'all' || statusFilter === 'completed'
-    ? pdiFilteredRows.sort(compareAllDataInputRows)
-    : pdiFilteredRows;
-  const packingConversionFilteredRows = dedupeById(packingConversionRows).filter((r) => {
-    if (statusFilter === 'all') {
-      return isPersistedInputRow(r) && matchesAllHeaderFilters('packingConversion', r);
-    }
-    if (statusFilter === 'completed') {
-      return (
-        isPersistedInputRow(r) &&
-        r.status === 'completed' &&
-        hasPackingConversionActivity(r) &&
-        matchesDateRange(r.date, fromDate, toDate) &&
-        matchesRowSearch('packingConversion', r)
-      );
-    }
-    return r.status === 'pending' && matchesRowSearch('packingConversion', r);
-  });
-  const packingConversionVisibleRows = statusFilter === 'all' || statusFilter === 'completed'
-    ? packingConversionFilteredRows.sort(compareAllDataInputRows)
-    : packingConversionFilteredRows;
-  const repackingFilteredRows = dedupeById(repackingRows).filter((r) => matchesInputStatusAndRange('repacking', r));
-  const repackingVisibleRows = statusFilter === 'all' || statusFilter === 'completed'
-    ? repackingFilteredRows.sort(compareAllDataInputRows)
-    : repackingFilteredRows;
-  const rfcFilteredRows = dedupeById(rfcRows).filter((r) => matchesInputStatusAndRange('rfc', r));
-  const rfcVisibleRows = statusFilter === 'all' || statusFilter === 'completed'
-    ? rfcFilteredRows.sort(compareAllDataInputRows)
-    : rfcFilteredRows;
+  const pdiVisibleRows = useMemo(() => {
+    if (selectedLog.kind !== 'pdi') return [];
+    const filtered = dedupeById(pdiRows).filter((r) => matchesInputStatusAndRange('pdi', r));
+    return statusFilter === 'all' || statusFilter === 'completed'
+      ? filtered.sort(compareAllDataInputRows)
+      : filtered;
+  }, [selectedLog.kind, pdiRows, statusFilter, allDataFilters, fromDate, toDate, searchQuery, inputContinuationChainByRowId]);
+
+  const packingConversionVisibleRows = useMemo(() => {
+    if (selectedLog.kind !== 'packingConversion') return [];
+    const filtered = dedupeById(packingConversionRows).filter((r) => {
+      if (statusFilter === 'all') {
+        return isPersistedInputRow(r) && matchesAllHeaderFilters('packingConversion', r);
+      }
+      if (statusFilter === 'completed') {
+        return (
+          isPersistedInputRow(r) &&
+          r.status === 'completed' &&
+          hasPackingConversionActivity(r) &&
+          matchesDateRange(r.date, fromDate, toDate) &&
+          matchesRowSearch('packingConversion', r)
+        );
+      }
+      return r.status === 'pending' && matchesRowSearch('packingConversion', r);
+    });
+    return statusFilter === 'all' || statusFilter === 'completed'
+      ? filtered.sort(compareAllDataInputRows)
+      : filtered;
+  }, [selectedLog.kind, packingConversionRows, statusFilter, allDataFilters, fromDate, toDate, searchQuery, packingChainByRowId]);
+
+  const repackingVisibleRows = useMemo(() => {
+    if (selectedLog.kind !== 'repacking') return [];
+    const filtered = dedupeById(repackingRows).filter((r) => matchesInputStatusAndRange('repacking', r));
+    return statusFilter === 'all' || statusFilter === 'completed'
+      ? filtered.sort(compareAllDataInputRows)
+      : filtered;
+  }, [selectedLog.kind, repackingRows, statusFilter, allDataFilters, fromDate, toDate, searchQuery, inputContinuationChainByRowId]);
+
+  const rfcVisibleRows = useMemo(() => {
+    if (selectedLog.kind !== 'rfc') return [];
+    const filtered = dedupeById(rfcRows).filter((r) => matchesInputStatusAndRange('rfc', r));
+    return statusFilter === 'all' || statusFilter === 'completed'
+      ? filtered.sort(compareAllDataInputRows)
+      : filtered;
+  }, [selectedLog.kind, rfcRows, statusFilter, allDataFilters, fromDate, toDate, searchQuery, inputContinuationChainByRowId]);
 
   const reportData = useResortingReportsData({
     reportDate,
@@ -5403,8 +5794,8 @@ export const ResortingModule: React.FC = () => {
     childProgressById,
   });
 
-  const rawTabCount = selectedLog.kind === 'sqc' || selectedLog.kind === 'qc' || selectedLog.kind === 'numbering'
-    ? dedupeReportRows(allDetailRows).filter((row) => row.kind === selectedLog.kind).length
+  const rawTabCount = isResortingKind(selectedLog.kind)
+    ? detailRowsByKind[selectedLog.kind].length
     : selectedLog.kind === 'pdi'
       ? dedupeById(pdiRows).filter(isPersistedInputRow).length
       : selectedLog.kind === 'packingConversion'
@@ -5471,22 +5862,29 @@ export const ResortingModule: React.FC = () => {
   const numberingDetailRows = pageRows(numberingReportRows);
 
   // What the sheet actually renders: base rows plus their linked continuations.
-  // The view totals are authoritative: Qty counts once per base (depth 0),
-  // OK / Rejected sum every depth, and Balance uses only the final leaf.
-  const sqcView = buildReportView(sqcDetailRows);
-  const qcView = buildReportView(qcDetailRows);
-  const numberingView = buildReportView(numberingDetailRows);
+  // Memoized per active tab so typing in one sheet never rebuilds inactive sheets.
+  const emptyView = useMemo<{ rows: DisplayDetailRow[]; totals: KindTotals }>(
+    () => ({ rows: [], totals: { qty: 0, ok: 0, rejected: 0, balance: 0, balanceQty: 0 } }),
+    []
+  );
+  const sqcView = useMemo(
+    () => (selectedLog.kind === 'sqc' ? buildReportView(sqcDetailRows) : emptyView),
+    [selectedLog.kind, sqcDetailRows, reportBatchBySourceKey, childProgressById, emptyView]
+  );
+  const qcView = useMemo(
+    () => (selectedLog.kind === 'qc' ? buildReportView(qcDetailRows) : emptyView),
+    [selectedLog.kind, qcDetailRows, reportBatchBySourceKey, childProgressById, emptyView]
+  );
+  const numberingView = useMemo(
+    () => (selectedLog.kind === 'numbering' ? buildReportView(numberingDetailRows) : emptyView),
+    [selectedLog.kind, numberingDetailRows, reportBatchBySourceKey, childProgressById, emptyView]
+  );
 
-  const detailTotalsByKind: Record<ResortingKind, KindTotals> = {
-    sqc: sqcView.totals,
-    qc: qcView.totals,
-    numbering: numberingView.totals,
-  };
-
-  const displayProgressFor = (row: DisplayDetailRow, holdPacks: number): ProgressSnapshot =>
+  const displayProgressFor = useCallback((row: DisplayDetailRow, holdPacks: number): ProgressSnapshot =>
     row.isChild
       ? childProgressFor(row.uiId, holdPacks)
-      : reportProgressFor(row.sourceKey, holdPacks);
+      : reportProgressFor(row.sourceKey, holdPacks),
+  [childProgressFor, reportProgressFor]);
 
   /** Clamp one progress pair to its opening pack count (never negative). */
   const clampPair = (okQty: number, rejected: number, holdPacks: number) => {
@@ -5500,7 +5898,8 @@ export const ResortingModule: React.FC = () => {
    * packs. Clamp every later continuation row down the chain and drop rows that
    * no longer fit, so ok_qty + rejected <= opening_packs always holds.
    */
-  const cascadeChildProgress = (sourceKey: string, fromDepth: number, openingPacks: number) => {
+  const cascadeChildProgress = useCallback((sourceKey: string, fromDepth: number, openingPacks: number) => {
+    const droppedDateUiIds: string[] = [];
     setChildProgressById((prev) => {
       const prefix = `${sourceKey}#`;
       let maxDepth = fromDepth - 1;
@@ -5516,9 +5915,10 @@ export const ResortingModule: React.FC = () => {
         const uiId = `${sourceKey}#${depth}`;
         const clamped = clampPair(next[uiId]?.okQty ?? 0, next[uiId]?.rejected ?? 0, balance);
         if (balance <= 0 || (clamped.okQty === 0 && clamped.rejected === 0)) {
-          // No valid continuation from here: drop this depth and every deeper one.
           for (let deeper = depth; deeper <= maxDepth; deeper += 1) {
-            delete next[`${sourceKey}#${deeper}`];
+            const dropId = `${sourceKey}#${deeper}`;
+            delete next[dropId];
+            if (balance <= 0) droppedDateUiIds.push(dropId);
           }
           break;
         }
@@ -5527,109 +5927,17 @@ export const ResortingModule: React.FC = () => {
       }
       return next;
     });
-  };
-
-  const handleDisplayProgressChange = (
-    row: DisplayDetailRow,
-    field: 'okQty' | 'rejected',
-    value: string
-  ) => {
-    if (!canEdit) return;
-    if (row.isChild) {
-      const current = childProgressFor(row.uiId, row.packs);
-      const requestedOk = field === 'okQty' ? Math.max(0, asNum(value)) : current.okQty;
-      const requestedRejected = field === 'rejected' ? Math.max(0, asNum(value)) : current.rejected;
-      const clamped = clampPair(requestedOk, requestedRejected, row.packs);
-      if (requestedOk !== clamped.okQty || requestedRejected !== clamped.rejected) {
-        toast.error(`OK Qty + Rejected cannot exceed the pack count of ${row.packs}.`, { duration: 1800 });
-      }
-      setChildProgressById((prev) => ({
-        ...prev,
-        [row.uiId]: { okQty: clamped.okQty, rejected: clamped.rejected },
-      }));
-      markKindDirty(row.kind);
-      cascadeChildProgress(
-        row.baseSourceKey,
-        row.depth + 1,
-        row.packs - clamped.okQty - clamped.rejected
-      );
-      return;
+    if (droppedDateUiIds.length > 0) {
+      setResortingDateByUiId((prev) => {
+        if (!droppedDateUiIds.some((id) => id in prev)) return prev;
+        const next = { ...prev };
+        for (const id of droppedDateUiIds) delete next[id];
+        return next;
+      });
     }
-    const current = reportProgressFor(row.sourceKey, row.packs);
-    const requestedOk = field === 'okQty' ? Math.max(0, asNum(value)) : current.okQty;
-    const requestedRejected = field === 'rejected' ? Math.max(0, asNum(value)) : current.rejected;
-    const clamped = clampPair(requestedOk, requestedRejected, row.packs);
-    if (requestedOk !== clamped.okQty || requestedRejected !== clamped.rejected) {
-      toast.error(`OK Qty + Rejected cannot exceed the pack count of ${row.packs}.`, { duration: 1800 });
-    }
-    updateReportProgress(
-      row.kind, row.sourceKey, row.productionDate, row.bottleName,
-      row.lotNo, row.packs, field, String(clamped[field])
-    );
-    markKindDirty(row.kind);
-    cascadeChildProgress(
-      row.baseSourceKey,
-      1,
-      row.packs - clamped.okQty - clamped.rejected
-    );
-  };
+  }, []);
 
-  /** Opens (or closes) the frameless calendar seeded from the clicked date. */
-  const toggleResortingDate = (uiId: string, seedIso: string) => {
-    if (!canEdit) return;
-    setDateDraft(draftFromIso(seedIso));
-    setOpenDateUiId((prev) => (prev === uiId ? null : uiId));
-  };
-
-  const closeDatePicker = () => setOpenDateUiId(null);
-
-  const commitResortingDate = () => {
-    if (!canEdit || !openDateUiId || !dateDraft) return;
-    setResortingDateByUiId((prev) => ({
-      ...prev,
-      [openDateUiId]: isoFromDraft(dateDraft),
-    }));
-    markKindDirty(kindFromUiId(openDateUiId));
-    setOpenDateUiId(null);
-  };
-
-  const pickResortingDate = (day: number) => {
-    if (!canEdit || !openDateUiId || !dateDraft) return;
-    setResortingDateByUiId((prev) => ({
-      ...prev,
-      [openDateUiId]: isoFromDraft({ ...dateDraft, day }),
-    }));
-    markKindDirty(kindFromUiId(openDateUiId));
-    setOpenDateUiId(null);
-  };
-
-  const clearResortingDate = (uiId: string) => {
-    if (!canEdit) return;
-    setResortingDateByUiId((prev) => {
-      const next = { ...prev };
-      delete next[uiId];
-      return next;
-    });
-    markKindDirty(kindFromUiId(uiId));
-    setOpenDateUiId((prev) => (prev === uiId ? null : prev));
-  };
-
-  const datePickerProps = {
-    resortingDateFor: (uiId: string) => resortingDateByUiId[uiId] || '',
-    datePickerOpenFor: (uiId: string) => openDateUiId === uiId,
-    onToggleDatePicker: toggleResortingDate,
-    onClearResortingDate: clearResortingDate,
-    dateDraft,
-    onDateDraftChange: setDateDraft,
-    onPickResortingDate: pickResortingDate,
-    onCommitResortingDate: commitResortingDate,
-    onCloseDatePicker: closeDatePicker,
-  };
-
-  /** Print CSS hides the toolbar and captions, leaving only the active grid. */
-  const handlePrint = () => window.print();
-
-  const updateReportProgress = (
+  const updateReportProgress = useCallback((
     kind: ResortingKind,
     sourceKey: string,
     originDate: string,
@@ -5640,25 +5948,23 @@ export const ResortingModule: React.FC = () => {
     value: string
   ) => {
     if (!canEdit) return;
-    const existing = reportBatchBySourceKey.get(sourceKey);
-    const current = existing?.entries[0];
-    const nextOk = field === 'okQty' ? Math.max(0, asNum(value)) : current?.okQty ?? 0;
-    const nextRejected = field === 'rejected' ? Math.max(0, asNum(value)) : current?.rejected ?? 0;
-    const hold = initialHold;
-    if (nextOk + nextRejected > hold) {
-      toast.error(`OK Qty + Rejected cannot exceed the pack count of ${hold}.`, { duration: 1800 });
-      return;
-    }
+    let exceeded = false;
     setResortingBatches((prev) => {
-      const batch = prev.find((item) => item.sourceKey === sourceKey);
-      if (batch) {
-        return prev.map((item) =>
-          item.id === batch.id ? setBatchProgress(item, hold, nextOk, nextRejected) : item
-        );
+      const idx = prev.findIndex((item) => item.sourceKey === sourceKey);
+      const existing = idx >= 0 ? prev[idx] : undefined;
+      const current = existing?.entries[0];
+      const nextOk = field === 'okQty' ? Math.max(0, asNum(value)) : current?.okQty ?? 0;
+      const nextRejected = field === 'rejected' ? Math.max(0, asNum(value)) : current?.rejected ?? 0;
+      if (nextOk + nextRejected > initialHold) {
+        exceeded = true;
+        return prev;
+      }
+      if (existing) {
+        const next = [...prev];
+        next[idx] = setBatchProgress(existing, initialHold, nextOk, nextRejected);
+        return next;
       }
       const start = originDate || '';
-      // The merged source key carries the stable display identity; job_id and
-      // entry ids are intentionally absent so progress follows the visible row.
       const inferred = legacyBatchFields(sourceKey);
       return [...prev, {
         id: logId('batch'),
@@ -5676,14 +5982,143 @@ export const ResortingModule: React.FC = () => {
         }],
       }];
     });
+    if (exceeded) {
+      toast.error(`OK Qty + Rejected cannot exceed the pack count of ${initialHold}.`, { duration: 1800 });
+    }
+  }, [canEdit]);
+
+  const childProgressRef = useRef(childProgressById);
+  childProgressRef.current = childProgressById;
+  const reportBatchMapRef = useRef(reportBatchBySourceKey);
+  reportBatchMapRef.current = reportBatchBySourceKey;
+
+  const handleDisplayProgressChange = useCallback((
+    row: DisplayDetailRow,
+    field: 'okQty' | 'rejected',
+    value: string
+  ) => {
+    if (!canEdit) return;
+    if (row.isChild) {
+      const saved = childProgressRef.current[row.uiId];
+      const okCur = Math.min(Math.max(0, saved?.okQty ?? 0), Math.max(0, row.packs));
+      const rejCur = Math.min(Math.max(0, saved?.rejected ?? 0), Math.max(0, row.packs - okCur));
+      const requestedOk = field === 'okQty' ? Math.max(0, asNum(value)) : okCur;
+      const requestedRejected = field === 'rejected' ? Math.max(0, asNum(value)) : rejCur;
+      const clamped = clampPair(requestedOk, requestedRejected, row.packs);
+      if (requestedOk !== clamped.okQty || requestedRejected !== clamped.rejected) {
+        toast.error(`OK Qty + Rejected cannot exceed the pack count of ${row.packs}.`, { duration: 1800 });
+      }
+      setChildProgressById((prev) => ({
+        ...prev,
+        [row.uiId]: { okQty: clamped.okQty, rejected: clamped.rejected },
+      }));
+      markKindDirty(row.kind);
+      cascadeChildProgress(
+        row.baseSourceKey,
+        row.depth + 1,
+        row.packs - clamped.okQty - clamped.rejected
+      );
+      return;
+    }
+    const entry = reportBatchMapRef.current.get(row.sourceKey)?.entries[0];
+    const okCur = Math.min(Math.max(0, entry?.okQty ?? 0), Math.max(0, row.packs));
+    const rejCur = Math.min(Math.max(0, entry?.rejected ?? 0), Math.max(0, row.packs - okCur));
+    const requestedOk = field === 'okQty' ? Math.max(0, asNum(value)) : okCur;
+    const requestedRejected = field === 'rejected' ? Math.max(0, asNum(value)) : rejCur;
+    const clamped = clampPair(requestedOk, requestedRejected, row.packs);
+    if (requestedOk !== clamped.okQty || requestedRejected !== clamped.rejected) {
+      toast.error(`OK Qty + Rejected cannot exceed the pack count of ${row.packs}.`, { duration: 1800 });
+    }
+    updateReportProgress(
+      row.kind, row.sourceKey, row.productionDate, row.bottleName,
+      row.lotNo, row.packs, field, String(clamped[field])
+    );
+    markKindDirty(row.kind);
+    cascadeChildProgress(
+      row.baseSourceKey,
+      1,
+      row.packs - clamped.okQty - clamped.rejected
+    );
+  }, [canEdit, cascadeChildProgress, updateReportProgress]);
+
+  const openDateUiIdRef = useRef(openDateUiId);
+  openDateUiIdRef.current = openDateUiId;
+  const dateDraftRef = useRef(dateDraft);
+  dateDraftRef.current = dateDraft;
+
+  /** Opens (or closes) the frameless calendar seeded from the clicked date. */
+  const toggleResortingDate = useCallback((uiId: string, seedIso: string) => {
+    if (!canEdit) return;
+    setDateDraft(draftFromIso(seedIso));
+    setOpenDateUiId((prev) => (prev === uiId ? null : uiId));
+  }, [canEdit]);
+
+  const closeDatePicker = useCallback(() => setOpenDateUiId(null), []);
+
+  const commitResortingDate = useCallback(() => {
+    const activeUiId = openDateUiIdRef.current;
+    const activeDraft = dateDraftRef.current;
+    if (!canEdit || !activeUiId || !activeDraft) return;
+    setResortingDateByUiId((prev) => ({
+      ...prev,
+      [activeUiId]: isoFromDraft(activeDraft),
+    }));
+    markKindDirty(kindFromUiId(activeUiId));
+    setOpenDateUiId(null);
+  }, [canEdit]);
+
+  const pickResortingDate = useCallback((day: number) => {
+    const activeUiId = openDateUiIdRef.current;
+    const activeDraft = dateDraftRef.current;
+    if (!canEdit || !activeUiId || !activeDraft) return;
+    setResortingDateByUiId((prev) => ({
+      ...prev,
+      [activeUiId]: isoFromDraft({ ...activeDraft, day }),
+    }));
+    markKindDirty(kindFromUiId(activeUiId));
+    setOpenDateUiId(null);
+  }, [canEdit]);
+
+  const clearResortingDate = useCallback((uiId: string) => {
+    if (!canEdit) return;
+    setResortingDateByUiId((prev) => {
+      if (!(uiId in prev)) return prev;
+      const next = { ...prev };
+      delete next[uiId];
+      return next;
+    });
+    markKindDirty(kindFromUiId(uiId));
+    setOpenDateUiId((prev) => (prev === uiId ? null : prev));
+  }, [canEdit]);
+
+  const resortingDateFor = useCallback(
+    (uiId: string) => resortingDateByUiId[uiId] || '',
+    [resortingDateByUiId]
+  );
+  const datePickerOpenFor = useCallback(
+    (uiId: string) => openDateUiId === uiId,
+    [openDateUiId]
+  );
+
+  const datePickerProps = {
+    resortingDateFor,
+    datePickerOpenFor,
+    onToggleDatePicker: toggleResortingDate,
+    onClearResortingDate: clearResortingDate,
+    dateDraft,
+    onDateDraftChange: setDateDraft,
+    onPickResortingDate: pickResortingDate,
+    onCommitResortingDate: commitResortingDate,
+    onCloseDatePicker: closeDatePicker,
   };
+
+  /** Print CSS hides the toolbar and captions, leaving only the active grid. */
+  const handlePrint = () => window.print();
 
   const handleRefresh = () => {
     setOpenDateUiId(null);
     setDirtyKinds(new Set());
     repackingRepository.invalidateRepackingCache('');
-    // Refresh adopts the current input-sheet values as the clean baseline, so
-    // the unsaved badge clears without discarding any locally entered rows.
     setInputBaselines({
       pdi: inputBaselineFor('pdi', pdiRows),
       packingConversion: inputBaselineFor('packingConversion', packingConversionRows),
@@ -5695,13 +6130,11 @@ export const ResortingModule: React.FC = () => {
 
   /**
    * Every depth row of one sheet that is either already saved or actively
-   * edited. This deliberately ignores the Pending / Completed status filter:
-   * changing the filter must never hide (and therefore drop) an unsaved edit.
-   * Parent rows default to their production date; continuation rows default to
-   * today until the user picks another date.
+   * edited. Ignores Pending / Completed filtering so unsaved edits never drop.
    */
   const buildSaveItems = (kind: ResortingKind): ResortingLogSaveItem[] => {
-    const view = buildReportView(allDetailRows.filter((row) => row.kind === kind));
+    const view = buildReportView(detailRowsByKind[kind]);
+    const editedIds = reportEditedUiIdsByKind[kind];
     const items: ResortingLogSaveItem[] = [];
     for (const row of view.rows) {
       const progress = row.isChild
@@ -5710,14 +6143,17 @@ export const ResortingModule: React.FC = () => {
       const hasSavedRow = savedDepthKeys.has(`${kind}|${row.baseSourceKey}|${row.depth}`);
       const hasDate = !!resortingDateByUiId[row.uiId];
       const hasProgress = progress.okQty > 0 || progress.rejected > 0;
-      // Untouched depth-0 rows stay out of the payload; a row that already has
-      // a DB record must be sent so the backend can clean up its children.
-      if (!row.isChild && !hasSavedRow && !hasProgress && !hasDate) continue;
+      const isEdited = editedIds.has(row.uiId);
+      if (!row.isChild && !hasSavedRow && !hasProgress && !hasDate && !isEdited) continue;
       const fallbackDate = row.isChild ? todayIsoDate() : row.productionDate;
+      const resolvedDate =
+        normalizeIsoDate(resortingDateByUiId[row.uiId])
+        || normalizeIsoDate(fallbackDate)
+        || todayIsoDate();
       items.push({
         source_key: row.baseSourceKey,
         depth: row.depth,
-        resorting_date: resortingDateByUiId[row.uiId] || fallbackDate,
+        resorting_date: resolvedDate,
         opening_packs: Math.max(0, row.packs),
         ok_qty: progress.okQty,
         rejected: progress.rejected,
@@ -6389,64 +6825,76 @@ export const ResortingModule: React.FC = () => {
         return;
       }
     }
-    // Dirty sheets are all saved together; otherwise the active sheet is saved.
-    const kinds: ResortingKind[] = dirtyKinds.size > 0
-      ? (['sqc', 'qc', 'numbering'] as const).filter((kind) => dirtyKinds.has(kind))
+    // Save every dirty sheet (both explicit dirtyKinds and any detected diff);
+    // otherwise save the active sheet. Reconcile each kind incrementally so
+    // confirmed saves are never lost if a subsequent sheet fails.
+    const dirtySet = new Set<ResortingKind>([...dirtyKinds, ...reportKindsWithChanges]);
+    const kinds: ResortingKind[] = dirtySet.size > 0
+      ? (['sqc', 'qc', 'numbering'] as const).filter((kind) => dirtySet.has(kind))
       : (isResortingKind(selectedLog.kind) ? [selectedLog.kind] : ['sqc']);
     setSaving(true);
     try {
-      const savedKinds = new Set<ResortingKind>();
-      const savedRecords: ResortingLogRecord[] = [];
       for (const kind of kinds) {
-        const records = await repackingRepository.saveResortingLogs(kind, buildSaveItems(kind));
-        savedKinds.add(kind);
-        savedRecords.push(...records);
-      }
+        const rawRecords = await repackingRepository.saveResortingLogs(kind, buildSaveItems(kind));
+        const normalizedRecords = rawRecords.map((rec) => ({
+          ...rec,
+          resorting_date: normalizeIsoDate(rec.resorting_date) || asText(rec.resorting_date),
+        }));
+        const reconciled = reconcileResortingRecords(normalizedRecords, detailRowsByKind[kind]);
 
-      setSavedResortingLogs((prev) => [
-        ...prev.filter((rec) => !savedKinds.has(rec.kind)),
-        ...savedRecords,
-      ]);
-      // Replace the local dates and child progress of every saved sheet with
-      // the exact rows PostgreSQL now stores.
-      setResortingDateByUiId((prev) => {
-        const next = { ...prev };
-        for (const key of Object.keys(next)) {
-          const kind = kindFromUiId(key);
-          if (kind && savedKinds.has(kind)) delete next[key];
-        }
-        for (const rec of savedRecords) {
-          const uiId = rec.depth === 0 ? rec.source_key : `${rec.source_key}#${rec.depth}`;
-          next[uiId] = rec.resorting_date;
-        }
-        return next;
-      });
-      setChildProgressById((prev) => {
-        const next = { ...prev };
-        for (const key of Object.keys(next)) {
-          const kind = kindFromUiId(key);
-          if (kind && savedKinds.has(kind)) delete next[key];
-        }
-        for (const rec of savedRecords) {
-          if (rec.depth === 0) continue;
-          next[`${rec.source_key}#${rec.depth}`] = { okQty: rec.ok_qty, rejected: rec.rejected };
-        }
-        return next;
-      });
-      setResortingBatches((prev) => prev.map((batch) => {
-        if (!savedKinds.has(batch.kind)) return batch;
-        const parent = savedRecords.find((rec) =>
-          rec.kind === batch.kind && rec.depth === 0 && rec.source_key === batch.sourceKey
-        );
-        return parent
-          ? setBatchProgress(batch, parent.opening_packs, parent.ok_qty, parent.rejected)
-          : batch;
-      }));
-      setDirtyKinds(new Set());
+        setSavedResortingLogs((prev) => [
+          ...prev.filter((rec) => rec.kind !== kind),
+          ...normalizedRecords,
+        ]);
+        setResortingDateByUiId((prev) => {
+          const next = { ...prev };
+          for (const key of Object.keys(next)) {
+            if (kindFromUiId(key) === kind) delete next[key];
+          }
+          for (const rec of reconciled) {
+            const uiId = rec.depth === 0 ? rec.source_key : `${rec.source_key}#${rec.depth}`;
+            next[uiId] = rec.resorting_date;
+          }
+          return next;
+        });
+        setChildProgressById((prev) => {
+          const next = { ...prev };
+          for (const key of Object.keys(next)) {
+            if (kindFromUiId(key) === kind) delete next[key];
+          }
+          for (const rec of reconciled) {
+            if (rec.depth === 0) continue;
+            next[`${rec.source_key}#${rec.depth}`] = { okQty: rec.ok_qty, rejected: rec.rejected };
+          }
+          return next;
+        });
+        setResortingBatches((prev) => {
+          const parentBySourceKey = new Map<string, ResortingLogRecord>();
+          for (const rec of reconciled) {
+            if (rec.depth === 0) parentBySourceKey.set(rec.source_key, rec);
+          }
+          return prev.map((batch) => {
+            if (batch.kind !== kind) return batch;
+            const parent = parentBySourceKey.get(batch.sourceKey);
+            return parent
+              ? setBatchProgress(batch, parent.opening_packs, parent.ok_qty, parent.rejected)
+              : batch;
+          });
+        });
+        setDirtyKinds((prev) => {
+          if (!prev.has(kind)) return prev;
+          const next = new Set(prev);
+          next.delete(kind);
+          return next;
+        });
+      }
       toast.success('Changes saved successfully!', { duration: 2500 });
     } catch (err) {
       console.error('Failed to save resorting logs:', err);
-      toast.error('Could not save the resorting logs. Please try again.');
+      toast.error(
+        errorMessageOf(err, 'Could not save the resorting logs. Please try again.'),
+        { id: 'resorting-save-error' }
+      );
     } finally {
       setSaving(false);
     }
@@ -6662,14 +7110,17 @@ export const ResortingModule: React.FC = () => {
           ))
         : null;
 
+      const sqcExportView = activeKind === 'sqc' ? buildReportView(sqcDetailRows) : emptyView;
+      const qcExportView = activeKind === 'qc' ? buildReportView(qcDetailRows) : emptyView;
+
       const sheetMeta: Record<Exclude<ResortingKind, 'numbering'>, {
         sheet: string;
         file: string;
         rows: DisplayDetailRow[];
         totals: KindTotals;
       }> = {
-        sqc: { sheet: 'SQC', file: 'SQC', rows: sqcView.rows, totals: sqcView.totals },
-        qc: { sheet: 'QC HOLD', file: 'QC_HOLD', rows: qcView.rows, totals: qcView.totals },
+        sqc: { sheet: 'SQC', file: 'SQC', rows: sqcExportView.rows, totals: sqcExportView.totals },
+        qc: { sheet: 'QC HOLD', file: 'QC_HOLD', rows: qcExportView.rows, totals: qcExportView.totals },
       };
 
       const exportColumns = activeKind === 'numbering' ? NUMBERING_TABLE_COLUMNS : DETAIL_TABLE_COLUMNS;
@@ -6852,9 +7303,12 @@ export const ResortingModule: React.FC = () => {
     }
   };
 
+  const activeTabLoading = loading || secondaryLoading;
+  const activeLoadError = [loadError, secondaryLoadError].filter(Boolean).join(' | ');
+
   return (
     <div className="prm-root" ref={rootRef}>
-      <style>{PRM_STYLES}</style>
+      <ResortingStyles />
       <Toaster position="bottom-right" richColors />
 
       {/* ── Top toolbar: category tabs + report actions ──────────────────── */}
@@ -6903,11 +7357,11 @@ export const ResortingModule: React.FC = () => {
             className="prm-action-btn prm-action-btn--outline"
             type="button"
             onClick={handleRefresh}
-            disabled={loading}
+            disabled={activeTabLoading}
             title="Refresh report data"
             aria-label="Refresh report data"
           >
-            <RefreshCw className={loading ? 'animate-spin' : ''} /> Refresh
+            <RefreshCw className={activeTabLoading ? 'animate-spin' : ''} /> Refresh
           </button>
           <button className="prm-action-btn prm-action-btn--primary" type="button" onClick={handleExport} disabled={exporting}>
             <Download /> {exporting ? 'Exporting…' : 'Export Excel'}
@@ -7149,13 +7603,13 @@ export const ResortingModule: React.FC = () => {
           )}
         </div>
 
-        {loading && (
+        {activeTabLoading && (
           <p className="prm-status">Loading saved Resorting entries…</p>
         )}
-        {loadError && (
-          <p className="prm-status prm-status--error">{loadError}</p>
+        {activeLoadError && (
+          <p className="prm-status prm-status--error">{activeLoadError}</p>
         )}
-        {!loading && activeEntryCount === 0 && (showResortingReport || statusFilter !== 'pending') && (() => {
+        {!activeTabLoading && activeEntryCount === 0 && (showResortingReport || statusFilter !== 'pending') && (() => {
           const tabNames: Record<CategoryKind, string> = {
             sqc: 'SQC',
             qc: 'QC - HOLD',
@@ -7261,8 +7715,8 @@ export const ResortingModule: React.FC = () => {
                   onReportMonthChange={setReportMonth}
                   reportData={reportData}
                   defectCategoryByName={defectCategoryByName}
-                  loading={loading}
-                  loadError={loadError}
+                  loading={activeTabLoading}
+                  loadError={activeLoadError}
                 />
               )}
               {selectedLog?.kind === 'sqc' && (
@@ -7888,7 +8342,7 @@ export const ResortingModule: React.FC = () => {
                 </div>
               )}
 
-              {selectedLog?.kind !== 'report' && (statusFilter === 'completed' || statusFilter === 'all') && !loading && !loadError && (
+              {selectedLog?.kind !== 'report' && (statusFilter === 'completed' || statusFilter === 'all') && !activeTabLoading && !activeLoadError && (
                 <div className="prm-pagination print:hidden mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3">
                   <span className="text-xs font-medium text-slate-600">
                     Showing {activeEntryCount === 0 ? 0 : completedPageStart + 1}–{completedPageEnd} of {activeEntryCount} entries
