@@ -1851,7 +1851,7 @@ const InspectionTable: React.FC<InspectionTableProps> = ({
 };
 
 export const ColdandHotEndInspectionReport: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<TopTab>('hot-end');
+  const [activeTab, setActiveTab] = useState<TopTab>('hourly-hot-end');
   const [activeMachine, setActiveMachine] = useState<MachineId>(1);
   const [formData, setFormData] = useState<Record<MachineId, MachineFormData>>(() => makeInitialData());
   const [saveStatus, setSaveStatus] = useState<SaveStatus>({ kind: 'idle', message: '' });

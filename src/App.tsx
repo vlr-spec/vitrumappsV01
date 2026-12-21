@@ -43,10 +43,10 @@ const MainLayout: React.FC = () => {
       <Header />
 
       {/* Main Body with Collapsible Sidebar & Content Workspace */}
-      <div className="app-body flex flex-1 overflow-hidden">
+      <div className="app-body flex flex-1 min-w-0 overflow-hidden">
         <Sidebar />
 
-        <main className="app-main flex-1 overflow-y-auto bg-[#F8FAFC] pb-6 flex flex-col justify-between">
+        <main className="app-main min-w-0 flex-1 overflow-x-clip overflow-y-auto bg-[#F8FAFC] pb-6 flex flex-col justify-between">
           <ErrorBoundary>
             {activeModule === 'Dashboard' && <DashboardModule />}
             {activeModule === 'Production Planning' && <PlanningModule />}

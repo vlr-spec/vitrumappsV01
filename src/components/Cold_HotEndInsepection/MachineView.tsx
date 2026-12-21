@@ -230,18 +230,18 @@ const getGobCellClasses = (cell: GobCell, selected: boolean): string => {
       : 'mv-gob-defect-blink hover:brightness-[0.98]';
   }
   if (selected) {
-    return 'bg-blue-600 text-white shadow-[inset_0_0_0_1px_rgba(37,99,235,1)]';
+    return 'border-blue-600 bg-blue-600 text-white shadow-[inset_0_0_0_1px_rgba(37,99,235,1)]';
   }
   if (cell.status === 'defect') {
-    return 'bg-rose-50 text-rose-700 hover:bg-rose-100/70';
+    return 'border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100/70';
   }
   if (cell.status === 'warning') {
-    return 'bg-amber-50 text-amber-800 hover:bg-amber-100/70';
+    return 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100/70';
   }
   if (cell.status === 'ok') {
-    return 'bg-emerald-50/70 text-emerald-700 hover:bg-emerald-100/60';
+    return 'border-emerald-300 bg-emerald-50/70 text-emerald-700 hover:bg-emerald-100/60';
   }
-  return 'bg-white text-slate-600 hover:bg-blue-50/70 hover:text-blue-800';
+  return 'border-blue-200/90 bg-white text-slate-600 hover:border-blue-400 hover:bg-blue-50/70 hover:text-blue-800';
 };
 
 const getMachineGridColumns = (gobCount: number): string =>
@@ -278,39 +278,31 @@ const GobPairBox: React.FC<{
     : undefined;
 
   return (
-    <div className="flex min-h-9.5full min-w-0 items-stretch overflow-hidden rounded-md border border-blue-200/90 bg-white sm:min-h-10.5 xl:min-h-11">
-      {/* Small mould number box on the left side */}
-      <div
-        title={resolvedMouldNo ? `Mould No: ${resolvedMouldNo}` : 'Mould No from Hourly Hotend Inspection'}
-        className={`flex w-8 shrink-0 items-center justify-center border-r border-blue-200/90 px-0.5 text-center text-[9px] font-bold tabular-nums sm:w-9 sm:px-1 sm:text-[10px] xl:w-10 xl:text-[11px] ${
-          resolvedMouldNo
-            ? 'bg-blue-100/75 text-[#1e3a5f]'
-            : 'bg-blue-50/65 text-slate-400'
-        }`}
-      >
-        <span className="truncate leading-none">{resolvedMouldNo || '-'}</span>
-      </div>
-
-      {/* Inspection / full defect name box */}
-      <button
-        type="button"
-        onClick={onSelect}
-        aria-label={tooltipLabel}
-        aria-pressed={selected}
-        title={tooltipLabel}
-        style={defectStyle}
-        className={`relative flex min-w-0 flex-1 items-center justify-center border-0 px-1 py-1 text-center text-[9px] font-bold leading-tight transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-400 sm:px-1.5 sm:text-[10px] xl:text-[11px] ${getGobCellClasses(
-          cell,
-          selected,
-        )}`}
-      >
-        {isDefect ? (
-          <span className="line-clamp-2 wrap-break-word">{defectText}</span>
-        ) : selected ? (
-          <span>{cell.gob}</span>
-        ) : null}
-      </button>
-    </div>
+    <button
+      type="button"
+      onClick={onSelect}
+      aria-label={tooltipLabel}
+      aria-pressed={selected}
+      title={tooltipLabel}
+      style={defectStyle}
+      className={`relative flex min-h-9.5 w-full min-w-0 items-center justify-center overflow-hidden rounded-md border px-1.5 py-1 text-center text-[9px] font-bold leading-tight transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-400 sm:min-h-10.5 sm:px-2 sm:text-[10px] xl:min-h-11 xl:text-[11px] ${getGobCellClasses(
+        cell,
+        selected,
+      )}`}
+    >
+      {isDefect ? (
+        <span className="flex w-full min-w-0 flex-wrap items-center justify-center gap-x-1 gap-y-0.5 leading-tight">
+          <span className="line-clamp-2 max-w-full wrap-break-word">{defectText}</span>
+          {resolvedMouldNo && (
+            <span className="max-w-full truncate rounded bg-white/65 px-1 py-px text-[8.5px] font-extrabold tabular-nums opacity-90 ring-1 ring-current/20 sm:text-[9px] xl:text-[9.5px]">
+              ({resolvedMouldNo})
+            </span>
+          )}
+        </span>
+      ) : selected ? (
+        <span>{cell.gob}</span>
+      ) : null}
+    </button>
   );
 };
 

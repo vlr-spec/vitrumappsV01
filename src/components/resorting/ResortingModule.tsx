@@ -1435,7 +1435,13 @@ const PRM_STYLES = `
 .prm-grid thead tr.prm-grid-group th:first-child { border-top-left-radius: 6px; }
 .prm-grid thead tr.prm-grid-group th:last-child { border-top-right-radius: 6px; }
 .prm-name-cell { text-align: left !important; padding-left: 7px !important; }
-.prm-total-row td { font-weight: 700; background: #f8fafc; }
+.prm-total-row td,
+.prm-grid--sqc .prm-total-row td {
+  font-weight: 700;
+  background: #e2e8f0 !important;
+  border-top: 2px solid #94a3b8 !important;
+}
+.prm-input-sheet .prm-total-row td { padding: 5px 6px !important; text-align: center; }
 .prm-grid--sqc th { background: #D9E2F3; }
 .prm-grid--sqc th.prm-pack-col-head { line-height: 1.12; padding-left: 3px; padding-right: 3px; white-space: normal; }
 .prm-grid-code { font-weight: 700; }
@@ -1839,7 +1845,7 @@ const PRM_STYLES = `
     color: #000000 !important; padding: 6px 4px !important;
     border: 1px solid #94a3b8 !important; vertical-align: middle !important;
   }
-  .prm-total-row td { font-size: 10pt !important; font-weight: 700 !important; background: #f1f5f9 !important; }
+  .prm-total-row td, .prm-grid--sqc .prm-total-row td { font-size: 10pt !important; font-weight: 700 !important; background: #e2e8f0 !important; }
   .prm-grid--sqc .prm-mc-spacer td { height: 6px !important; background: #ffffff !important; border-color: #cbd5e1 !important; }
   .prm-grid tr, .prm-input-sheet tr { break-inside: avoid; page-break-inside: avoid; }
   .prm-date-popover, .prm-date-clear, .prm-date-value svg { display: none !important; }
@@ -2125,6 +2131,8 @@ const makeDetailBatch = (
   }, detail.packs, okQty, rejected);
 
 interface KindTotals {
+  cartons: number;
+  bottles: number;
   qty: number;
   ok: number;
   rejected: number;
@@ -2491,13 +2499,15 @@ const DetailTable: React.FC<{
   note?: string;
   /** Pending SQC/QC/Numbering rows default to yesterday when no resorting date is picked. */
   pendingDateDefault?: boolean;
+  /** Pending-only footer totals; omitted on Completed and All Data views. */
+  totals?: KindTotals;
 }> = React.memo(({
   kind, matrixLabel, rows, allMachines,
   defectCategoryByName, canEdit, viewOnly = false, editedUiIds, progressFor, onProgressChange,
   resortingDateFor, datePickerOpenFor, onToggleDatePicker,
   onClearResortingDate, dateDraft, onDateDraftChange,
   onPickResortingDate, onCommitResortingDate, onCloseDatePicker,
-  emptyMessage, groupByMachine = true, note, pendingDateDefault = false,
+  emptyMessage, groupByMachine = true, note, pendingDateDefault = false, totals,
 }) => {
   const columns = kind === 'numbering' ? NUMBERING_TABLE_COLUMNS : DETAIL_TABLE_COLUMNS;
   const columnCount = columns.length;
@@ -2612,10 +2622,60 @@ const DetailTable: React.FC<{
         </tr>
       )}
     </tbody>
+    {totals && rows.length > 0 && (
+      <tfoot>
+        <tr className="prm-total-row">
+          <td className="text-center">Total</td>
+          <td />
+          <td />
+          <td />
+          {showLot && <td />}
+          <td />
+          <td />
+          <td>{totals.cartons}</td>
+          <td>{totals.bottles}</td>
+          <td />
+          <td />
+          <td />
+          <td />
+          <td>{totals.ok}</td>
+          <td>{totals.rejected}</td>
+          <td>{totals.balance}</td>
+          <td>{totals.balanceQty}</td>
+          <td />
+        </tr>
+      </tfoot>
+    )}
   </table>
   </div>
   );
 });
+
+const InputSheetTotalFooter: React.FC<{
+  columns: DetailColumn[];
+  values: Partial<Record<string, string | number>>;
+  showDeleteColumn?: boolean;
+}> = ({ columns, values, showDeleteColumn = false }) => (
+  <tfoot>
+    <tr className="prm-total-row">
+      {columns.map((column, index) => {
+        if (column.checkbox) {
+          return <td key={`total-col-${index}`} className="prm-input-cell prm-input-check-cell" />;
+        }
+        if (column.label === 'Date') {
+          return <td key={`total-col-${index}`} className="prm-input-cell font-bold">Total</td>;
+        }
+        const val = column.label ? values[column.label] : undefined;
+        return (
+          <td key={`total-col-${index}`} className="prm-input-cell">
+            {val !== undefined && val !== '' ? val : ''}
+          </td>
+        );
+      })}
+      {showDeleteColumn && <td className="prm-input-cell print:hidden" />}
+    </tr>
+  </tfoot>
+);
 
 /**
  * Shared column layout for the PDI / Packing Conversion / Repacking / RFC input sheets. The final
@@ -5304,7 +5364,7 @@ export const ResortingModule: React.FC = () => {
     totals: KindTotals;
   } => {
     const rows: DisplayDetailRow[] = [];
-    const totals: KindTotals = { qty: 0, ok: 0, rejected: 0, balance: 0, balanceQty: 0 };
+    const totals: KindTotals = { cartons: 0, bottles: 0, qty: 0, ok: 0, rejected: 0, balance: 0, balanceQty: 0 };
 
     for (const base of baseRows) {
       const parentProgress = reportProgressFor(base.sourceKey, base.packs);
@@ -5315,6 +5375,8 @@ export const ResortingModule: React.FC = () => {
         isChild: false,
         depth: 0,
       });
+      totals.cartons += Math.max(0, base.packs);
+      totals.bottles += base.pcsPerPack > 0 && base.packs > 0 ? base.pcsPerPack * base.packs : 0;
       totals.qty += base.qty;
       totals.ok += parentProgress.okQty;
       totals.rejected += parentProgress.rejected;
@@ -5864,7 +5926,7 @@ export const ResortingModule: React.FC = () => {
   // What the sheet actually renders: base rows plus their linked continuations.
   // Memoized per active tab so typing in one sheet never rebuilds inactive sheets.
   const emptyView = useMemo<{ rows: DisplayDetailRow[]; totals: KindTotals }>(
-    () => ({ rows: [], totals: { qty: 0, ok: 0, rejected: 0, balance: 0, balanceQty: 0 } }),
+    () => ({ rows: [], totals: { cartons: 0, bottles: 0, qty: 0, ok: 0, rejected: 0, balance: 0, balanceQty: 0 } }),
     []
   );
   const sqcView = useMemo(
@@ -5879,6 +5941,101 @@ export const ResortingModule: React.FC = () => {
     () => (selectedLog.kind === 'numbering' ? buildReportView(numberingDetailRows) : emptyView),
     [selectedLog.kind, numberingDetailRows, reportBatchBySourceKey, childProgressById, emptyView]
   );
+
+  const computeCartonSheetPendingTotals = useCallback((
+    rows: ReadonlyArray<{
+      id: string;
+      packSize: string;
+      cartons: string;
+      bottles: string;
+      okQty: string;
+      rejected: string;
+      balance: string;
+    }>
+  ): Partial<Record<string, number>> => {
+    let cartons = 0;
+    let bottles = 0;
+    let ok = 0;
+    let rejected = 0;
+    let balance = 0;
+    let balanceQty = 0;
+    for (const row of rows) {
+      const rowCartons = asNum(row.cartons);
+      const packSize = asNum(row.packSize);
+      cartons += rowCartons;
+      bottles += asNum(row.bottles);
+      const chain = buildInputContinuationChain(row.id, rowCartons, row.okQty, row.rejected);
+      let rowOk = asNum(row.okQty);
+      let rowRej = asNum(row.rejected);
+      for (const child of chain) {
+        rowOk += child.okQty;
+        rowRej += child.rejected;
+      }
+      const leafBalance = chain.length > 0 ? chain[chain.length - 1].balance : asNum(row.balance);
+      ok += rowOk;
+      rejected += rowRej;
+      balance += leafBalance;
+      balanceQty += packSize > 0 ? leafBalance * packSize : 0;
+    }
+    return {
+      Cartons: cartons,
+      Bottles: bottles,
+      'OK Qty (Cartons)': ok,
+      'Rejected (Cartons)': rejected,
+      'Balance (Cartons)': balance,
+      'Balance Qty': balanceQty,
+    };
+  }, [buildInputContinuationChain]);
+
+  const pdiPendingTotals = useMemo<Partial<Record<string, number>>>(
+    () => (selectedLog.kind === 'pdi' && statusFilter === 'pending' ? computeCartonSheetPendingTotals(pdiPageRows) : {}),
+    [computeCartonSheetPendingTotals, pdiPageRows, selectedLog.kind, statusFilter]
+  );
+  const repackingPendingTotals = useMemo<Partial<Record<string, number>>>(
+    () => (selectedLog.kind === 'repacking' && statusFilter === 'pending' ? computeCartonSheetPendingTotals(repackingPageRows) : {}),
+    [computeCartonSheetPendingTotals, repackingPageRows, selectedLog.kind, statusFilter]
+  );
+  const rfcPendingTotals = useMemo<Partial<Record<string, number>>>(
+    () => (selectedLog.kind === 'rfc' && statusFilter === 'pending' ? computeCartonSheetPendingTotals(rfcPageRows) : {}),
+    [computeCartonSheetPendingTotals, rfcPageRows, selectedLog.kind, statusFilter]
+  );
+  const packingPendingTotals = useMemo<Partial<Record<string, number>>>(() => {
+    if (selectedLog.kind !== 'packingConversion' || statusFilter !== 'pending') return {};
+    let cartons = 0;
+    let sourceBottles = 0;
+    let repackCartons = 0;
+    let okBottles = 0;
+    let rejectedBottles = 0;
+    let balanceBottles = 0;
+    for (const row of packingConversionPageRows) {
+      const chain = buildPackingChain(row);
+      cartons += asNum(row.cartons);
+      sourceBottles += chain.sourceBottles;
+      repackCartons += chain.parentCalc.repackCartons;
+      okBottles += chain.parentCalc.okBottles;
+      rejectedBottles += chain.parentCalc.rejectedBottles;
+      for (const leg of chain.manual) {
+        repackCartons += leg.calc.repackCartons;
+        okBottles += leg.calc.okBottles;
+        rejectedBottles += leg.calc.rejectedBottles;
+      }
+      for (const leg of chain.auto) {
+        repackCartons += leg.calc.repackCartons;
+        okBottles += leg.calc.okBottles;
+        rejectedBottles += leg.calc.rejectedBottles;
+      }
+      balanceBottles += chain.leafBalance;
+    }
+    return {
+      Cartons: cartons,
+      Bottles: sourceBottles,
+      'Repack Cartons': repackCartons,
+      'OK Qty (Bottles)': okBottles,
+      'Rejected (Bottles)': rejectedBottles,
+      'Balance (Bottles)': balanceBottles,
+      'Balance Qty': balanceBottles,
+    };
+  }, [buildPackingChain, packingConversionPageRows, selectedLog.kind, statusFilter]);
 
   const displayProgressFor = useCallback((row: DisplayDetailRow, holdPacks: number): ProgressSnapshot =>
     row.isChild
@@ -7735,6 +7892,7 @@ export const ResortingModule: React.FC = () => {
                   emptyMessage="No SQC records match the selected filters."
                   groupByMachine={statusFilter === 'pending'}
                   pendingDateDefault={statusFilter === 'pending'}
+                  totals={statusFilter === 'pending' ? sqcView.totals : undefined}
                 />
               )}
               {selectedLog?.kind === 'qc' && (
@@ -7754,6 +7912,7 @@ export const ResortingModule: React.FC = () => {
                   note="Note : Amber colour of the bottle is within specification."
                   groupByMachine={statusFilter === 'pending'}
                   pendingDateDefault={statusFilter === 'pending'}
+                  totals={statusFilter === 'pending' ? qcView.totals : undefined}
                 />
               )}
               {selectedLog?.kind === 'numbering' && (
@@ -7774,6 +7933,7 @@ export const ResortingModule: React.FC = () => {
                       emptyMessage="No NUMBERING records match the selected filters."
                       groupByMachine={statusFilter === 'pending'}
                       pendingDateDefault={statusFilter === 'pending'}
+                      totals={statusFilter === 'pending' ? numberingView.totals : undefined}
                     />
                   </div>
                   <div className="hidden print:block">
@@ -7806,6 +7966,7 @@ export const ResortingModule: React.FC = () => {
                             {...datePickerProps}
                             emptyMessage="No pending NUMBERING records."
                             pendingDateDefault
+                            totals={pendingView.totals}
                           />
                           <div className="mb-2 mt-4 text-[11px] font-bold text-blue-900">Completed</div>
                           <DetailTable
@@ -7937,6 +8098,9 @@ export const ResortingModule: React.FC = () => {
                         );
                       })}
                     </tbody>
+                    {pdiPageRows.length > 0 && (
+                      <InputSheetTotalFooter columns={PDI_TABLE_COLUMNS} values={pdiPendingTotals} showDeleteColumn />
+                    )}
                   </table>
                   </div>
                 </div>
@@ -8123,6 +8287,9 @@ export const ResortingModule: React.FC = () => {
                         );
                       })}
                     </tbody>
+                    {packingConversionPageRows.length > 0 && (
+                      <InputSheetTotalFooter columns={PACKING_CONVERSION_TABLE_COLUMNS} values={packingPendingTotals} showDeleteColumn />
+                    )}
                   </table>
                   </div>
                 </div>
@@ -8224,6 +8391,9 @@ export const ResortingModule: React.FC = () => {
                         );
                       })}
                     </tbody>
+                    {repackingPageRows.length > 0 && (
+                      <InputSheetTotalFooter columns={REPACKING_TABLE_COLUMNS} values={repackingPendingTotals} showDeleteColumn />
+                    )}
                   </table>
                   </div>
                 </div>
@@ -8337,6 +8507,9 @@ export const ResortingModule: React.FC = () => {
                         );
                       })}
                     </tbody>
+                    {rfcPageRows.length > 0 && (
+                      <InputSheetTotalFooter columns={RFC_TABLE_COLUMNS} values={rfcPendingTotals} showDeleteColumn />
+                    )}
                   </table>
                   </div>
                 </div>

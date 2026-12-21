@@ -44,7 +44,8 @@
     overflow: visible;
   }
   .app-main {
-    overflow: visible !important;
+    overflow-y: visible !important;
+    overflow-x: clip !important;
     min-width: 0 !important;
   }
 

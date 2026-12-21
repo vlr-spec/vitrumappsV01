@@ -2740,9 +2740,9 @@ doc.text(title, 14, 25);
   };
 
   return (
-    <div className="space-y-4">
+    <div className="w-full max-w-full min-w-0 overflow-x-clip md:overflow-visible space-y-4">
       {/* Filters Card */}
-      <div className="bg-white border border-[#D1D5DB] rounded-lg">
+      <div className="w-full max-w-full min-w-0 overflow-hidden bg-white border border-[#D1D5DB] rounded-lg">
         {/* Card Header */}
         <div className="flex items-center justify-between px-4 py-3">
           <div className="flex items-center gap-2">
@@ -2761,13 +2761,13 @@ doc.text(title, 14, 25);
         {showFilters && (
           <>
             <div className="border-t border-[#E5E7EB]" />
-            <div className="px-4 py-3 flex flex-wrap items-center gap-3">
+            <div className="px-4 py-3 flex flex-wrap items-center gap-3 min-w-0">
 
               {/* Filter controls row */}
-              <div className="flex items-end w-full">
+              <div className="flex flex-col gap-3 w-full min-w-0 md:flex-row md:items-end md:gap-0">
                 {/* Date filters */}
-                <div className="flex items-end gap-2">
-                  <div>
+                <div className="grid grid-cols-2 gap-2 w-full min-w-0 md:flex md:items-end md:gap-2 md:w-auto">
+                  <div className="min-w-0 md:min-w-auto">
                     <label className="block text-[11px] font-medium text-[#6B7280] mb-0.5">
                       From Date
                     </label>
@@ -2775,11 +2775,11 @@ doc.text(title, 14, 25);
                       type="date"
                       value={draftFromDate}
                       onChange={e => setDraftFromDate(e.target.value)}
-                      className="h-8 px-2 text-xs border border-[#E5E7EB] rounded bg-white text-[#111827] focus:outline-none focus:border-[#2563EB]"
+                      className="h-8 w-full min-w-0 px-2 text-[11px] border border-[#E5E7EB] rounded bg-white text-[#111827] focus:outline-none focus:border-[#2563EB] md:w-auto md:text-xs"
                     />
                   </div>
 
-                  <div>
+                  <div className="min-w-0 md:min-w-auto">
                     <label className="block text-[11px] font-medium text-[#6B7280] mb-0.5">
                       To Date
                     </label>
@@ -2787,16 +2787,16 @@ doc.text(title, 14, 25);
                       type="date"
                       value={draftToDate}
                       onChange={e => setDraftToDate(e.target.value)}
-                      className="h-8 px-2 text-xs border border-[#E5E7EB] rounded bg-white text-[#111827]"
+                      className="h-8 w-full min-w-0 px-2 text-[11px] border border-[#E5E7EB] rounded bg-white text-[#111827] md:w-auto md:text-xs"
                     />
                   </div>
 
                   {/* Action buttons */}
-                  <div className="flex items-center gap-1.5">
+                  <div className="col-span-2 grid grid-cols-2 gap-2 w-full min-w-0 md:flex md:items-center md:gap-1.5 md:w-auto">
                     <button
                       type="button"
                       onClick={handleApply}
-                      className="h-8 px-3 text-xs font-semibold bg-[#2563EB] text-white rounded hover:bg-[#1D4ED8] transition-colors"
+                      className="h-8 w-full min-w-0 px-3 text-xs font-semibold bg-[#2563EB] text-white rounded hover:bg-[#1D4ED8] transition-colors md:w-auto"
                     >
                       Apply
                     </button>
@@ -2804,7 +2804,7 @@ doc.text(title, 14, 25);
                     <button
                       type="button"
                       onClick={handleReset}
-                      className="h-8 px-3 text-xs font-medium border border-[#E5E7EB] rounded bg-white text-[#374151] hover:bg-[#F8FAFC] transition-colors"
+                      className="h-8 w-full min-w-0 px-3 text-xs font-medium border border-[#E5E7EB] rounded bg-white text-[#374151] hover:bg-[#F8FAFC] transition-colors md:w-auto"
                     >
                       Clear Filter
                     </button>
@@ -2812,7 +2812,7 @@ doc.text(title, 14, 25);
                 </div>
 
                 {/* Month navigation - far right */}
-                <div className="ml-auto flex items-center gap-1.5">
+                <div className="grid grid-cols-3 gap-1.5 w-full min-w-0 md:ml-auto md:flex md:items-center md:gap-1.5 md:w-auto">
                   {/* Previous Month */}
                   <button
                     onClick={() => {
@@ -2826,10 +2826,10 @@ doc.text(title, 14, 25);
 
                       switchToMonth(previousMonth);
                     }}
-                    className="h-8 flex items-center gap-1 px-2.5 text-xs font-medium border border-[#E5E7EB] rounded bg-white text-[#374151] hover:bg-[#F8FAFC] transition-colors"
+                    className="h-8 min-w-0 flex items-center justify-center gap-1 px-1 text-[10px] font-medium border border-[#E5E7EB] rounded bg-white text-[#374151] hover:bg-[#F8FAFC] transition-colors md:justify-start md:px-2.5 md:text-xs"
                   >
-                    <ChevronLeft size={12} />
-                    Previous Month
+                    <ChevronLeft size={12} className="shrink-0" />
+                    <span className="truncate">Previous Month</span>
                   </button>
 
                   {/* Current Month */}
@@ -2842,12 +2842,12 @@ doc.text(title, 14, 25);
 
                       switchToMonth(currentMonth);
                     }}
-                    className={`h-8 px-2.5 text-xs font-medium border rounded transition-colors ${isSelectedMonthCurrentMonth
+                    className={`h-8 min-w-0 px-1 text-[10px] font-medium border rounded transition-colors md:px-2.5 md:text-xs ${isSelectedMonthCurrentMonth
                       ? 'bg-[#2563EB] text-white border-[#2563EB] hover:bg-[#1D4ED8]'
                       : 'border-[#E5E7EB] bg-white text-[#374151] hover:bg-[#F8FAFC]'
                       }`}
                   >
-                    Current Month
+                    <span className="block truncate">Current Month</span>
                   </button>
 
                   {/* Next Month */}
@@ -2863,55 +2863,57 @@ doc.text(title, 14, 25);
 
                       switchToMonth(nextMonth);
                     }}
-                    className="h-8 flex items-center gap-1 px-2.5 text-xs font-medium border border-[#E5E7EB] rounded bg-white text-[#374151] hover:bg-[#F8FAFC] transition-colors"
+                    className="h-8 min-w-0 flex items-center justify-center gap-1 px-1 text-[10px] font-medium border border-[#E5E7EB] rounded bg-white text-[#374151] hover:bg-[#F8FAFC] transition-colors md:justify-start md:px-2.5 md:text-xs"
                   >
-                    Next Month
-                    <ChevronRight size={12} />
+                    <span className="truncate">Next Month</span>
+                    <ChevronRight size={12} className="shrink-0" />
                   </button>
                 </div>
               </div>
             </div>
 
             <div className="border-t border-[#E5E7EB]" />
-            <div className="px-4 py-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="px-4 py-2 flex flex-col gap-2 min-w-0 md:flex-row md:flex-wrap md:items-center md:justify-between md:gap-2">
               {/* Left: Column toggles & Flagged Badge */}
-              <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex flex-col gap-2 min-w-0 md:flex-row md:flex-wrap md:items-center md:gap-2">
+                <div className="grid grid-cols-3 gap-1.5 w-full min-w-0 md:flex md:items-center md:gap-2 md:w-auto">
                 <button
                   onClick={() => setShowSection(s => !s)}
-                  className={`flex items-center gap-1.5 h-7 px-2.5 text-xs font-semibold rounded-full border transition-all
+                  className={`flex items-center justify-center gap-1 sm:gap-1.5 h-7 min-w-0 px-1.5 text-[10px] font-semibold rounded-full border transition-all whitespace-nowrap md:justify-start md:px-2.5 md:text-xs
                     ${showSection
                       ? 'bg-[#7C3AED] text-white border-[#7C3AED] shadow-sm'
                       : 'bg-white text-[#6B7280] border-[#E5E7EB] hover:border-[#7C3AED] hover:text-[#7C3AED]'
                     }`}
                 >
-                  <span className={`w-1.5 h-1.5 rounded-full transition-colors ${showSection ? 'bg-white' : 'bg-[#D1D5DB]'}`} />
-                  Section {showSection ? 'ON' : 'OFF'}
+                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 transition-colors ${showSection ? 'bg-white' : 'bg-[#D1D5DB]'}`} />
+                  <span className="truncate">Section {showSection ? 'ON' : 'OFF'}</span>
                 </button>
                 <button
                   onClick={() => setShowWt(s => !s)}
-                  className={`flex items-center gap-1.5 h-7 px-2.5 text-xs font-semibold rounded-full border transition-all
+                  className={`flex items-center justify-center gap-1 sm:gap-1.5 h-7 min-w-0 px-1.5 text-[10px] font-semibold rounded-full border transition-all whitespace-nowrap md:justify-start md:px-2.5 md:text-xs
                     ${showWt
                       ? 'bg-[#7C3AED] text-white border-[#7C3AED] shadow-sm'
                       : 'bg-white text-[#6B7280] border-[#E5E7EB] hover:border-[#7C3AED] hover:text-[#7C3AED]'
                     }`}
                 >
-                  <span className={`w-1.5 h-1.5 rounded-full transition-colors ${showWt ? 'bg-white' : 'bg-[#D1D5DB]'}`} />
-                  Weight {showWt ? 'ON' : 'OFF'}
+                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 transition-colors ${showWt ? 'bg-white' : 'bg-[#D1D5DB]'}`} />
+                  <span className="truncate">Weight {showWt ? 'ON' : 'OFF'}</span>
                 </button>
                 <button
                   onClick={() => setShowCut(s => !s)}
-                  className={`flex items-center gap-1.5 h-7 px-2.5 text-xs font-semibold rounded-full border transition-all
+                  className={`flex items-center justify-center gap-1 sm:gap-1.5 h-7 min-w-0 px-1.5 text-[10px] font-semibold rounded-full border transition-all whitespace-nowrap md:justify-start md:px-2.5 md:text-xs
                     ${showCut
                       ? 'bg-[#7C3AED] text-white border-[#7C3AED] shadow-sm'
                       : 'bg-white text-[#6B7280] border-[#E5E7EB] hover:border-[#7C3AED] hover:text-[#7C3AED]'
                     }`}
                 >
-                  <span className={`w-1.5 h-1.5 rounded-full transition-colors ${showCut ? 'bg-white' : 'bg-[#D1D5DB]'}`} />
-                  Cut Speed {showCut ? 'ON' : 'OFF'}
+                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 transition-colors ${showCut ? 'bg-white' : 'bg-[#D1D5DB]'}`} />
+                  <span className="truncate">Cut Speed {showCut ? 'ON' : 'OFF'}</span>
                 </button>
+                </div>
 
                 {flaggedCells.length > 0 && (
-                  <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-red-50 border border-red-200 text-red-700 text-xs ml-2">
+                  <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-full bg-red-50 border border-red-200 text-red-700 text-xs md:ml-2">
                     <AlertCircle size={13} className="text-red-500 shrink-0" />
                     <span className="font-semibold">{flaggedCells.length}</span>
                     <span>{flaggedCells.length === 1 ? 'cell needs a bottle' : 'cells need a bottle'}</span>
@@ -2927,19 +2929,25 @@ doc.text(title, 14, 25);
               </div>
 
               {/* Right: Action buttons */}
-              <div className="flex items-center gap-2">
+              <div className="grid grid-cols-4 gap-1.5 w-full min-w-0 md:flex md:items-center md:gap-2 md:w-auto">
                 <button
                   onClick={handlePrint}
                   disabled={isPrinting}
-                  className="h-9 flex items-center gap-2 px-7 text-sm font-medium border border-[#E5E7EB] rounded bg-white text-[#374151] hover:bg-[#F8FAFC] transition-colors disabled:opacity-60 disabled:cursor-not-allowed">
-                  <Printer size={14} /> {isPrinting ? 'Printing...' : 'Print'}
+                  aria-label={isPrinting ? 'Printing...' : 'Print'}
+                  title={isPrinting ? 'Printing...' : 'Print'}
+                  className="h-11 min-w-0 flex flex-col items-center justify-center gap-0.5 px-1 text-[10px] leading-tight font-medium border border-[#E5E7EB] rounded bg-white text-[#374151] hover:bg-[#F8FAFC] transition-colors disabled:opacity-60 disabled:cursor-not-allowed md:h-9 md:flex-row md:justify-start md:gap-2 md:px-7 md:text-sm md:leading-normal">
+                  <Printer size={14} className="shrink-0" />
+                  <span className="max-w-full truncate">{isPrinting ? 'Printing...' : 'Print'}</span>
                 </button>
 
                 <button
                   onClick={handleExport}
                   disabled={isExporting}
-                  className="h-9 flex items-center gap-2 px-6 text-sm font-medium border border-[#E5E7EB] rounded bg-white text-[#374151] hover:bg-[#F8FAFC] transition-colors disabled:opacity-60 disabled:cursor-not-allowed">
-                  <Download size={14} /> {isExporting ? 'Exporting...' : 'Export'}
+                  aria-label={isExporting ? 'Exporting...' : 'Export'}
+                  title={isExporting ? 'Exporting...' : 'Export'}
+                  className="h-11 min-w-0 flex flex-col items-center justify-center gap-0.5 px-1 text-[10px] leading-tight font-medium border border-[#E5E7EB] rounded bg-white text-[#374151] hover:bg-[#F8FAFC] transition-colors disabled:opacity-60 disabled:cursor-not-allowed md:h-9 md:flex-row md:justify-start md:gap-2 md:px-6 md:text-sm md:leading-normal">
+                  <Download size={14} className="shrink-0" />
+                  <span className="max-w-full truncate">{isExporting ? 'Exporting...' : 'Export'}</span>
                 </button>
 
                 {canEdit && (
@@ -2954,8 +2962,11 @@ doc.text(title, 14, 25);
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
-                      className="h-9 flex items-center gap-2 px-4 text-sm font-medium border border-[#E5E7EB] rounded bg-white text-[#374151] hover:bg-[#F8FAFC] transition-colors">
-                      <Upload size={14} /> Import Excel
+                      aria-label="Import Excel"
+                      title="Import Excel"
+                      className="h-11 min-w-0 flex flex-col items-center justify-center gap-0.5 px-1 text-[10px] leading-tight font-medium border border-[#E5E7EB] rounded bg-white text-[#374151] hover:bg-[#F8FAFC] transition-colors md:h-9 md:flex-row md:justify-start md:gap-2 md:px-4 md:text-sm md:leading-normal">
+                      <Upload size={14} className="shrink-0" />
+                      <span className="max-w-full truncate">Import Excel</span>
                     </button>
                   </>
                 )}
@@ -2964,10 +2975,10 @@ doc.text(title, 14, 25);
                   <button
                     type="button"
                     onClick={handleClearFlagsInRange}
-                    className="h-9 flex items-center gap-1.5 px-3 text-sm font-medium border border-rose-200 rounded bg-rose-50 text-rose-700 hover:bg-rose-100 transition-colors cursor-pointer"
+                    aria-label={`Clear all unmatched bottle highlights in the current view (${visibleFlagsCount})`}
                     title="Clear all unmatched bottle highlights in the current view"
-                  >
-                    <X size={14} /> Clear highlights ({visibleFlagsCount})
+                    className="col-span-4 order-2 w-full min-w-0 h-9 flex items-center justify-center gap-1.5 px-3 text-sm font-medium border border-rose-200 rounded bg-rose-50 text-rose-700 hover:bg-rose-100 transition-colors cursor-pointer md:order-0 md:col-auto md:w-auto md:justify-start">
+                    <X size={14} className="shrink-0" /> Clear highlights ({visibleFlagsCount})
                   </button>
                 )}
 
@@ -2977,8 +2988,11 @@ doc.text(title, 14, 25);
                     reloadJobsForWindow(appliedFromDate, appliedToDate);
                     void reloadFlags(appliedFromDate, appliedToDate);
                   }}
-                  className="h-9 flex items-center gap-2 px-4 text-sm font-medium border border-[#E5E7EB] rounded bg-white text-[#374151] hover:bg-[#F8FAFC] transition-colors">
-                  <RefreshCw size={14} /> Refresh
+                  aria-label="Refresh"
+                  title="Refresh"
+                  className="order-1 h-11 min-w-0 flex flex-col items-center justify-center gap-0.5 px-1 text-[10px] leading-tight font-medium border border-[#E5E7EB] rounded bg-white text-[#374151] hover:bg-[#F8FAFC] transition-colors md:order-0 md:h-9 md:flex-row md:justify-start md:gap-2 md:px-4 md:text-sm md:leading-normal">
+                  <RefreshCw size={14} className="shrink-0" />
+                  <span className="max-w-full truncate">Refresh</span>
                 </button>
               </div>
             </div>
@@ -2987,7 +3001,7 @@ doc.text(title, 14, 25);
       </div>
 
       {/* Table Container */}
-      <div className="bg-white border border-[#E5E7EB] rounded-lg overflow-hidden">
+      <div className="w-full max-w-full min-w-0 overflow-hidden bg-white border border-[#E5E7EB] rounded-lg">
         {/* Toolbar */}
         <div className="flex items-center justify-between px-4 py-2 border-b border-[#E5E7EB] bg-[#F8FAFC]">
           <div className="flex items-center">
@@ -3012,46 +3026,45 @@ doc.text(title, 14, 25);
             {isSaving ? 'Saving…' : 'Save'}
           </button> */}
         </div>
-        <div className="overflow-x-auto">
-          <div className="max-h-[calc(100vh-240px)] overflow-y-auto">
-            <table id="production-planning-table" className="w-full min-w-375 border-collapse text-sm">
+        <div className="w-full max-w-full min-w-0 max-h-[calc(100vh-240px)] overflow-x-auto overflow-y-auto overscroll-x-contain touch-pan-x">
+            <table id="production-planning-table" className="w-full min-w-230 md:min-w-375 border-collapse text-sm">
               <thead className="sticky top-0 z-10">
                 {/* Machine group header */}
                 <tr className="bg-[#DBEAFE] border-b border-[#BFDBFE]">
-                  <th className="px-3 py-2.5 text-left text-xs font-semibold text-[#1E40AF] border-r border-[#BFDBFE] w-15 sticky left-0 bg-[#DBEAFE]">
+                  <th className="px-1.5 py-1 md:px-3 md:py-2.5 text-left text-xs font-semibold text-[#1E40AF] border-r border-[#BFDBFE] w-24 md:w-15 sticky left-0 bg-[#DBEAFE]">
                     Date
                   </th>
                   {[1, 2, 3, 4].map(n => (
-                    <th key={n} colSpan={3 + (showSection ? 1 : 0) + (showWt ? 1 : 0) + (showCut ? 1 : 0)} className="px-3 py-2.5 text-center text-xs font-semibold text-[#1E40AF] border-r border-[#BFDBFE]">
+                    <th key={n} colSpan={3 + (showSection ? 1 : 0) + (showWt ? 1 : 0) + (showCut ? 1 : 0)} className="px-1.5 py-1 md:px-3 md:py-2.5 text-center text-xs font-semibold text-[#1E40AF] border-r border-[#BFDBFE]">
                       Machine No {n}
                     </th>
                   ))}
-                  <th className="px-3 py-2.5 text-center text-xs font-semibold text-[#1E40AF] w-20">
+                  <th className="px-1.5 py-1 md:px-3 md:py-2.5 text-center text-xs font-semibold text-[#1E40AF] w-20">
                     Total Draw
                   </th>
                 </tr>
                 {/* Sub-header */}
                 <tr className="bg-[#EFF6FF] border-b border-[#E5E7EB]">
-                  <th className="px-3 py-2 text-left text-xs font-semibold text-[#374151] border-r border-[#E5E7EB] sticky left-0 bg-[#EFF6FF]"></th>
+                  <th className="px-1.5 py-1 md:px-3 md:py-2 text-left text-xs font-semibold text-[#374151] border-r border-[#E5E7EB] sticky left-0 bg-[#EFF6FF]"></th>
                   {[0, 1, 2, 3].map(mIdx => (
                     <React.Fragment key={mIdx}>
-                      <th className="px-2 py-2 text-center text-xs font-semibold text-black border-r border-[#E5E7EB] w-40 bg-[#EFF6FF]">
+                      <th className="px-1.5 py-1 md:px-2 md:py-2 text-center text-xs font-semibold text-black border-r border-[#E5E7EB] w-40 bg-[#EFF6FF]">
                         Bottle Name
                       </th>
                       {showSection && (
-                        <th className="px-2 py-2 text-center text-xs font-semibold text-[#7C3AED] border-r border-[#E5E7EB] w-10 bg-[#F5F3FF]">Section</th>
+                        <th className="px-1.5 py-1 md:px-2 md:py-2 text-center text-xs font-semibold text-[#7C3AED] border-r border-[#E5E7EB] w-10 bg-[#F5F3FF]">Section</th>
                       )}
                       {showWt && (
-                        <th className="px-2 py-2 text-center text-xs font-semibold text-[#050505] border-r border-[#E5E7EB] w-13.75">Weight</th>
+                        <th className="px-1.5 py-1 md:px-2 md:py-2 text-center text-xs font-semibold text-[#050505] border-r border-[#E5E7EB] w-13.75">Weight</th>
                       )}
                       {showCut && (
-                        <th className="px-2 py-2 text-center text-xs font-semibold text-[#000000] border-r border-[#E5E7EB] w-15">Cut</th>
+                        <th className="px-1.5 py-1 md:px-2 md:py-2 text-center text-xs font-semibold text-[#000000] border-r border-[#E5E7EB] w-15">Cut</th>
                       )}
-                      <th className="px-2 py-2 text-center text-xs font-semibold text-[#000000] border-r border-[#E5E7EB] w-15">Quantity</th>
-                      <th className="px-2 py-2 text-center text-xs font-semibold text-[#000000] border-r border-[#E5E7EB] w-13.75">Draw</th>
+                      <th className="px-1.5 py-1 md:px-2 md:py-2 text-center text-xs font-semibold text-[#000000] border-r border-[#E5E7EB] w-15">Quantity</th>
+                      <th className="px-1.5 py-1 md:px-2 md:py-2 text-center text-xs font-semibold text-[#000000] border-r border-[#E5E7EB] w-13.75">Draw</th>
                     </React.Fragment>
                   ))}
-                  <th className="px-2 py-2 text-center text-xs font-semibold text-[#374151]"></th>
+                  <th className="px-1.5 py-1 md:px-2 md:py-2 text-center text-xs font-semibold text-[#374151]"></th>
                 </tr>
               </thead>
               <tbody>
@@ -3101,7 +3114,7 @@ doc.text(title, 14, 25);
                         {isFirstSlot && (
                           <td
                             rowSpan={maxSlots}
-                            className={`px-2 text-[13px] text-[#111827] border-r border-[#E5E7EB] font-semibold whitespace-nowrap sticky left-0 align-top pt-1 ${dateBg}`}
+                            className={`px-1.5 pb-1 text-xs md:px-2 md:pb-0 md:text-[13px] text-[#111827] border-r border-[#E5E7EB] font-semibold whitespace-nowrap sticky left-0 align-top pt-1 ${dateBg}`}
                           >
                             <div
                               className="relative group cursor-default"
@@ -3170,7 +3183,7 @@ doc.text(title, 14, 25);
                             return (
                               <React.Fragment key={mIdx}>
                                 {/* BN */}
-                                <td className={`px-2 py-1.5 border-l-2 border-r border-[#E5E7EB] ${cellBg}`}
+                                <td className={`px-1.5 py-1 border-l-2 border-r border-[#E5E7EB] md:px-2 md:py-1.5 ${cellBg}`}
                                   style={{ borderLeftColor: accentColor }}>
                                   <div className="flex items-center justify-between gap-1 mb-0.5">
                                     <div className="flex items-center gap-0.5">
@@ -3240,18 +3253,18 @@ doc.text(title, 14, 25);
                                 )}
                                 {/* Wt */}
                                 {showWt && (
-                                  <td className={`px-2 text-center border-r border-[#E5E7EB] ${cellBg}`}>
+                                  <td className={`px-1.5 text-center border-r border-[#E5E7EB] md:px-2 ${cellBg}`}>
                                     <span className={txt}>{completedJob.wt || '—'}</span>
                                   </td>
                                 )}
                                 {/* Cut */}
                                 {showCut && (
-                                  <td className={`px-2 text-center border-r border-[#E5E7EB] ${cellBg}`}>
+                                  <td className={`px-1.5 text-center border-r border-[#E5E7EB] md:px-2 ${cellBg}`}>
                                     <span className={txt}>{completedJob.speeds || '—'}</span>
                                   </td>
                                 )}
                                 {/* Qty */}
-                                <td className={`px-2 text-center border-r border-[#E5E7EB] ${cellBg}`}>
+                                <td className={`px-1.5 text-center border-r border-[#E5E7EB] md:px-2 ${cellBg}`}>
                                   <span className="text-sm font-medium text-[#111827]">
                                     {(() => {
                                       const cQty = getCumulativeQty(rowIdx, completedJob, mIdx);
@@ -3260,7 +3273,7 @@ doc.text(title, 14, 25);
                                   </span>
                                 </td>
                                 {/* Draw */}
-                                <td className={`px-2 text-center border-r border-[#E5E7EB] ${cellBg}`}>
+                                <td className={`px-1.5 text-center border-r border-[#E5E7EB] md:px-2 ${cellBg}`}>
                                   <span className={txt}>
                                     {completedDraw > 0
                                       ? completedDraw.toFixed(1)
@@ -3311,7 +3324,7 @@ doc.text(title, 14, 25);
                               {/* BN */}
                               <td
                                 id={`cell-${rowIdx}-${mIdx}`}
-                                className={`px-2 py-1.5 border-l-2 border-r border-[#E5E7EB] ${cellBg} ${needsBottle ? 'cell-import-flag' : ''}`}
+                                className={`px-1.5 py-1 border-l-2 border-r border-[#E5E7EB] md:px-2 md:py-1.5 ${cellBg} ${needsBottle ? 'cell-import-flag' : ''}`}
                                 style={{ borderLeftColor: needsBottle ? '#EF4444' : accentColor }}
                                 title={needsBottle ? `Imported as "${flagText}" – bottle not found. Please select a bottle.` : undefined}
                               >
@@ -3322,7 +3335,7 @@ doc.text(title, 14, 25);
                                         onMouseEnter={e => hasProduct && !isRunContinuation ? showTooltip(e, entry, mIdx, rowIdx) : undefined}
                                         onMouseMove={hasProduct ? moveTooltip : undefined}
                                         onMouseLeave={hasProduct ? hideTooltip : undefined}
-                                        className={`text-[18px] font-semibold truncate leading-tight flex-1 cursor-default ${hasProduct ? 'text-[#111827]' : 'text-[#9CA3AF] italic'}`}>
+                                        className={`text-sm font-semibold truncate leading-tight flex-1 cursor-default md:text-[18px] ${hasProduct ? 'text-[#111827]' : 'text-[#9CA3AF] italic'}`}>
                                         {hasProduct ? (isRunContinuation ? '' : entry.product) : 'No bottle set'}
                                       </p>
                                       {/* Job ID badge under bottle name */}
@@ -3452,18 +3465,18 @@ doc.text(title, 14, 25);
                               )}
                               {/* Wt */}
                               {showWt && (
-                                <td className={`px-2 text-center border-r border-[#E5E7EB] ${cellBg}`}>
+                                <td className={`px-1.5 text-center border-r border-[#E5E7EB] md:px-2 ${cellBg}`}>
                                   <span className="text-sm text-[#6B7280]">{hasProduct ? (entry.wt || '—') : ''}</span>
                                 </td>
                               )}
                               {/* Cut */}
                               {showCut && (
-                                <td className={`px-2 text-center border-r border-[#E5E7EB] ${cellBg}`}>
+                                <td className={`px-1.5 text-center border-r border-[#E5E7EB] md:px-2 ${cellBg}`}>
                                   <span className="text-sm text-[#6B7280]">{hasProduct ? (entry.speeds || '—') : ''}</span>
                                 </td>
                               )}
                               {/* Qty */}
-                              <td className={`px-2 text-center border-r border-[#E5E7EB] ${cellBg}`}>
+                              <td className={`px-1.5 text-center border-r border-[#E5E7EB] md:px-2 ${cellBg}`}>
                                 <span className="text-sm font-medium text-[#111827]">
                                   {hasProduct
                                     ? (() => {
@@ -3474,7 +3487,7 @@ doc.text(title, 14, 25);
                                 </span>
                               </td>
                               {/* Draw — during changeover use previous job's draw rate */}
-                              <td className={`px-2 text-center border-r border-[#E5E7EB] ${cellBg}`}>
+                              <td className={`px-1.5 text-center border-r border-[#E5E7EB] md:px-2 ${cellBg}`}>
                                 {(() => {
                                   if (hasProduct) {
                                     return <span className="text-sm text-[#6B7280]">{runningDraw > 0 ? runningDraw.toFixed(1) : '—'}</span>;
@@ -3496,7 +3509,7 @@ doc.text(title, 14, 25);
 
                         {/* Total — rendered only on the last slot (running job row) */}
                         {isLastSlot ? (
-                          <td className="px-3 text-center text-sm font-semibold text-[#111827]">
+                          <td className="px-1.5 text-center text-sm font-semibold text-[#111827] md:px-3">
                             {(() => { const t = calcTotal(rowIdx); return t > 0 ? `${t.toFixed(1)} T` : '—'; })()}
                           </td>
                         ) : (
@@ -3508,12 +3521,11 @@ doc.text(title, 14, 25);
                 })}
               </tbody>
             </table>
-          </div>
         </div>
       </div>
 
       {/* ── Save Bar ── */}
-      <div className={`flex items-center justify-between gap-4 bg-white border rounded-lg px-5 py-3 transition-colors ${isDirty ? 'border-[#BFDBFE] bg-[#EFF6FF]' : 'border-[#E5E7EB]'}`}>
+      <div className={`w-full max-w-full min-w-0 flex flex-col sm:flex-row items-stretch sm:items-center sm:justify-between gap-2 sm:gap-4 bg-white border rounded-lg px-5 py-3 transition-colors ${isDirty ? 'border-[#BFDBFE] bg-[#EFF6FF]' : 'border-[#E5E7EB]'}`}>
         <div className="flex items-center gap-2.5">
           <div className={`w-2 h-2 rounded-full shrink-0 ${isDirty ? 'bg-[#F59E0B]' : 'bg-[#16A34A]'}`} />
           <span className="text-sm text-[#374151]">
@@ -3522,10 +3534,10 @@ doc.text(title, 14, 25);
               : 'All changes are saved.'}
           </span>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 sm:gap-3 w-full sm:w-auto">
           {autoSaveStatus !== 'idle' && (
             <span
-              className="flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap"
+              className="flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap self-start sm:self-auto"
               style={{ color: AUTO_SAVE_STATUS_VIEW[autoSaveStatus].color }}
               role="status"
               aria-live="polite"
@@ -3544,7 +3556,7 @@ doc.text(title, 14, 25);
             <button
               onClick={handleSaveToDb}
               disabled={!isDirty || isSaving}
-              className={`h-10 flex items-center gap-2 px-5 text-sm font-semibold rounded-md transition-colors
+              className={`h-10 flex items-center justify-center sm:justify-start gap-2 px-5 text-sm font-semibold rounded-md transition-colors w-full sm:w-auto
               ${isDirty && !isSaving
                 ? 'bg-[#2563EB] text-white hover:bg-[#1D4ED8]'
                 : 'bg-[#E5E7EB] text-[#9CA3AF] cursor-not-allowed'
