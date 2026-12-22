@@ -855,7 +855,7 @@ export const useResortingReportsData = ({
     for (const machineRows of sqcGroupsByMachine.values()) {
       for (const row of machineRows) builder.pushResortingSessions(detailRowFromSqcGroup(row), undefined, false);
     }
-    for (const row of qcGroups) builder.pushResortingSessions(detailRowFromQcGroup(row), 'QC Hold', true);
+    for (const row of qcGroups) builder.pushResortingSessions(detailRowFromQcGroup(row), 'QC Hold', false);
     for (const row of dedupeById(pdiRows)) pushPdiSessions(row);
 
     return builder.finalize();
@@ -1196,25 +1196,24 @@ export const useResortingReportsData = ({
     let latest = '';
     for (const rec of savedResortingLogs) {
       if (rec.kind !== 'sqc' && rec.kind !== 'qc') continue;
+      if (asNum(rec.ok_qty) + asNum(rec.rejected) <= 0) continue;
       const iso = normalizeIsoDate(rec.resorting_date);
-      if (iso && iso.slice(0, 7) > latest) latest = iso.slice(0, 7);
-    }
-    for (const row of qcGroups) {
-      const iso = normalizeIsoDate(row.productionDate);
       if (iso && iso.slice(0, 7) > latest) latest = iso.slice(0, 7);
     }
     for (const row of pdiRows) {
       if (!isPersistedInputRow(row)) continue;
+      if (asNum(row.okQty) + asNum(row.rejected) <= 0) continue;
       const iso = normalizeIsoDate(row.resortingDate || row.date);
       if (iso && iso.slice(0, 7) > latest) latest = iso.slice(0, 7);
     }
     return latest;
-  }, [savedResortingLogs, qcGroups, pdiRows]);
+  }, [savedResortingLogs, pdiRows]);
 
   const latestDisposalNumberingMonth = useMemo(() => {
     let latest = '';
     for (const rec of savedResortingLogs) {
       if (rec.kind !== 'numbering') continue;
+      if (asNum(rec.ok_qty) + asNum(rec.rejected) <= 0) continue;
       const iso = normalizeIsoDate(rec.resorting_date);
       if (iso && iso.slice(0, 7) > latest) latest = iso.slice(0, 7);
     }
