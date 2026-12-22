@@ -2740,9 +2740,42 @@ doc.text(title, 14, 25);
   };
 
   return (
-    <div className="w-full max-w-full min-w-0 overflow-x-clip md:overflow-visible space-y-4">
+    <div className="pp-root w-full max-w-full min-w-0 overflow-x-clip md:overflow-visible space-y-4">
+      <style>{`
+        @media (max-width: 767px) {
+          .pp-root {
+            overflow-x: visible !important;
+            overflow-y: visible !important;
+            min-height: 0 !important;
+          }
+          .pp-card {
+            overflow: visible !important;
+            min-height: 0 !important;
+          }
+          .pp-table-scroll {
+            max-height: none !important;
+            height: auto !important;
+            min-height: 0 !important;
+            overflow-x: auto !important;
+            overflow-y: visible !important;
+            -webkit-overflow-scrolling: touch;
+            overscroll-behavior-x: contain;
+            touch-action: pan-x pan-y;
+          }
+          /* Disable vertical sticky header on mobile to avoid scroll traps,
+             but keep the Date column locked (sticky-left) so it stays visible. */
+          .pp-table-scroll thead {
+            position: static !important;
+            top: auto !important;
+          }
+          .pp-table-scroll th.sticky,
+          .pp-table-scroll td.sticky {
+            z-index: 2 !important;
+          }
+        }
+      `}</style>
       {/* Filters Card */}
-      <div className="w-full max-w-full min-w-0 overflow-hidden bg-white border border-[#D1D5DB] rounded-lg">
+      <div className="pp-card w-full max-w-full min-w-0 overflow-hidden bg-white border border-[#D1D5DB] rounded-lg">
         {/* Card Header */}
         <div className="flex items-center justify-between px-4 py-3">
           <div className="flex items-center gap-2">
@@ -3001,7 +3034,7 @@ doc.text(title, 14, 25);
       </div>
 
       {/* Table Container */}
-      <div className="w-full max-w-full min-w-0 overflow-hidden bg-white border border-[#E5E7EB] rounded-lg">
+      <div className="pp-card w-full max-w-full min-w-0 overflow-hidden bg-white border border-[#E5E7EB] rounded-lg">
         {/* Toolbar */}
         <div className="flex items-center justify-between px-4 py-2 border-b border-[#E5E7EB] bg-[#F8FAFC]">
           <div className="flex items-center">
@@ -3026,7 +3059,7 @@ doc.text(title, 14, 25);
             {isSaving ? 'Saving…' : 'Save'}
           </button> */}
         </div>
-        <div className="w-full max-w-full min-w-0 max-h-[calc(100vh-240px)] overflow-x-auto overflow-y-auto overscroll-x-contain touch-pan-x">
+        <div className="pp-table-scroll w-full max-w-full min-w-0 max-h-[calc(100vh-240px)] overflow-x-auto overflow-y-auto overscroll-x-contain touch-pan-x">
             <table id="production-planning-table" className="w-full min-w-230 md:min-w-375 border-collapse text-sm">
               <thead className="sticky top-0 z-10">
                 {/* Machine group header */}

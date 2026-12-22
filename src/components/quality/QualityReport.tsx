@@ -312,18 +312,6 @@ const machineGob = (
   return getGobCountFromDB(machineNo);
 };
 
-/**
- * Bottle name for a production bottle id, read from the same bottle master the
- * Quality Monitor grid uses. The id is the identity (names collide), so an
- * unknown id is displayed as-is instead of guessing a name.
- */
-const bottleNameFor = (bottleId: string, bottles: { id: string; name: string }[]): string => {
-  const id = String(bottleId ?? '').trim();
-  if (!id) return '';
-  const hit = bottles.find((b) => String(b.id ?? '').trim() === id);
-  return hit?.name?.trim() || id;
-};
-
 // ─── Print isolation ────────────────────────────────────────────────────────
 /**
  * Marker attribute that takes everything except the report off the printed
@@ -1232,18 +1220,10 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
   const { machines, bottles } = erpContext;
 
 
-  // ── Packing Names ─────────────────────────────────────────────────────────
-  // The Quality Table stores the configured/parent bottle id, so the "Packed
-  // Bottle Name" of a report row lists EVERY bottle_name mapped to that
-  // parent as a child, read read-only from the SAME existing parent/child
-  // mapping API the Quality grid already uses
-  // (production.bottle_master.group_id). No new database field, table or
-  // endpoint is introduced. All children stay in the same report row, shown
-  // without any serial number; a single child renders just its name. A
-  // bottle without children falls back to its own production
-  // bottle name. Fetched once per mount; on failure the report still renders,
-  // using the production bottle name as the fallback.
-  const [childNamesByParent, setChildNamesByParent] = useState<Map<string, string[]>>(() => new Map());
+  // ── Bottle Names ───────────────────────────────────────────────────────────
+  // Each entry's bottle id resolves to its own name from the bottle master,
+  // with mapped child names used only for child ids absent from the master.
+  const [childNamesByParent, setChildNamesByParent] = useState<Map<string, { id: string; name: string }[]>>(() => new Map());
   useEffect(() => {
     let cancelled = false;
     planningRepository
@@ -1252,46 +1232,33 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
         if (cancelled || !res.ok) return;
         const grouped = new Map<string, { id: string; name: string }[]>();
         for (const m of res.mappings) {
+          const id = String(m.childBottleId ?? '').trim();
+          const name = String(m.childBottleName ?? '').trim();
+          if (!id || !name) continue;
           const list = grouped.get(m.parentBottleId);
-          if (list) list.push({ id: m.childBottleId, name: m.childBottleName });
-          else grouped.set(m.parentBottleId, [{ id: m.childBottleId, name: m.childBottleName }]);
+          if (list) list.push({ id, name });
+          else grouped.set(m.parentBottleId, [{ id, name }]);
         }
-        const next = new Map<string, string[]>();
-        for (const [parentId, children] of grouped) {
-          const names = [...new Set(
-            children
-              .map((c) => String(c.name ?? '').trim())
-              .filter((n) => n.length > 0)
-          )].sort((a, b) =>
-            a.localeCompare(b, undefined, { sensitivity: 'base' })
-          );
-          if (names.length === 0) continue;
-          next.set(parentId, names);
-        }
-        setChildNamesByParent(next);
+        setChildNamesByParent(grouped);
       })
-      .catch(() => { /* keep the report correct without packing names */ });
+      .catch(() => { /* keep the report correct without child names */ });
     return () => { cancelled = true; };
   }, []);
 
-  /** Every packing (child) name for a stored (parent/configured) bottle id, or [] if unmapped. */
-  const packingNamesFor = useCallback((bottleId: string): string[] => {
-    const id = String(bottleId ?? '').trim();
-    return id ? (childNamesByParent.get(id) ?? []) : [];
-  }, [childNamesByParent]);
-
-  /**
-   * Packed Bottle Name display for one report row: every packing name in the
-   * same cell, plain names without any serial number ("a, b, c"). Falls back
-   * to the row's own production bottle name when no packing name exists.
-   */
-  const formatPackedName = useCallback((packingNames: string[], fallbackBottleName: string): string => {
-    const names = (packingNames ?? [])
-      .map((n) => String(n ?? '').trim())
-      .filter((n) => n.length > 0);
-    if (names.length === 0) return String(fallbackBottleName ?? '');
-    return names.join(', ');
-  }, []);
+  const bottleNameById = useMemo(() => {
+    const byId = new Map<string, string>();
+    for (const b of bottles) {
+      const id = String(b.id ?? '').trim();
+      const name = String(b.name ?? '').trim();
+      if (id && name) byId.set(id, name);
+    }
+    for (const children of childNamesByParent.values()) {
+      for (const child of children) {
+        if (!byId.has(child.id)) byId.set(child.id, child.name);
+      }
+    }
+    return byId;
+  }, [bottles, childNamesByParent]);
 
   const [hourly, setHourly] = useState<QualityDayHourly>({});
   // The date the stored `hourly` was loaded for. Rows are only ever built
@@ -1468,6 +1435,11 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
   // never built from the store while it still holds another date, so the
   // report can only ever show the currently selected report period.
   const dayHourly: QualityDayHourly = loadedKey === dateKey ? hourly : EMPTY_DAY;
+
+  const displayBottleName = useCallback((bottleId: string): string => {
+    const id = String(bottleId ?? '').trim();
+    return id ? (bottleNameById.get(id) ?? id) : '—';
+  }, [bottleNameById]);
 
   // Per-machine report rows — built strictly in this order:
   //   1. the machine's hourly HPR records are filtered to the selected
@@ -1649,7 +1621,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
           );
         }
 
-        const bottleName = bottleNameFor(run.bottleId, bottles);
+        const bottleName = displayBottleName(run.bottleId);
 
         // ── As Per Speed – Total Units & Total Draw ─────────────────────────
         // Calculated ONLY from what this report already displays for the row —
@@ -1677,7 +1649,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
           machineNo,
           rowKey: `${machineNo}-${run.runIndex}-${run.runKey}`,
           bottleName,
-          packingName: formatPackedName(packingNamesFor(run.bottleId), bottleName),
+          packingName: bottleName,
           weight,
           speed,
           runtimeMinutes,
@@ -1693,7 +1665,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
       }
     }
     return out;
-  }, [dayHourly, machines, bottles, packingNamesFor, formatPackedName]);
+  }, [dayHourly, machines, displayBottleName]);
 
   // Total row — quantities are straight sums. Every efficiency % is the ratio
   // of summed actual units to summed As-Per-Speed target units for that column;
@@ -1774,9 +1746,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
             key: rowKey,
             machineNo,
             bottleId,
-            bottleName: bottleId
-              ? formatPackedName(packingNamesFor(bottleId), bottleNameFor(bottleId, bottles))
-              : '—',
+            bottleName: bottleId ? displayBottleName(bottleId) : '—',
             shifts: [[], [], []],
             firstOrder,
           };
@@ -1803,7 +1773,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
     return rows.sort(
       (a, b) => a.machineNo - b.machineNo || a.firstOrder - b.firstOrder
     );
-  }, [dayHourly, bottles, packingNamesFor, formatPackedName]);
+  }, [dayHourly, displayBottleName]);
 
   // WH-F-08 displays one row per (pack type, pack size) combination. The same
   // already-loaded lines are grouped — never recalculated — so a bottle with
@@ -1906,12 +1876,23 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
       [7, 26, 9, 9, 10, 10, 9, 9, 10, 10, 9, 9, 10, 10, 12, 13]
         .forEach((width, index) => { worksheet.getColumn(index + 1).width = width; });
 
-      // Rows 1-2 mirror the on-screen WH-F-08 report header: company and
-      // report date. The table starts at row 3.
-      const companyRow = worksheet.getRow(1);
+      // Rows 1-3 mirror the on-screen report header: "Quality Report" label,
+      // company and report date. The table starts at row 4.
+      const labelRow = worksheet.getRow(1);
+      labelRow.height = 22;
+      labelRow.getCell(1).value = 'Quality Report';
+      worksheet.mergeCells(1, 1, 1, LAST_COL);
+      for (let c = 1; c <= LAST_COL; c++) {
+        const cell = labelRow.getCell(c);
+        cell.font = { bold: true, size: 13, color: { argb: BLUE_TEXT } };
+        cell.alignment = { horizontal: 'left', vertical: 'middle' };
+        setBorder(cell, GRID);
+      }
+
+      const companyRow = worksheet.getRow(2);
       companyRow.height = 28;
       companyRow.getCell(1).value = WH_F08_COMPANY;
-      worksheet.mergeCells(1, 1, 1, LAST_COL);
+      worksheet.mergeCells(2, 1, 2, LAST_COL);
       for (let c = 1; c <= LAST_COL; c++) {
         const cell = companyRow.getCell(c);
         cell.font = { bold: true, size: 15, color: { argb: DARK_TEXT } };
@@ -1919,10 +1900,10 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
         setBorder(cell, GRID);
       }
 
-      const dateRow = worksheet.getRow(2);
+      const dateRow = worksheet.getRow(3);
       dateRow.height = 22;
       dateRow.getCell(1).value = whF08DateHeading;
-      worksheet.mergeCells(2, 1, 2, LAST_COL);
+      worksheet.mergeCells(3, 1, 3, LAST_COL);
       for (let c = 1; c <= LAST_COL; c++) {
         const cell = dateRow.getCell(c);
         cell.font = { bold: true, size: 11, color: { argb: DARK_TEXT } };
@@ -1930,20 +1911,20 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
         setBorder(cell, GRID);
       }
 
-      // Rows 3-4: identifier columns span both rows, then the exact
+      // Rows 4-5: identifier columns span both rows, then the exact
       // Shift 1/2/3 and Total groups/sub-headers used on screen and in print.
-      const groupRow = worksheet.getRow(3);
+      const groupRow = worksheet.getRow(4);
       groupRow.height = 22;
-      ['M/C No', 'Bottle Description']
+      ['M/C', 'Bottle Description']
         .forEach((label, index) => { groupRow.getCell(index + 1).value = label; });
       [0, 1, 2].forEach((shiftIndex) => {
         const start = 3 + shiftIndex * 4;
         groupRow.getCell(start).value = `Shift ${shiftIndex + 1}`;
-        worksheet.mergeCells(3, start, 3, start + 3);
+        worksheet.mergeCells(4, start, 4, start + 3);
       });
       groupRow.getCell(15).value = 'Total';
-      worksheet.mergeCells(3, 15, 3, 16);
-      [1, 2].forEach((col) => { worksheet.mergeCells(3, col, 4, col); });
+      worksheet.mergeCells(4, 15, 4, 16);
+      [1, 2].forEach((col) => { worksheet.mergeCells(4, col, 5, col); });
       for (let c = 1; c <= LAST_COL; c++) {
         const cell = groupRow.getCell(c);
         cell.font = { bold: true, size: 9, color: { argb: BLUE_TEXT } };
@@ -1952,7 +1933,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
         setBorder(cell, GRID);
       }
 
-      const subRow = worksheet.getRow(4);
+      const subRow = worksheet.getRow(5);
       subRow.height = 20;
       for (let shiftIndex = 0; shiftIndex < 3; shiftIndex++) {
         const start = 3 + shiftIndex * 4;
@@ -1972,7 +1953,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
       // One Excel row per pack-type line, matching the on-screen single-line
       // rows. Numbers are written numerically with #,##0 so wide values such as
       // 1,660,040 stay legible instead of truncating to #######.
-      let rowNum = 5;
+      let rowNum = 6;
       shiftWiseCartonsDisplayRows.forEach((row, index) => {
         const excelRow = worksheet.getRow(rowNum);
         excelRow.height = 18;
@@ -2190,13 +2171,13 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
       // Production to Date is the Overall Total; r.units is only a fallback for
       // a job with no carton lines at all.
       const units = overallBreakdown.length > 0 ? overallTotal : rawUnits;
-      const itemName = bottleNameFor(job.bottleId, bottles);
+      const itemName = displayBottleName(job.bottleId);
       out.push({
         key: job.key,
         machineNo: job.machineNo,
         bottleId: job.bottleId,
         itemName,
-        packingName: formatPackedName(packingNamesFor(job.bottleId), itemName),
+        packingName: itemName,
         dateText: fmtDateSlash(job.startDate),
         timeText: fmtTime12(job.startDate),
         startSort: overnightShift(job.startDate),
@@ -2210,7 +2191,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
     }
 
     return out.sort((a, b) => a.machineNo - b.machineNo || b.startSort.getTime() - a.startSort.getTime());
-  }, [jobLoadedKey, dateKey, jobWiseCandidates, bottles, packingNamesFor, formatPackedName, priorDaysReady]);
+  }, [jobLoadedKey, dateKey, jobWiseCandidates, displayBottleName, priorDaysReady]);
 
   // Fetch every day from each job's startKey through the day before dateKey.
   useEffect(() => {
@@ -2439,6 +2420,15 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
           align-items: baseline;
           min-height: 20px;
         }
+        .dppr-cartons-report-label {
+          position: absolute;
+          left: 0;
+          top: 0;
+          font-size: 15px;
+          font-weight: 700;
+          color: #1e40af;
+          text-align: left;
+        }
         .dppr-cartons-company {
           font-size: 16px;
           font-weight: 700;
@@ -2479,7 +2469,9 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
           /* WH-F-08 Daily Production Report — mobile only: keep header readable
              and allow horizontal scroll so 16 columns stay legible. */
           .dppr-cartons-report-header { padding: 8px 10px 6px; }
-          .dppr-cartons-company { font-size: 14px; line-height: 1.25; }
+          .dppr-cartons-header-top { flex-direction: column; align-items: flex-start; gap: 2px; }
+          .dppr-cartons-report-label { position: static; font-size: 13px; text-align: left; }
+          .dppr-cartons-company { width: 100%; font-size: 14px; line-height: 1.25; text-align: center; }
           .dppr-cartons-report-date { font-size: 10.5px; line-height: 1.35; margin-top: 4px; }
           .dppr-cartons-header-bottom { justify-content: center; margin-top: 8px; min-height: 0; }
           .dppr-cartons-actions { width: 100%; justify-content: center; flex-wrap: wrap; }
@@ -2565,6 +2557,11 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
           }
           .dppr-print-root .dppr-sw-cartons-card.dppr-cartons-print-active .dppr-cartons-header-top {
             min-height: 24px !important;
+          }
+          .dppr-print-root .dppr-sw-cartons-card.dppr-cartons-print-active .dppr-cartons-report-label {
+            font-size: 14px !important;
+            font-weight: 700 !important;
+            color: #1e40af !important;
           }
           .dppr-print-root .dppr-sw-cartons-card.dppr-cartons-print-active .dppr-cartons-company {
             font-size: 18px !important;
@@ -2697,7 +2694,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
         {/* Column headings */}
         <tr>
           <th style={swTh()}>
-            M/C No
+            M/C
           </th>
 
           <th style={swThBottom()}>
@@ -2837,6 +2834,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
               the lower right and are stripped from paper/output via no-print. */}
           <div className="dppr-cartons-report-header">
             <div className="dppr-cartons-header-top">
+              <div className="dppr-cartons-report-label">Quality Control Department</div>
               <div className="dppr-cartons-company">{WH_F08_COMPANY}</div>
             </div>
             <div className="dppr-cartons-report-date">{whF08DateHeading}</div>
@@ -2904,7 +2902,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
                 {/* Shift groups — identifier columns span both header rows; the
                     3×4 shift columns and 2 totals are unchanged. */}
                 <tr>
-                  {['M/C No', 'Bottle Description'].map((label) => (
+                  {['M/C', 'Bottle Description'].map((label) => (
                     <th
                       key={`cartons-id-${label}`}
                       rowSpan={2}
@@ -3238,7 +3236,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
           <table className="dppr-table" style={{ width: '100%', borderCollapse: 'collapse', minWidth: '1388px' }}>
             <thead>
               <tr style={{ backgroundColor: C.headerBg }}>
-                <th rowSpan={2} style={{ ...thStyle(), width: '54px', borderBottom: `2px solid ${C.border}` }}>M/c No</th>
+                <th rowSpan={2} style={{ ...thStyle(), width: '54px', borderBottom: `2px solid ${C.border}` }}>M/C</th>
                 <th rowSpan={2} style={{ ...thStyle(), width: '150px', borderBottom: `2px solid ${C.border}` }}>Bottle Name</th>
                 <th rowSpan={2} style={{ ...thStyle(), width: '74px', borderBottom: `2px solid ${C.border}` }}>Weight</th>
                 <th rowSpan={2} style={{ ...thStyle(), width: '74px', borderBottom: `2px solid ${C.border}` }}>Speed</th>

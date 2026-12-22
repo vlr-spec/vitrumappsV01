@@ -5562,7 +5562,7 @@ export const QualityControlModule: React.FC = () => {
 
   return (
     <div
-      className={`print-container p-2 md:p-3 max-w-[1920px] mx-auto animate-in fade-in duration-200${printScope ? ` printing-${printScope}` : ''}`}
+      className={`print-container qm-root p-2 md:p-3 max-w-[1920px] mx-auto animate-in fade-in duration-200${printScope ? ` printing-${printScope}` : ''}`}
       style={{
         // Stable app-like shell: header + navbar are fixed-size siblings and
         // only the content area below scrolls, so switching Machine 1-4 /
@@ -5588,6 +5588,42 @@ export const QualityControlModule: React.FC = () => {
         .report-print-container { display: none !important; }
         .report-print-container.report-visible { display: block !important; }
         @media (max-width: 767px) {
+          /* Release the desktop app-shell lock so the page can scroll vertically on phones. */
+          .qm-root.print-container {
+            height: auto !important;
+            min-height: 0 !important;
+            max-height: none !important;
+            overflow: visible !important;
+          }
+          .qm-content-scroll {
+            flex: none !important;
+            height: auto !important;
+            min-height: 0 !important;
+            max-height: none !important;
+            overflow: visible !important;
+          }
+          .qm-table-card {
+            overflow: visible !important;
+            min-width: 0 !important;
+            width: 100% !important;
+            max-width: 100% !important;
+          }
+          .qm-table-scroll {
+            display: block;
+            width: 100%;
+            max-width: 100%;
+            min-width: 0;
+            overflow-x: auto !important;
+            overflow-y: visible !important;
+            -webkit-overflow-scrolling: touch;
+            overscroll-behavior-x: contain;
+            touch-action: pan-x pan-y;
+          }
+          /* Sticky table headers can trap vertical swipes on mobile browsers. */
+          .qm-sticky-head th {
+            position: static !important;
+            top: auto !important;
+          }
           .qm-navbar-scroll {
             flex-direction: column !important;
             align-items: stretch !important;
