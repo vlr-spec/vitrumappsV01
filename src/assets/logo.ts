@@ -1,3 +1,3 @@
-import officialLogo from '../../app logo.jpeg';
+import officialLogo from '../../Logo.jpg';
 
 export default officialLogo;
