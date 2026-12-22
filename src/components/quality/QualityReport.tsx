@@ -1388,12 +1388,19 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
   const handlePrint = useCallback(() => {
     const area = printAreaRef.current;
     if (!area) return;
+    // The Quality Module's print CSS hides every .qm-content-scroll child
+    // without .qm-active-view; this flag lets the report override it.
+    document.body.classList.add('dppr-report-printing');
     const hidden = isolateReportForPrint(area);
     // Restored only once the browser has actually finished printing. Restoring
     // synchronously after window.print() would strip the isolation in browsers
     // where the print job renders asynchronously, printing the whole page.
+    let restored = false;
     const restore = () => {
+      if (restored) return;
+      restored = true;
       releaseReportForPrint(hidden);
+      document.body.classList.remove('dppr-report-printing');
       window.removeEventListener('afterprint', restore);
     };
     window.addEventListener('afterprint', restore);
@@ -1873,7 +1880,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
       const LAST_COL = 16; // 2 identifiers + 3×4 shift columns + 2 totals
 
       // Explicit widths keep wide formatted numbers from collapsing to #######.
-      [7, 26, 9, 9, 10, 10, 9, 9, 10, 10, 9, 9, 10, 10, 12, 13]
+      [6, 22, 8, 8, 9, 9, 8, 8, 9, 9, 8, 8, 9, 9, 16, 17]
         .forEach((width, index) => { worksheet.getColumn(index + 1).width = width; });
 
       // Rows 1-3 mirror the on-screen report header: "Quality Report" label,
@@ -2504,6 +2511,13 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
           .dppr-print-root { margin-top: 0 !important; }
           .dppr-print-root .dppr-card { border: none !important; border-radius: 0 !important; box-shadow: none !important; }
 
+          /* Main report print: keep the QualityReport root visible despite the
+             Quality Module's .qm-active-view print rule. */
+          body.dppr-report-printing { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+          body.dppr-report-printing .print-container .qm-content-scroll > .dppr-print-root {
+            display: block !important;
+          }
+
           /* WH-F-08 is isolated by its own Print button and spans the full
              landscape page; its report header is shared with the screen/export. */
           .dppr-sw-cartons-card { width: 100% !important; max-width: none !important; margin: 0 !important; }
@@ -2880,22 +2894,22 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
               style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}
             >
               <colgroup>
-                <col style={{ width: '5.5%' }} />
-                <col style={{ width: '18.5%' }} />
-                <col style={{ width: '5.5%' }} />
+                <col style={{ width: '4.5%' }} />
+                <col style={{ width: '16%' }} />
+                <col style={{ width: '4.5%' }} />
+                <col style={{ width: '4.5%' }} />
                 <col style={{ width: '5%' }} />
                 <col style={{ width: '5.5%' }} />
-                <col style={{ width: '6%' }} />
-                <col style={{ width: '5.5%' }} />
+                <col style={{ width: '4.5%' }} />
+                <col style={{ width: '4.5%' }} />
                 <col style={{ width: '5%' }} />
                 <col style={{ width: '5.5%' }} />
-                <col style={{ width: '6%' }} />
-                <col style={{ width: '5.5%' }} />
+                <col style={{ width: '4.5%' }} />
+                <col style={{ width: '4.5%' }} />
                 <col style={{ width: '5%' }} />
                 <col style={{ width: '5.5%' }} />
-                <col style={{ width: '6%' }} />
-                <col style={{ width: '5.5%' }} />
-                <col style={{ width: '5.5%' }} />
+                <col style={{ width: '10%' }} />
+                <col style={{ width: '11%' }} />
               </colgroup>
 
               <thead>
