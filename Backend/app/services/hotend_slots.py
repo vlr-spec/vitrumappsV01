@@ -201,3 +201,93 @@ def format_ui_slot(
     if start_mer == end_mer:
         return f"{start_txt}-{end_txt}"
     return f"{start_txt} {start_mer}-{end_txt}"
+
+
+_HHMM_24_RE = re.compile(r"^(\d{1,2}):(\d{2})(?::(\d{2}))?$")
+_HHMM_12_RE = re.compile(r"^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)$", re.IGNORECASE)
+
+
+def parse_ist_time_input(raw_time: str, production_date: date) -> tuple[dtime, datetime, str]:
+    """Parse ``HH:MM`` or 12-hour time into ``(time, IST datetime, 'HH:MM')``.
+
+    Shift 3 hours (00:00..06:59 IST) are anchored to ``production_date + 1 day``
+    while remaining associated with ``production_date``.
+    """
+    cleaned = (raw_time or "").strip()
+    if not cleaned:
+        raise ValueError("Time value is required")
+
+    hour24: int
+    minute: int
+    m24 = _HHMM_24_RE.match(cleaned)
+    if m24:
+        hour24 = int(m24.group(1))
+        minute = int(m24.group(2))
+        if not (0 <= hour24 <= 23 and 0 <= minute <= 59):
+            raise ValueError(f"Invalid 24-hour time: {cleaned!r}")
+    else:
+        m12 = _HHMM_12_RE.match(cleaned)
+        if not m12:
+            raise ValueError(f"Unrecognized time format: {cleaned!r}")
+        h12 = int(m12.group(1))
+        minute = int(m12.group(2) or 0)
+        if not (0 <= minute <= 59):
+            raise ValueError(f"Invalid minute in time: {cleaned!r}")
+        hour24 = _to_24h(h12, m12.group(3))
+
+    t_val = dtime(hour=hour24, minute=minute)
+    dt_val = build_slot_start_time(production_date, hour24, minute)
+    return t_val, dt_val, f"{hour24:02d}:{minute:02d}"
+
+
+def format_ist_time_hhmm(value: object) -> str:
+    """Format a stored datetime/time/string in ``Asia/Kolkata`` as ``HH:MM``."""
+    if value is None:
+        return ""
+    if isinstance(value, datetime):
+        local_dt = (
+            value.astimezone(IST_TZ)
+            if value.tzinfo is not None
+            else value.replace(tzinfo=IST_TZ)
+        )
+        return f"{local_dt.hour:02d}:{local_dt.minute:02d}"
+    if isinstance(value, dtime):
+        return f"{value.hour:02d}:{value.minute:02d}"
+    text_val = str(value).strip()
+    if not text_val:
+        return ""
+    try:
+        parsed_dt = datetime.fromisoformat(text_val)
+        local_dt = (
+            parsed_dt.astimezone(IST_TZ)
+            if parsed_dt.tzinfo is not None
+            else parsed_dt.replace(tzinfo=IST_TZ)
+        )
+        return f"{local_dt.hour:02d}:{local_dt.minute:02d}"
+    except ValueError:
+        pass
+    try:
+        _, _, hhmm = parse_ist_time_input(text_val, date(2026, 1, 1))
+        return hhmm
+    except ValueError:
+        return text_val[:5]
+
+
+def canonical_ui_slot_key(
+    slot_order: int,
+    slot_start_time: datetime | None,
+    changeover_seq: int = 0,
+) -> str:
+    """Return UI hour key (``'6 PM'``, ``'12 AM'``, or split label ``'1-1:30 PM'``)."""
+    range_or_split = format_ui_slot(slot_order, slot_start_time, changeover_seq)
+    if changeover_seq != 0 or (
+        slot_start_time is not None
+        and (
+            slot_start_time.astimezone(IST_TZ)
+            if slot_start_time.tzinfo is not None
+            else slot_start_time.replace(tzinfo=IST_TZ)
+        ).minute != 0
+    ):
+        return range_or_split
+    return canonical_single_hour_label(ORDERED_START_HOURS_24[slot_order])
+

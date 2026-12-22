@@ -102,6 +102,10 @@ class HourlyHotEndRowPayload(BaseModel):
     section: int = Field(ge=1, le=20)
     cavity: str = Field(min_length=1, max_length=20)
     mould: Optional[str] = Field(default=None, max_length=100)
+    mould_touched: Optional[bool] = Field(
+        default=None,
+        validation_alias=AliasChoices("mouldTouched", "mould_touched"),
+    )
     weight: Optional[str] = Field(default=None, max_length=50)
     defects: List[str] = Field(default_factory=list)
     defect: Optional[str] = Field(default=None, max_length=255)
@@ -258,3 +262,238 @@ class JobChangeNotifyResponse(BaseModel):
     notification_failed: bool = False
     notification_warning: Optional[str] = None
     message: str
+
+
+class QualityHourlyHotEndStaffPayload(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    production_shift_incharge: Optional[str] = Field(
+        default=None,
+        max_length=150,
+        validation_alias=AliasChoices("production_shift_incharge", "productionShiftIncharge"),
+    )
+    qa_executive: Optional[str] = Field(
+        default=None,
+        max_length=150,
+        validation_alias=AliasChoices("qa_executive", "qaExecutive"),
+    )
+    hot_end_checker: Optional[str] = Field(
+        default=None,
+        max_length=150,
+        validation_alias=AliasChoices("hot_end_checker", "hotEndChecker"),
+    )
+    machine_operator: Optional[str] = Field(
+        default=None,
+        max_length=150,
+        validation_alias=AliasChoices("machine_operator", "machineOperator"),
+    )
+    production_shift_incharge_id: Optional[str] = Field(
+        default=None,
+        max_length=50,
+        validation_alias=AliasChoices("production_shift_incharge_id", "productionShiftInchargeId"),
+    )
+    qa_executive_id: Optional[str] = Field(
+        default=None,
+        max_length=50,
+        validation_alias=AliasChoices("qa_executive_id", "qaExecutiveId"),
+    )
+    hot_end_checker_id: Optional[str] = Field(
+        default=None,
+        max_length=50,
+        validation_alias=AliasChoices("hot_end_checker_id", "hotEndCheckerId"),
+    )
+    machine_operator_id: Optional[str] = Field(
+        default=None,
+        max_length=50,
+        validation_alias=AliasChoices("machine_operator_id", "machineOperatorId"),
+    )
+
+
+class QualityHourlyHotEndSaveRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    machine_no: int = Field(
+        ge=1,
+        le=4,
+        validation_alias=AliasChoices("machine_no", "machineId", "machine"),
+    )
+    report_date: date = Field(
+        validation_alias=AliasChoices("date", "report_date", "production_date"),
+    )
+    shift: Union[int, str]
+    product: Optional[str] = Field(default=None, max_length=255)
+    hour_slot: str = Field(
+        min_length=1,
+        max_length=20,
+        validation_alias=AliasChoices("hour_slot", "hourSlot", "hour"),
+    )
+    client_id: Optional[str] = Field(
+        default=None,
+        max_length=100,
+        validation_alias=AliasChoices("client_id", "clientId"),
+    )
+    staff: Optional[QualityHourlyHotEndStaffPayload] = None
+    production_shift_incharge: Optional[str] = Field(
+        default=None,
+        max_length=150,
+        validation_alias=AliasChoices("production_shift_incharge", "productionShiftIncharge"),
+    )
+    qa_executive: Optional[str] = Field(
+        default=None,
+        max_length=150,
+        validation_alias=AliasChoices("qa_executive", "qaExecutive"),
+    )
+    hot_end_checker: Optional[str] = Field(
+        default=None,
+        max_length=150,
+        validation_alias=AliasChoices("hot_end_checker", "hotEndChecker"),
+    )
+    machine_operator: Optional[str] = Field(
+        default=None,
+        max_length=150,
+        validation_alias=AliasChoices("machine_operator", "machineOperator"),
+    )
+    production_shift_incharge_id: Optional[str] = Field(
+        default=None,
+        max_length=50,
+        validation_alias=AliasChoices("production_shift_incharge_id", "productionShiftInchargeId"),
+    )
+    qa_executive_id: Optional[str] = Field(
+        default=None,
+        max_length=50,
+        validation_alias=AliasChoices("qa_executive_id", "qaExecutiveId"),
+    )
+    hot_end_checker_id: Optional[str] = Field(
+        default=None,
+        max_length=50,
+        validation_alias=AliasChoices("hot_end_checker_id", "hotEndCheckerId"),
+    )
+    machine_operator_id: Optional[str] = Field(
+        default=None,
+        max_length=50,
+        validation_alias=AliasChoices("machine_operator_id", "machineOperatorId"),
+    )
+    rows: List[HourlyHotEndRowPayload]
+
+
+class QualityHourlyHotEndSaveResponse(BaseModel):
+    ok: bool = True
+    saved_rows: int
+    date: date
+    machineId: int
+    hourSlot: str
+    seq: int
+    updatedAt: str
+    changedKeys: dict[str, bool] = Field(default_factory=dict)
+    message: str
+
+
+class QualityHourlyChangeoverSaveRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    machine_no: int = Field(
+        ge=1,
+        le=4,
+        validation_alias=AliasChoices("machine_no", "machineId", "machine"),
+    )
+    report_date: date = Field(
+        validation_alias=AliasChoices("date", "report_date", "production_date"),
+    )
+    shift: Optional[Union[int, str]] = None
+    product: Optional[str] = Field(default=None, max_length=255)
+    end_job_time: str = Field(
+        min_length=1,
+        max_length=30,
+        validation_alias=AliasChoices("end_job_time", "endJobTime"),
+    )
+    new_job: str = Field(
+        min_length=1,
+        max_length=255,
+        validation_alias=AliasChoices("new_job", "newJobBottle", "newJob", "new_job_bottle"),
+    )
+    mould_set_no: str = Field(
+        min_length=1,
+        max_length=100,
+        validation_alias=AliasChoices("mould_set_no", "mouldSetNo"),
+    )
+    start_time: str = Field(
+        min_length=1,
+        max_length=30,
+        validation_alias=AliasChoices("start_time", "newJobStartTime", "startTime"),
+    )
+    active_job_id: Optional[str] = Field(
+        default=None,
+        max_length=100,
+        validation_alias=AliasChoices("active_job_id", "activeJobId"),
+    )
+    client_id: Optional[str] = Field(
+        default=None,
+        max_length=100,
+        validation_alias=AliasChoices("client_id", "clientId"),
+    )
+
+
+class QualityHourlyChangeoverItemResponse(BaseModel):
+    date: date
+    machineId: int
+    shift: Optional[int] = None
+    endJobTime: str
+    newJobBottle: str
+    mouldSetNo: str
+    newJobStartTime: str
+    activeJobId: str = ""
+    product: str = ""
+
+
+class QualityHourlyChangeoverSaveResponse(BaseModel):
+    ok: bool = True
+    date: date
+    machineId: int
+    seq: int
+    updatedAt: str
+    changeover: QualityHourlyChangeoverItemResponse
+    message: str
+
+
+class QualityHourlyHotEndHydrateEntry(BaseModel):
+    date: date
+    machineId: int
+    hourSlot: str
+    shift: str
+    section: int
+    cavity: str
+    mould: str = ""
+    mouldTouched: bool = False
+    weight: str = ""
+    defects: List[str] = Field(default_factory=list)
+    remark: str = ""
+    product: str = ""
+
+
+class QualityHourlyHotEndPriorMouldItem(BaseModel):
+    date: date
+    machineId: int
+    hourSlot: str
+    section: int
+    cavity: str
+    mould: str = ""
+    mouldTouched: bool = True
+
+
+class QualityHourlyHotEndHydrateStaff(BaseModel):
+    date: date
+    machineId: int
+    shift: int
+    productionShiftIncharge: str = ""
+    qaExecutive: str = ""
+    hotEndChecker: str = ""
+    machineOperator: str = ""
+
+
+class QualityHourlyHotEndHydrateResponse(BaseModel):
+    dates: List[date]
+    entries: List[QualityHourlyHotEndHydrateEntry]
+    priorMoulds: List[QualityHourlyHotEndPriorMouldItem] = Field(default_factory=list)
+    shiftStaff: List[QualityHourlyHotEndHydrateStaff] = Field(default_factory=list)
+    changeovers: List[QualityHourlyChangeoverItemResponse] = Field(default_factory=list)
+    seqByKey: dict[str, int] = Field(default_factory=dict)

@@ -25,7 +25,7 @@
  *     Monitor records.
  */
 
-import { apiFetch } from '../utils/api';
+import { API_BASE, apiFetch } from '../utils/api';
 import { sortDefectsByCategory } from '../utils/defectCategories';
 
 export interface QualityHourlyEntry {
@@ -244,6 +244,160 @@ const defectNamesCache: {
   resolved: DefectMasterItem[] | null;
   pending: Promise<DefectMasterItem[]> | null;
 } = { resolved: null, pending: null };
+
+export interface HourlyHotEndRowItem {
+  section: number;
+  cavity: string;
+  mould?: string;
+  mouldTouched?: boolean;
+  weight?: string;
+  defects: string[];
+  remark?: string;
+}
+
+export interface HourlyHotEndStaffItem {
+  productionShiftIncharge?: string;
+  qaExecutive?: string;
+  hotEndChecker?: string;
+  machineOperator?: string;
+  productionShiftInchargeId?: string;
+  qaExecutiveId?: string;
+  hotEndCheckerId?: string;
+  machineOperatorId?: string;
+}
+
+export interface HourlyHotEndHydrateEntry {
+  date: string;
+  machineId: number;
+  hourSlot: string;
+  shift: string;
+  section: number;
+  cavity: string;
+  mould: string;
+  mouldTouched?: boolean;
+  weight: string;
+  defects: string[];
+  remark: string;
+  product?: string;
+}
+
+export interface HourlyHotEndPriorMouldItem {
+  date: string;
+  machineId: number;
+  hourSlot: string;
+  section: number;
+  cavity: string;
+  mould: string;
+  mouldTouched?: boolean;
+}
+
+export interface HourlyHotEndHydrateStaff {
+  date: string;
+  machineId: number;
+  shift: number;
+  productionShiftIncharge: string;
+  qaExecutive: string;
+  hotEndChecker: string;
+  machineOperator: string;
+}
+
+export interface HourlyHotEndChangeoverItem {
+  date: string;
+  machineId: number;
+  shift?: number | null;
+  endJobTime: string;
+  newJobBottle: string;
+  mouldSetNo: string;
+  newJobStartTime: string;
+  activeJobId?: string;
+  product?: string;
+}
+
+export interface HourlyHotEndHydrateResponse {
+  dates: string[];
+  entries: HourlyHotEndHydrateEntry[];
+  priorMoulds?: HourlyHotEndPriorMouldItem[];
+  shiftStaff: HourlyHotEndHydrateStaff[];
+  changeovers: HourlyHotEndChangeoverItem[];
+  seqByKey: Record<string, number>;
+}
+
+export interface HourlyHotEndSlotUpsertRequest {
+  machineId: number;
+  date: string;
+  shift: number | string;
+  hourSlot: string;
+  product?: string;
+  clientId: string;
+  staff?: HourlyHotEndStaffItem;
+  production_shift_incharge?: string;
+  qa_executive?: string;
+  hot_end_checker?: string;
+  machine_operator?: string;
+  production_shift_incharge_id?: string;
+  qa_executive_id?: string;
+  hot_end_checker_id?: string;
+  machine_operator_id?: string;
+  rows: HourlyHotEndRowItem[];
+}
+
+export interface HourlyHotEndSlotUpsertResponse {
+  ok: boolean;
+  saved_rows: number;
+  date: string;
+  machineId: number;
+  hourSlot: string;
+  seq: number;
+  updatedAt: string;
+  changedKeys?: Record<string, boolean>;
+  message: string;
+}
+
+export interface HourlyHotEndChangeoverUpsertRequest {
+  machineId: number;
+  date: string;
+  shift?: number | string;
+  product?: string;
+  endJobTime: string;
+  newJobBottle: string;
+  mouldSetNo: string;
+  newJobStartTime: string;
+  activeJobId?: string;
+  clientId: string;
+}
+
+export interface HourlyHotEndChangeoverUpsertResponse {
+  ok: boolean;
+  date: string;
+  machineId: number;
+  seq: number;
+  updatedAt: string;
+  changeover: HourlyHotEndChangeoverItem;
+  message: string;
+}
+
+export interface HourlyHotEndRealtimeEvent {
+  type: 'HOURLY_HOTEND_UPDATED';
+  date: string;
+  machineId: number;
+  hourSlot: string;
+  seq: number;
+  clientId: string;
+  updatedAt: string;
+  payload: {
+    shift?: number;
+    product?: string;
+    staff?: HourlyHotEndStaffItem;
+    rows?: HourlyHotEndRowItem[];
+    changedKeys?: Record<string, boolean>;
+    changeover?: HourlyHotEndChangeoverItem;
+  };
+}
+
+const inFlightHourlyHotEndLoads = new Map<string, Promise<HourlyHotEndHydrateResponse>>();
+
+const normalizeDateListKey = (dates: string[]): string[] =>
+  Array.from(new Set(dates.map((d) => String(d || '').trim()).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))).sort();
 
 // ─── Mapping helpers (string-based UI form <-> database-typed payload) ───────
 
@@ -669,5 +823,189 @@ export const qualityRepository = {
         error: err instanceof Error && err.message ? err.message : 'Save request failed.',
       };
     }
+  },
+
+  /**
+   * Batched hydration of Hourly Hotend reports, staff, changeovers & sequence map
+   * for the given YYYY-MM-DD dates, with in-flight GET request deduplication.
+   */
+  async loadHourlyHotEnd(dates: string[]): Promise<HourlyHotEndHydrateResponse> {
+    const cleanDates = normalizeDateListKey(dates);
+    if (cleanDates.length === 0) {
+      return { dates: [], entries: [], priorMoulds: [], shiftStaff: [], changeovers: [], seqByKey: {} };
+    }
+    const key = cleanDates.join(',');
+    const pending = inFlightHourlyHotEndLoads.get(key);
+    if (pending) return pending;
+
+    const promise = (async () => {
+      const res = await apiFetch(`/api/quality/hourly-hotend?dates=${encodeURIComponent(key)}`);
+      const body = (res && typeof res === 'object' ? res : {}) as Partial<HourlyHotEndHydrateResponse>;
+      return {
+        dates: Array.isArray(body.dates) ? body.dates : cleanDates,
+        entries: Array.isArray(body.entries) ? body.entries : [],
+        priorMoulds: Array.isArray(body.priorMoulds) ? body.priorMoulds : [],
+        shiftStaff: Array.isArray(body.shiftStaff) ? body.shiftStaff : [],
+        changeovers: Array.isArray(body.changeovers) ? body.changeovers : [],
+        seqByKey: body.seqByKey && typeof body.seqByKey === 'object' ? body.seqByKey : {},
+      };
+    })().finally(() => {
+      inFlightHourlyHotEndLoads.delete(key);
+    });
+
+    inFlightHourlyHotEndLoads.set(key, promise);
+    return promise;
+  },
+
+  /**
+   * Transactional upsert of one (date, machineId, hourSlot) report, cavities & defects.
+   */
+  async saveHourlyHotEnd(payload: HourlyHotEndSlotUpsertRequest): Promise<HourlyHotEndSlotUpsertResponse> {
+    const res = await apiFetch('/api/quality/hourly-hotend', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+    return res as HourlyHotEndSlotUpsertResponse;
+  },
+
+  /**
+   * Transactional upsert of one job changeover record into hotend.job_changeovers.
+   */
+  async saveHourlyChangeover(
+    payload: HourlyHotEndChangeoverUpsertRequest,
+  ): Promise<HourlyHotEndChangeoverUpsertResponse> {
+    const res = await apiFetch('/api/quality/hourly-hotend/changeover', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+    return res as HourlyHotEndChangeoverUpsertResponse;
+  },
+
+  /**
+   * Subscribes to Server-Sent Events at /api/quality/hourly-hotend/stream?dates=...
+   * using authenticated fetch streaming and exponential-backoff reconnect.
+   */
+  subscribeHourlyHotEnd(
+    dates: string[],
+    onEvent: (event: HourlyHotEndRealtimeEvent) => void,
+    options: { onStatusChange?: (connected: boolean) => void } = {},
+  ): () => void {
+    const cleanDates = normalizeDateListKey(dates);
+    if (cleanDates.length === 0) {
+      options.onStatusChange?.(false);
+      return () => {};
+    }
+    const datesQuery = encodeURIComponent(cleanDates.join(','));
+    const streamUrl = `${API_BASE}/api/quality/hourly-hotend/stream?dates=${datesQuery}`;
+
+    let stopped = false;
+    let attempt = 0;
+    let retryTimer: number | null = null;
+    let activeController: AbortController | null = null;
+
+    const scheduleReconnect = () => {
+      if (stopped) return;
+      options.onStatusChange?.(false);
+      const delayMs = Math.min(30000, 1000 * Math.pow(2, Math.min(attempt, 5))) + Math.floor(Math.random() * 350);
+      attempt += 1;
+      retryTimer = window.setTimeout(() => {
+        retryTimer = null;
+        void connect();
+      }, delayMs);
+    };
+
+    const connect = async () => {
+      if (stopped) return;
+      const controller = new AbortController();
+      activeController = controller;
+      const token = typeof localStorage !== 'undefined' ? localStorage.getItem('authToken') : null;
+
+      try {
+        const response = await fetch(streamUrl, {
+          method: 'GET',
+          headers: {
+            Accept: 'text/event-stream',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+
+        if (!response.ok || !response.body) {
+          if (response.status === 401 || response.status === 403) {
+            options.onStatusChange?.(false);
+            return;
+          }
+          scheduleReconnect();
+          return;
+        }
+
+        attempt = 0;
+        options.onStatusChange?.(true);
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let buffer = '';
+
+        while (!stopped) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+
+          buffer += decoder.decode(value, { stream: true });
+          buffer = buffer.replace(/\r\n/g, '\n');
+
+          let boundaryIdx = buffer.indexOf('\n\n');
+          while (boundaryIdx !== -1) {
+            const rawBlock = buffer.slice(0, boundaryIdx);
+            buffer = buffer.slice(boundaryIdx + 2);
+            boundaryIdx = buffer.indexOf('\n\n');
+
+            if (!rawBlock.trim()) continue;
+            const dataLines: string[] = [];
+            for (const line of rawBlock.split('\n')) {
+              if (line.startsWith(':')) continue;
+              if (line.startsWith('data:')) {
+                dataLines.push(line.slice(5).trimStart());
+              }
+            }
+            if (dataLines.length === 0) continue;
+            try {
+              const parsed = JSON.parse(dataLines.join('\n')) as HourlyHotEndRealtimeEvent;
+              if (parsed && parsed.type === 'HOURLY_HOTEND_UPDATED') {
+                onEvent(parsed);
+              }
+            } catch {
+              // Ignore malformed SSE event payload
+            }
+          }
+        }
+      } catch {
+        // Handled by reconnect scheduler below unless stopped
+      } finally {
+        if (activeController === controller) {
+          activeController = null;
+        }
+      }
+
+      if (!stopped) {
+        scheduleReconnect();
+      }
+    };
+
+    void connect();
+
+    return () => {
+      stopped = true;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      if (activeController) {
+        activeController.abort();
+        activeController = null;
+      }
+      options.onStatusChange?.(false);
+    };
   },
 };

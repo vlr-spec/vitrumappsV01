@@ -10,6 +10,7 @@ from app.models.quality import DefectMaster
 from app.schemas.quality import DefectMasterCreate, DefectMasterUpdate, DefectMasterResponse
 from app.api.permissions import require_module_read, require_module_edit, MODULE_QUALITY_CONTROL
 from app.models.auth import AuthUser
+from app.services.hotend_inspection import invalidate_hotend_master_cache
 
 router = APIRouter()
 
@@ -72,6 +73,7 @@ def create_defect(
             status_code=status.HTTP_409_CONFLICT,
             detail="A defect with this name or (sr, type) already exists."
         )
+    invalidate_hotend_master_cache("defects")
     return db_defect
 
 @router.put("/{defect_id}", response_model=DefectMasterResponse)
@@ -101,4 +103,5 @@ def update_defect(
             status_code=status.HTTP_409_CONFLICT,
             detail="A defect with this name or (sr, type) already exists."
         )
+    invalidate_hotend_master_cache("defects")
     return db_defect

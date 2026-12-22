@@ -2,6 +2,7 @@
 import logging
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from sqlalchemy import inspect, text
 from app.core.config import settings
 
@@ -14,6 +15,7 @@ from app.api.production import holidays
 from app.api.production import packaging
 from app.api.production import quality_defects
 from app.api.production import quality_daily
+from app.api.production import quality_hourly_hotend
 from app.api.production import repacking
 from app.api.production import resorting
 from app.api.production import packing_conversions
@@ -177,6 +179,25 @@ app = FastAPI(
     version="1.0.0"
 )
 
+
+class _StreamSafeGZipMiddleware:
+    """Compress JSON/API payloads while leaving SSE ``/stream`` responses unbuffered."""
+
+    def __init__(self, app_asgi, minimum_size: int = 512):
+        self.app_asgi = app_asgi
+        self.gzip_app = GZipMiddleware(app_asgi, minimum_size=minimum_size)
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http":
+            path = scope.get("path", "")
+            headers = dict(scope.get("headers") or [])
+            accept = headers.get(b"accept", b"").decode("latin1").lower()
+            if path.endswith("/stream") or "text/event-stream" in accept:
+                await self.app_asgi(scope, receive, send)
+                return
+        await self.gzip_app(scope, receive, send)
+
+
 # 2. Add CORS Middleware to whitelist the Frontend!
 app.add_middleware(
     CORSMiddleware,
@@ -185,6 +206,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(_StreamSafeGZipMiddleware, minimum_size=512)
 
 # This plugs the modules into the main application with the correct /api/production prefix
 app.include_router(machines.router, prefix="/api/production", dependencies=[Depends(get_current_user)])
@@ -195,6 +217,7 @@ app.include_router(holidays.router, prefix="/api/production", dependencies=[Depe
 app.include_router(packaging.router, prefix="/api/production", dependencies=[Depends(get_current_user)])
 app.include_router(quality_defects.router, prefix="/api/production/quality/defects", dependencies=[Depends(get_current_user)])
 app.include_router(quality_daily.router, prefix="/api/production/quality/daily", dependencies=[Depends(get_current_user)])
+app.include_router(quality_hourly_hotend.router, prefix="/api/quality/hourly-hotend", dependencies=[Depends(get_current_user)])
 app.include_router(repacking.router, prefix="/api/production/repacking", dependencies=[Depends(get_current_user)])
 app.include_router(resorting.router, prefix="/api/production/repacking", dependencies=[Depends(get_current_user)])
 app.include_router(packing_conversions.router, prefix="/api/production/repacking", dependencies=[Depends(get_current_user)])
