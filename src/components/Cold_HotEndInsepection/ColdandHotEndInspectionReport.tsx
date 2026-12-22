@@ -4732,27 +4732,9 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
                 </div>
               )}
               <MachineView
-              machines={machineConfigs}
-              lastUpdatedAlert={lastUpdatedAlert}
-              onSelectMachine={(machine) => {
-                const id = machine.id;
-                if (id === 1 || id === 2 || id === 3 || id === 4) {
-                  setActiveHourlyMachine(id);
-                  setActiveHourlyHour(effectiveMachineViewHour);
-                  setHourlyData((prev) => ({ ...prev, [id]: { ...prev[id], date: effectiveMachineViewDate || prev[id].date } }));
-                  setActiveTab('hourly-hot-end');
-                }
-              }}
-              onSelectGob={(selection) => {
-                const id = selection.machine.id;
-                if (id === 1 || id === 2 || id === 3 || id === 4) {
-                  setActiveHourlyMachine(id);
-                  setActiveHourlyHour(effectiveMachineViewHour);
-                  setHourlyData((prev) => ({ ...prev, [id]: { ...prev[id], date: effectiveMachineViewDate || prev[id].date } }));
-                  setActiveTab('hourly-hot-end');
-                }
-              }}
-            />
+                machines={machineConfigs}
+                lastUpdatedAlert={lastUpdatedAlert}
+              />
             </div>
           )}
           {activeTab === 'cold-end' && (<EmptyState title="Cold End Inspection" description="This view is reserved for cold end inspection records. Configure inspection checkpoints, defect logging, and review workflows here when the cold end module is defined." />)}
