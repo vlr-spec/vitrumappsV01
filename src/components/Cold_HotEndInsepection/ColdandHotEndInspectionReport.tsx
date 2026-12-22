@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ClipboardList, Clock, LayoutDashboard, Snowflake, X } from 'lucide-react';
+import { ClipboardList, Clock, LayoutDashboard, RefreshCw, Snowflake, X } from 'lucide-react';
 import { toast, Toaster } from 'sonner';
 import { qualityRepository, type HourlyHotEndHydrateResponse, type HourlyHotEndRealtimeEvent } from '../../services/qualityRepository';
 import { repackingRepository, type EmployeeItem } from '../../services/repackingRepository';
@@ -1953,6 +1953,9 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
     field: 'mould' | 'weight' | 'remark' | 'defects';
   } | null>(null);
   const lastFallbackSyncRef = useRef<number>(0);
+  const refreshInFlightRef = useRef(false);
+  const [manualRefreshing, setManualRefreshing] = useState(false);
+  const [lastSyncedTimeLabel, setLastSyncedTimeLabel] = useState<string>('');
   const [syncedChangeoverKeys, setSyncedChangeoverKeys] = useState<Record<string, boolean>>({});
   const [realtimeConnected, setRealtimeConnected] = useState(false);
   const [hourlyProductName, setHourlyProductName] = useState<string>('');
@@ -2967,6 +2970,61 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [prevTargetDate, activeTargetDate, handleRealtimeEvent, mergeHydrateResponse]);
+
+  const refreshInspectionViews = useCallback(async (opts: { showFeedback?: boolean } = {}) => {
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
+    if (opts.showFeedback) setManualRefreshing(true);
+
+    const registerDateNorm = normalizeDateKey(currentMachineData.date);
+    const machineDateNorm = normalizeDateKey(effectiveMachineViewDate);
+    const datesToFetch = Array.from(
+      new Set([
+        prevTargetDate,
+        activeTargetDate,
+        addDaysKey(machineDateNorm, -1),
+        machineDateNorm,
+        addDaysKey(registerDateNorm, -1),
+        registerDateNorm,
+      ]),
+    );
+
+    try {
+      const resp = await qualityRepository.loadHourlyHotEnd(datesToFetch);
+      mergeHydrateResponse(resp, datesToFetch, { skipFocusedLive: true });
+      setRegisterRefreshTick((t) => t + 1);
+      const now = new Date();
+      setLastSyncedTimeLabel(
+        `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`,
+      );
+      if (opts.showFeedback) {
+        toast.success('Machine View & Inspection Register refreshed', { id: 'manual-sync-refresh' });
+      }
+    } catch (err) {
+      if (opts.showFeedback) {
+        const detail = err instanceof Error ? err.message : 'Refresh failed';
+        toast.error(`Refresh failed: ${detail}`, { id: 'manual-sync-refresh' });
+      }
+    } finally {
+      refreshInFlightRef.current = false;
+      if (opts.showFeedback) setManualRefreshing(false);
+    }
+  }, [
+    prevTargetDate,
+    activeTargetDate,
+    effectiveMachineViewDate,
+    currentMachineData.date,
+    mergeHydrateResponse,
+  ]);
+
+  // Automatic frontend refresh every 60 seconds for Machine View & Hot End Inspection Register
+  useEffect(() => {
+    const intervalId = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void refreshInspectionViews({ showFeedback: false });
+    }, 60000);
+    return () => window.clearInterval(intervalId);
+  }, [refreshInspectionViews]);
 
   const setDateField = (value: string) => {
     setRegisterDateTouched(true);
@@ -4220,20 +4278,36 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
                 );
               })}
             </div>
-            <span
-              className={`hidden sm:inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-bold shrink-0 mb-1 ${
-                realtimeConnected
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                  : 'border-slate-200 bg-slate-50 text-slate-500'
-              }`}
-              title={realtimeConnected ? 'Live cross-device sync active' : 'Reconnecting live sync...'}
-            >
+            <div className="flex items-center gap-1.5 shrink-0 mb-1">
               <span
-                className={`h-1.5 w-1.5 rounded-full ${realtimeConnected ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`}
-                aria-hidden="true"
-              />
-              {realtimeConnected ? 'Live' : 'Connecting'}
-            </span>
+                className={`hidden sm:inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                  realtimeConnected
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                    : 'border-slate-200 bg-slate-50 text-slate-500'
+                }`}
+                title={realtimeConnected ? 'Live cross-device sync active' : 'Reconnecting live sync...'}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${realtimeConnected ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`}
+                  aria-hidden="true"
+                />
+                {realtimeConnected ? 'Live' : 'Connecting'}
+              </span>
+              <button
+                type="button"
+                onClick={() => void refreshInspectionViews({ showFeedback: true })}
+                disabled={manualRefreshing}
+                aria-label="Refresh Machine View and Hot End Inspection Register"
+                title={`Refresh Machine View & Register now (auto-refreshes every 1 min${lastSyncedTimeLabel ? ` · Last updated ${lastSyncedTimeLabel}` : ''})`}
+                className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-bold text-slate-600 hover:bg-slate-50 hover:text-slate-900 hover:border-slate-300 disabled:opacity-60 transition-colors"
+              >
+                <RefreshCw
+                  className={`h-3 w-3 ${manualRefreshing ? 'animate-spin text-blue-600' : 'text-slate-500'}`}
+                  aria-hidden="true"
+                />
+                <span className="hidden md:inline">{manualRefreshing ? 'Refreshing' : 'Refresh'}</span>
+              </button>
+            </div>
           </div>
 
           {syncAlertBanner && (
