@@ -1842,9 +1842,10 @@ export interface RePackingExportData {
 const RePackingReport: React.FC<{
   date: Date;
   layout?: 'numbering' | 'sqc';
+  onLayoutChange?: (layout: 'numbering' | 'sqc') => void;
   canEdit: boolean;
   onExportDataReady?: (data: RePackingExportData) => void;
-}> = ({ date, layout = 'numbering', canEdit, onExportDataReady }) => {
+}> = ({ date, layout = 'numbering', onLayoutChange, canEdit, onExportDataReady }) => {
   const { bottles } = useERP();
   const machineNos = MACHINE_NOS;
 
@@ -1880,6 +1881,7 @@ const RePackingReport: React.FC<{
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const requestRef = useRef(0);
+  const savedRequestRef = useRef(0);
 
   // ── Editable per-row values ───
   const [numberingValues, setNumberingValues] = useState<ValuesStore>({});
@@ -1919,8 +1921,10 @@ const RePackingReport: React.FC<{
   }, []);
 
   const loadSavedData = useCallback(async (targetKey: string) => {
+    const token = (savedRequestRef.current += 1);
     try {
       const { numbering, sqc, bottleNames: names } = await repackingRepository.getRepackingData(targetKey);
+      if (token !== savedRequestRef.current) return;
       setBottleNames(names);
 
       // Saved rows already carry bottle_name via the repository's bottle_id JOIN.
@@ -2035,6 +2039,7 @@ const RePackingReport: React.FC<{
     void loadSavedData(dateKey);
     return () => {
       requestRef.current += 1;
+      savedRequestRef.current += 1;
     };
   }, [dateKey, loadDay, loadSavedData]);
 
@@ -2707,6 +2712,12 @@ const RePackingReport: React.FC<{
         return;
       }
 
+      const deletedEntryDate =
+        (target === 'numbering'
+          ? savedNumbering[machineNo]?.find((e) => String(e.entry_id) === entryId)?.production_date
+          : savedSqc[machineNo]?.find((e) => String(e.entry_id) === entryId)?.production_date) || dateKey;
+      const normalizedDeletedDate = String(deletedEntryDate).slice(0, 10) || dateKey;
+
       const key = `db:${entryId}`;
       if (target === 'numbering') {
         setSavedNumbering((prev) => ({
@@ -2739,6 +2750,20 @@ const RePackingReport: React.FC<{
           return next;
         });
       }
+
+      // Evict affected date + all-dates cache entries and notify mounted listeners immediately.
+      repackingRepository.invalidateRepackingCache(dateKey);
+      if (normalizedDeletedDate !== dateKey) {
+        repackingRepository.invalidateRepackingCache(normalizedDeletedDate);
+      }
+      repackingRepository.invalidateRepackingCache('');
+      repackingRepository.emitSync({
+        source: 'repacking',
+        kind: target,
+        kinds: [target],
+        dateKey: normalizedDeletedDate,
+        dates: normalizedDeletedDate !== dateKey ? [dateKey, normalizedDeletedDate] : [dateKey],
+      });
     } catch (err: any) {
       console.error('Delete failed:', err);
       alert(err?.message || 'Failed to delete the entry.');
@@ -3026,9 +3051,17 @@ const RePackingReport: React.FC<{
         setSqcExtras({});
       }
 
-      // Invalidate the repacking cache for this date so the reload below
-      // fetches fresh post-save data instead of stale cached data.
+      // Invalidate affected date + all-dates cache entries and notify mounted listeners immediately.
+      const savedKind = isNum ? 'numbering' : 'sqc';
       repackingRepository.invalidateRepackingCache(dateKey);
+      repackingRepository.invalidateRepackingCache('');
+      repackingRepository.emitSync({
+        source: 'repacking',
+        kind: savedKind,
+        kinds: [savedKind],
+        dateKey,
+        dates: [dateKey],
+      });
 
       await loadSavedData(dateKey);
 
@@ -3079,13 +3112,14 @@ const RePackingReport: React.FC<{
         paddingBottom: '8px',
       }}
     >
-      {/* Save Button — Fixed/sticky at top-right so it stays visible while scrolling */}
+      {/* Report selector + Save Button — Fixed/sticky at top-right so they stay visible while scrolling */}
       <div
         className="no-print"
         style={{
           display: 'flex',
           justifyContent: 'flex-end',
           alignItems: 'center',
+          gap: '8px',
           width: '100%',
           padding: '0 2px 8px 2px',
           boxSizing: 'border-box',
@@ -3095,6 +3129,29 @@ const RePackingReport: React.FC<{
           backgroundColor: '#ffffff',
         }}
       >
+        {onLayoutChange && (
+          <select
+            aria-label="Select report for print and export"
+            value={layout}
+            onChange={(e) => onLayoutChange(e.target.value as 'sqc' | 'numbering')}
+            title="Select report for Print and Export"
+            style={{
+              height: '30px',
+              padding: '0 8px',
+              fontSize: '12.5px',
+              fontWeight: 500,
+              color: '#1e293b',
+              backgroundColor: '#ffffff',
+              border: '1px solid #d1d5db',
+              borderRadius: '6px',
+              cursor: 'pointer',
+              outline: 'none',
+            }}
+          >
+            <option value="sqc">SQC/QC HOLD Report</option>
+            <option value="numbering">Numbering Report</option>
+          </select>
+        )}
         <button
           type="button"
           onClick={handleSaveClick}

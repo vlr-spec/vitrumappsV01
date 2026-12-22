@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ClipboardList, Clock, LayoutDashboard, Snowflake } from 'lucide-react';
+import { ClipboardList, Clock, LayoutDashboard, Snowflake, X } from 'lucide-react';
 import { toast, Toaster } from 'sonner';
 import { qualityRepository } from '../../services/qualityRepository';
 import { repackingRepository, type EmployeeItem } from '../../services/repackingRepository';
-import { notificationsRepository } from '../../services/notificationsRepository';
+import { notificationsRepository, type HourlyHotEndLoadResponse } from '../../services/notificationsRepository';
 import { getPushStatusSummary, type PushStatusSummary } from '../../utils/pushNotifications';
 import {
   groupDefectsByType,
@@ -17,6 +17,7 @@ import {
   MachineView,
   type GobCell,
   type MachineConfig,
+  type MachineViewLastUpdatedAlert,
   type SectionRow,
 } from './MachineView';
 
@@ -1857,17 +1858,29 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
   const [saveStatus, setSaveStatus] = useState<SaveStatus>({ kind: 'idle', message: '' });
   const [filtersOpen, setFiltersOpen] = useState(false);
 
-  // Hourly Hotend Inspection Report (SOURCE OF TRUTH, independent local state per machine/date/hour)
+  // Hourly Hotend Inspection Report: hourlyData holds live edits; committedHourlyData holds saved/hydrated snapshot synced across views.
   const [activeHourlyMachine, setActiveHourlyMachine] = useState<MachineId>(1);
   const [activeHourlyHour, setActiveHourlyHour] = useState<string>(() => getLiveHourSlot());
   const [hourlyData, setHourlyData] = useState<Record<MachineId, HourlyHotEndMachineData>>(() => makeInitialHourlyData());
+  const [committedHourlyData, setCommittedHourlyData] = useState<Record<MachineId, HourlyHotEndMachineData>>(() => makeInitialHourlyData());
   const [hourlySaveStatus, setHourlySaveStatus] = useState<SaveStatus>({ kind: 'idle', message: '' });
   const [hourlySaving, setHourlySaving] = useState(false);
   const [hourlyDataLoading, setHourlyDataLoading] = useState(false);
   const [hourlyLoadError, setHourlyLoadError] = useState<string | null>(null);
   const [hourlyReloadTick, setHourlyReloadTick] = useState(0);
+  const [registerRefreshTick, setRegisterRefreshTick] = useState(0);
+  const [lastUpdatedAlert, setLastUpdatedAlert] = useState<MachineViewLastUpdatedAlert | null>(null);
+  const [syncAlertBanner, setSyncAlertBanner] = useState<{
+    machineId: MachineId;
+    date: string;
+    hourSlot: string;
+    hourKey: string;
+    message: string;
+  } | null>(null);
   const [pushStatus, setPushStatus] = useState<PushStatusSummary | null>(null);
   const loadedDatesRef = useRef<Set<string>>(new Set());
+  const saveRequestVersionRef = useRef(0);
+  const liveEditVersionRef = useRef(0);
   const [hourlyProductName, setHourlyProductName] = useState<string>('');
   const [hourlyProductByHour, setHourlyProductByHour] = useState<Record<string, string>>({});
   const [hourlyProductLoading, setHourlyProductLoading] = useState(false);
@@ -1953,6 +1966,13 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
           });
           return next;
         });
+        setCommittedHourlyData((prev) => {
+          const next = { ...prev };
+          (MACHINES as MachineId[]).forEach((m) => {
+            next[m] = { ...next[m], date: dateParam };
+          });
+          return next;
+        });
       }
       if (hourParam) {
         const resolved = resolveSlotKeyFromParam(hourParam);
@@ -2007,6 +2027,14 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
         });
         return changed ? next : prev;
       });
+      setCommittedHourlyData((prev) => {
+        let changed = false;
+        const next = { ...prev } as Record<MachineId, HourlyHotEndMachineData>;
+        (MACHINES as MachineId[]).forEach((m) => {
+          if (!next[m].date) { next[m] = { ...next[m], date: today }; changed = true; }
+        });
+        return changed ? next : prev;
+      });
     }
     // run once on mount
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2028,14 +2056,21 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
   };
 
   // --- Source-of-truth accessors for Hourly Hotend / Register / Machine View ---
-  const getHourlyDefectsFor = useCallback((machineId: MachineId, date: string, hour24: string, section: number, cavity: string): string[] => {
+  const readHourlyDefectsFrom = useCallback((
+    source: Record<MachineId, HourlyHotEndMachineData>,
+    machineId: MachineId,
+    date: string,
+    hour24: string,
+    section: number,
+    cavity: string,
+  ): string[] => {
     const dk = date || '__no_date__';
     const slot = registerHourToSlot(hour24);
     if (!slot) return [];
-    const byDate = hourlyData[machineId]?.byDateHour?.[dk]
-      ?? (date ? hourlyData[machineId]?.byDateHour?.['__no_date__'] : undefined);
+    const byDate = source[machineId]?.byDateHour?.[dk]
+      ?? (date ? source[machineId]?.byDateHour?.['__no_date__'] : undefined);
     if (!byDate) return [];
-    const co = hourlyData[machineId]?.changeoverByDate?.[dk];
+    const co = source[machineId]?.changeoverByDate?.[dk];
     const splitKeys = getSplitSlotInfos(co)
       .filter((s) => s.baseSlot === slot)
       .map((s) => s.key);
@@ -2052,7 +2087,26 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
       }
     }
     return collected;
-  }, [hourlyData]);
+  }, []);
+
+  const getHourlyDefectsFor = useCallback((machineId: MachineId, date: string, hour24: string, section: number, cavity: string): string[] => {
+    return readHourlyDefectsFrom(committedHourlyData, machineId, date, hour24, section, cavity);
+  }, [committedHourlyData, readHourlyDefectsFrom]);
+
+  const readEffectiveMouldInfoFrom = useCallback((
+    source: Record<MachineId, HourlyHotEndMachineData>,
+    machineId: MachineId,
+    date: string,
+    slot: string,
+    section: number,
+    cavity: string,
+  ): { value: string; source: HourlyMouldSource; fromDate?: string; fromHour?: string } => {
+    const dk = date || '__no_date__';
+    const byDateHour = source[machineId]?.byDateHour;
+    const res = getEffectiveMouldForCell(byDateHour, dk, slot, section, cavity);
+    if (res.source !== 'none' || !date) return res;
+    return getEffectiveMouldForCell(byDateHour, '__no_date__', slot, section, cavity);
+  }, []);
 
   const getEffectiveMouldInfoFor = useCallback((
     machineId: MachineId,
@@ -2061,16 +2115,16 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
     section: number,
     cavity: string,
   ): { value: string; source: HourlyMouldSource; fromDate?: string; fromHour?: string } => {
-    const dk = date || '__no_date__';
-    const byDateHour = hourlyData[machineId]?.byDateHour;
-    const res = getEffectiveMouldForCell(byDateHour, dk, slot, section, cavity);
-    if (res.source !== 'none' || !date) return res;
-    return getEffectiveMouldForCell(byDateHour, '__no_date__', slot, section, cavity);
-  }, [hourlyData]);
+    return readEffectiveMouldInfoFrom(hourlyData, machineId, date, slot, section, cavity);
+  }, [hourlyData, readEffectiveMouldInfoFrom]);
 
   const getEffectiveMouldFor = useCallback((machineId: MachineId, date: string, slot: string, section: number, cavity: string): string => {
     return getEffectiveMouldInfoFor(machineId, date, slot, section, cavity).value;
   }, [getEffectiveMouldInfoFor]);
+
+  const getCommittedMouldFor = useCallback((machineId: MachineId, date: string, slot: string, section: number, cavity: string): string => {
+    return readEffectiveMouldInfoFrom(committedHourlyData, machineId, date, slot, section, cavity).value;
+  }, [committedHourlyData, readEffectiveMouldInfoFrom]);
 
   const buildSyncedShiftsForMachine = useCallback((
     machine: MachineFormData,
@@ -2085,13 +2139,13 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
       const mm: Record<string, string> = {};
       for (const sec of sections) {
         for (const sub of subCols) {
-          mm[cellKey(sec, sub)] = getEffectiveMouldFor(machineId, targetDateKey === '__no_date__' ? '' : targetDateKey, slot, sec, sub);
+          mm[cellKey(sec, sub)] = getCommittedMouldFor(machineId, targetDateKey === '__no_date__' ? '' : targetDateKey, slot, sec, sub);
         }
       }
       return mm;
     };
 
-    const co = hourlyData[machineId]?.changeoverByDate?.[dk];
+    const co = committedHourlyData[machineId]?.changeoverByDate?.[dk];
     const splitsByBase = getSplitSlotInfos(co);
 
     const mouldByTimeByShift: Record<string, Record<string, string>>[] = [0, 1, 2].map((si) => {
@@ -2120,9 +2174,9 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
       const nextRows = buildShiftRows(si, shift.rows, jobsByTime, mouldByTime, sections, subCols, prevShiftLastMaps[si]);
       return { rows: nextRows };
     });
-  }, [getEffectiveMouldFor, hourlyData]);
+  }, [getCommittedMouldFor, committedHourlyData]);
 
-  // Machine View reads from Hourly Hotend Inspection Report (source of truth) for selected date+hour
+  // Machine View reads from committed Hourly Hotend snapshot for selected date+hour
   const machineConfigs = useMemo<MachineConfig[]>(() => {
     const date = effectiveMachineViewDate;
     const slot = effectiveMachineViewHour;
@@ -2130,8 +2184,8 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
     return DEFAULT_MACHINE_CONFIGS.map((machineConfig) => {
       const machineId = machineConfig.id as MachineId;
       const sourceRows =
-        hourlyData[machineId]?.byDateHour?.[dateKey]?.[slot]
-        ?? (date ? hourlyData[machineId]?.byDateHour?.['__no_date__']?.[slot] : [])
+        committedHourlyData[machineId]?.byDateHour?.[dateKey]?.[slot]
+        ?? (date ? committedHourlyData[machineId]?.byDateHour?.['__no_date__']?.[slot] : [])
         ?? [];
 
       const rows: SectionRow[] = machineConfig.rows.map((row) => {
@@ -2139,7 +2193,7 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
         const cells: GobCell[] = row.cells.map((cell) => {
           const entry = sourceRows.find((r) => r.section === row.section && r.cavity === cell.gob);
           const defects = (entry?.defects ?? []).filter((d) => d && d.trim());
-          const mouldNo = getEffectiveMouldFor(machineId, date, slot, row.section, cell.gob);
+          const mouldNo = getCommittedMouldFor(machineId, date, slot, row.section, cell.gob);
 
           const base: GobCell = {
             ...cell,
@@ -2184,7 +2238,7 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
         rows,
       };
     });
-  }, [hourlyData, defectGroups, effectiveMachineViewDate, effectiveMachineViewHour, getEffectiveMouldFor]);
+  }, [committedHourlyData, defectGroups, effectiveMachineViewDate, effectiveMachineViewHour, getCommittedMouldFor]);
 
   // Resolve job/bottle names from ERP context. Keep IDs intact; display bottle/product names.
   const erp = useERP();
@@ -2317,9 +2371,9 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
       }
     })();
     return () => { cancelled = true; };
-  }, [activeMachine, currentMachineData.date, resolveJobName]);
+  }, [activeMachine, currentMachineData.date, resolveJobName, registerRefreshTick]);
 
-  // Synchronously sync Hourly Hotend mould numbers (including carry-forward & mid-shift changes) + loaded jobs into Register rows.
+  // Synchronously sync committed Hourly Hotend mould numbers + loaded jobs into Register rows.
   useEffect(() => {
     const date = currentMachineData.date;
     const cacheKey = `${activeMachine}|${date || '__no_date__'}`;
@@ -2329,7 +2383,7 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
       const nextShifts = buildSyncedShiftsForMachine(machine, activeMachine, jobsByTimeByShift);
       return { ...prev, [activeMachine]: { ...machine, shifts: nextShifts } };
     });
-  }, [activeMachine, currentMachineData.date, hourlyData, jobsByMachineDate, buildSyncedShiftsForMachine]);
+  }, [activeMachine, currentMachineData.date, committedHourlyData, jobsByMachineDate, buildSyncedShiftsForMachine]);
 
   // Hourly Hotend Inspection Report: resolve Product name (per hour + machine fallback) & any saved shift staff names
   useEffect(() => {
@@ -2436,7 +2490,10 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
           staffByMachineDate.set(key, list);
         }
 
-        setHourlyData((prev) => {
+        const hydrateState = (
+          prev: Record<MachineId, HourlyHotEndMachineData>,
+          respectLocalEdits: boolean,
+        ): Record<MachineId, HourlyHotEndMachineData> => {
           const next = { ...prev } as Record<MachineId, HourlyHotEndMachineData>;
           for (const mId of MACHINES) {
             for (const dStr of [fetchFrom, fetchTo]) {
@@ -2455,12 +2512,14 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
                 const baseRows = nextByDate[slotKey] ?? makeHourlyRows(mId);
                 nextByDate[slotKey] = baseRows.map((r) => {
                   if (r.section !== entry.section || r.cavity !== entry.cavity) return r;
-                  const hasLocalEdits =
-                    (r.defects && r.defects.length > 0) ||
-                    Boolean(r.mouldTouched) ||
-                    Boolean(r.weight?.trim()) ||
-                    Boolean(r.remark?.trim());
-                  if (hasLocalEdits) return r;
+                  if (respectLocalEdits) {
+                    const hasLocalEdits =
+                      (r.defects && r.defects.length > 0) ||
+                      Boolean(r.mouldTouched) ||
+                      Boolean(r.weight?.trim()) ||
+                      Boolean(r.remark?.trim());
+                    if (hasLocalEdits) return r;
+                  }
                   return {
                     ...r,
                     mould: entry.mould || r.mould,
@@ -2480,12 +2539,19 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
                 if (sr.shift !== 1 && sr.shift !== 2 && sr.shift !== 3) continue;
                 const shiftNum = sr.shift as 1 | 2 | 3;
                 const existingShiftStaff = nextDateShifts[shiftNum] ?? EMPTY_SHIFT_STAFF;
-                nextDateShifts[shiftNum] = {
-                  productionShiftIncharge: existingShiftStaff.productionShiftIncharge || sr.production_shift_incharge || '',
-                  qaExecutive: existingShiftStaff.qaExecutive || sr.qa_executive || '',
-                  hotEndChecker: existingShiftStaff.hotEndChecker || sr.hot_end_checker || '',
-                  machineOperator: existingShiftStaff.machineOperator || sr.machine_operator || '',
-                };
+                nextDateShifts[shiftNum] = respectLocalEdits
+                  ? {
+                      productionShiftIncharge: existingShiftStaff.productionShiftIncharge || sr.production_shift_incharge || '',
+                      qaExecutive: existingShiftStaff.qaExecutive || sr.qa_executive || '',
+                      hotEndChecker: existingShiftStaff.hotEndChecker || sr.hot_end_checker || '',
+                      machineOperator: existingShiftStaff.machineOperator || sr.machine_operator || '',
+                    }
+                  : {
+                      productionShiftIncharge: sr.production_shift_incharge || existingShiftStaff.productionShiftIncharge || '',
+                      qaExecutive: sr.qa_executive || existingShiftStaff.qaExecutive || '',
+                      hotEndChecker: sr.hot_end_checker || existingShiftStaff.hotEndChecker || '',
+                      machineOperator: sr.machine_operator || existingShiftStaff.machineOperator || '',
+                    };
               }
 
               next[mId] = {
@@ -2502,7 +2568,10 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
             }
           }
           return next;
-        });
+        };
+
+        setHourlyData((prev) => hydrateState(prev, true));
+        setCommittedHourlyData((prev) => hydrateState(prev, false));
 
         // Mark dates loaded ONLY after data is committed into state (never before await)
         if (needPrev) loadedDatesRef.current.add(prevTargetDate);
@@ -2530,6 +2599,7 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
     }));
     // keep hourly source-of-truth date aligned for same machine
     setHourlyData((prev) => ({ ...prev, [activeMachine]: { ...prev[activeMachine], date: value } }));
+    setCommittedHourlyData((prev) => ({ ...prev, [activeMachine]: { ...prev[activeMachine], date: value } }));
     setMachineViewDate((d) => (machineViewDateTouched ? d : (value || d)));
     setSaveStatus({ kind: 'idle', message: '' });
   };
@@ -2870,6 +2940,7 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
   const currentShiftStaff: HourlyShiftStaff = currentHourlyData.staffByDateShift?.[dateKey]?.[activeHourlyShift] ?? EMPTY_SHIFT_STAFF;
 
   const updateHourlyShiftStaff = (patch: Partial<HourlyShiftStaff>) => {
+    liveEditVersionRef.current += 1;
     const dk = currentHourlyData.date || '__no_date__';
     setHourlyData((prev) => {
       const machine = prev[activeHourlyMachine];
@@ -2903,6 +2974,7 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
   };
 
   const updateHourlyChangeover = (patch: Partial<HourlyJobChangeover>, opts?: { notifyIfIncomplete?: boolean }) => {
+    liveEditVersionRef.current += 1;
     const dk = currentHourlyData.date || '__no_date__';
     let nextActiveHour: string | null = null;
     let computedNextCo: HourlyJobChangeover = { ...currentChangeover, ...patch };
@@ -3057,10 +3129,12 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
     });
     // keep register date aligned for same machine
     setFormData((prev) => ({ ...prev, [activeHourlyMachine]: { ...prev[activeHourlyMachine], date: value } }));
+    setCommittedHourlyData((prev) => ({ ...prev, [activeHourlyMachine]: { ...prev[activeHourlyMachine], date: value } }));
     setHourlySaveStatus({ kind: 'idle', message: '' });
     setMachineViewDate((d) => (machineViewDateTouched ? d : (value || d)));
   };
   const updateHourlyRow = (rowIndex: number, field: 'mould' | 'weight' | 'remark', value: string) => {
+    liveEditVersionRef.current += 1;
     setHourlyData((prev) => {
       const { machine, byDate, hourRows } = ensureHourlySlot(prev, activeHourlyMachine, dateKey, effectiveHourlyHour);
       const nextRows = hourRows.map((r, i) => {
@@ -3079,6 +3153,7 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
     setHourlySaveStatus({ kind: 'idle', message: '' });
   };
   const updateHourlyRowDefects = (rowIndex: number, defects: string[]) => {
+    liveEditVersionRef.current += 1;
     setHourlyData((prev) => {
       const { machine, byDate, hourRows } = ensureHourlySlot(prev, activeHourlyMachine, dateKey, effectiveHourlyHour);
       const nextRows = hourRows.map((r, i) => (i === rowIndex ? { ...r, defects } : r));
@@ -3097,7 +3172,7 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
     const slot = registerHourToSlot(hour24);
     if (!slot) return;
     const dk = date || '__no_date__';
-    setHourlyData((prev) => {
+    const applyUpdate = (prev: Record<MachineId, HourlyHotEndMachineData>) => {
       const { machine, byDate, hourRows } = ensureHourlySlot(prev, machineId, dk, slot);
       const nextRows = hourRows.map((r) => (r.section === section && r.cavity === cavity ? { ...r, defects } : r));
       return {
@@ -3108,8 +3183,60 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
           byDateHour: { ...machine.byDateHour, [dk]: { ...byDate, [slot]: nextRows } },
         },
       };
-    });
+    };
+    setHourlyData(applyUpdate);
+    setCommittedHourlyData(applyUpdate);
   }, []);
+
+  const isHourlyDirty = useMemo(() => {
+    const dk = currentHourlyData.date || '__no_date__';
+    const normalizeRow = (r: HourlyHotEndRow) => ({
+      section: r.section,
+      cavity: r.cavity,
+      mould: (r.mould ?? '').trim(),
+      touched: Boolean(r.mouldTouched),
+      cleared: Boolean(r.mouldCleared),
+      weight: (r.weight ?? '').trim(),
+      defects: [...(r.defects ?? [])].map((d) => d.trim()).filter(Boolean).join('|'),
+      remark: (r.remark ?? '').trim(),
+    });
+    const liveRows = (currentHourlyData.byDateHour?.[dk]?.[effectiveHourlyHour] ?? makeHourlyRows(activeHourlyMachine)).map(normalizeRow);
+    const savedRows = (committedHourlyData[activeHourlyMachine]?.byDateHour?.[dk]?.[effectiveHourlyHour] ?? makeHourlyRows(activeHourlyMachine)).map(normalizeRow);
+    if (JSON.stringify(liveRows) !== JSON.stringify(savedRows)) return true;
+
+    const liveStaff = currentHourlyData.staffByDateShift?.[dk]?.[activeHourlyShift] ?? EMPTY_SHIFT_STAFF;
+    const savedStaff = committedHourlyData[activeHourlyMachine]?.staffByDateShift?.[dk]?.[activeHourlyShift] ?? EMPTY_SHIFT_STAFF;
+    if (
+      liveStaff.productionShiftIncharge !== savedStaff.productionShiftIncharge ||
+      liveStaff.qaExecutive !== savedStaff.qaExecutive ||
+      liveStaff.hotEndChecker !== savedStaff.hotEndChecker ||
+      liveStaff.machineOperator !== savedStaff.machineOperator
+    ) {
+      return true;
+    }
+
+    const liveCo = currentHourlyData.changeoverByDate?.[dk] ?? EMPTY_CHANGEOVER;
+    const savedCo = committedHourlyData[activeHourlyMachine]?.changeoverByDate?.[dk] ?? EMPTY_CHANGEOVER;
+    return (
+      liveCo.endJobTime !== savedCo.endJobTime ||
+      liveCo.newJobBottle !== savedCo.newJobBottle ||
+      liveCo.mouldSetNo !== savedCo.mouldSetNo ||
+      liveCo.newJobStartTime !== savedCo.newJobStartTime
+    );
+  }, [committedHourlyData, activeHourlyMachine, currentHourlyData, effectiveHourlyHour, activeHourlyShift]);
+
+  useEffect(() => {
+    if (!lastUpdatedAlert) return;
+    const t = window.setTimeout(() => setLastUpdatedAlert(null), 6000);
+    return () => window.clearTimeout(t);
+  }, [lastUpdatedAlert]);
+
+  useEffect(() => {
+    if (!syncAlertBanner) return;
+    const t = window.setTimeout(() => setSyncAlertBanner(null), 12000);
+    return () => window.clearTimeout(t);
+  }, [syncAlertBanner]);
+
   const handleHourlySave = async () => {
     if (hasAnyChangeoverField && (missingChangeoverFields.length > 0 || changeoverTimeOrderInvalid)) {
       setChangeoverValidationAttempted(true);
@@ -3125,15 +3252,22 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
       return;
     }
 
-    const selectedSlotItem = slotTimelineItems.find((i) => i.key === effectiveHourlyHour);
-    const slotLabel = (selectedSlotItem?.label ?? effectiveHourlyHour).trim();
+    const savedMachine = activeHourlyMachine;
+    const savedSlotKey = effectiveHourlyHour;
+    const savedShift = activeHourlyShift;
+    const selectedSlotItem = slotTimelineItems.find((i) => i.key === savedSlotKey);
+    const slotLabel = (selectedSlotItem?.label ?? savedSlotKey).trim();
+    const savedRowsSnapshot = currentHourlyRows.map((r) => ({ ...r, defects: [...(r.defects ?? [])] }));
+    const savedChangeover = { ...currentChangeover };
+    const savedStaff = { ...currentShiftStaff };
+    const reqVersion = ++saveRequestVersionRef.current;
+    const editVersionAtSave = liveEditVersionRef.current;
 
-    // Keep full local/session snapshot intact and send rows to backend save + defect alert hook
-    const rowsPayload = currentHourlyRows.map((r) => {
+    const rowsPayload = savedRowsSnapshot.map((r) => {
       const effectiveMould = getEffectiveMouldFor(
-        activeHourlyMachine,
+        savedMachine,
         saveDate,
-        effectiveHourlyHour,
+        savedSlotKey,
         r.section,
         r.cavity,
       );
@@ -3154,20 +3288,20 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
       return dbEmployees.find((e) => (e.employee_name || '').trim().toLowerCase() === cleaned)?.employee_id;
     };
 
-    const resolvedProduct = (displayHourlyProductName || currentChangeover.newJobBottle || '').trim() || undefined;
-    const mouldSuffix = currentChangeover.mouldSetNo ? ` · Mould Set ${currentChangeover.mouldSetNo}` : '';
+    const resolvedProduct = (displayHourlyProductName || savedChangeover.newJobBottle || '').trim() || undefined;
+    const mouldSuffix = savedChangeover.mouldSetNo ? ` · Mould Set ${savedChangeover.mouldSetNo}` : '';
 
-    const inchargeName = currentShiftStaff.productionShiftIncharge.trim();
-    const qaName = currentShiftStaff.qaExecutive.trim();
-    const checkerName = currentShiftStaff.hotEndChecker.trim();
-    const operatorName = currentShiftStaff.machineOperator.trim();
+    const inchargeName = savedStaff.productionShiftIncharge.trim();
+    const qaName = savedStaff.qaExecutive.trim();
+    const checkerName = savedStaff.hotEndChecker.trim();
+    const operatorName = savedStaff.machineOperator.trim();
 
     setHourlySaving(true);
     try {
       const resp = await notificationsRepository.saveHourlyHotEnd({
-        machine_no: activeHourlyMachine,
+        machine_no: savedMachine,
         date: saveDate,
-        shift: activeHourlyShift,
+        shift: savedShift,
         product: resolvedProduct,
         hour_slot: slotLabel.slice(0, 20),
         production_shift_incharge: inchargeName || undefined,
@@ -3181,6 +3315,146 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
         rows: rowsPayload,
       });
 
+      const [reloadedHourlyRes, reloadedQualityRes] = await Promise.allSettled([
+        notificationsRepository.loadHourlyHotEnd(saveDate, savedMachine),
+        qualityRepository.load(saveDate),
+      ]);
+
+      const mergeSavedMachineSlice = (
+        prev: Record<MachineId, HourlyHotEndMachineData>,
+        loaded: HourlyHotEndLoadResponse | null,
+        isLiveState: boolean,
+      ): Record<MachineId, HourlyHotEndMachineData> => {
+        const machine = prev[savedMachine];
+        const prevByDate = machine.byDateHour[saveDate] ?? makeHourRowsMap(savedMachine);
+        const nextByDate: Record<string, HourlyHotEndRow[]> = { ...prevByDate };
+
+        if (loaded?.entries?.length) {
+          for (const entry of loaded.entries) {
+            const slotKey = resolveSlotKeyFromParam(entry.hour_slot, savedChangeover) ?? entry.hour_slot;
+            if (isLiveState && reqVersion !== saveRequestVersionRef.current && slotKey === savedSlotKey) {
+              continue;
+            }
+            const baseRows = nextByDate[slotKey] ?? makeHourlyRows(savedMachine);
+            nextByDate[slotKey] = baseRows.map((r) => {
+              if (r.section !== entry.section || r.cavity !== entry.cavity) return r;
+              const localRow = slotKey === savedSlotKey
+                ? savedRowsSnapshot.find((sr) => sr.section === r.section && sr.cavity === r.cavity)
+                : undefined;
+              return {
+                ...r,
+                mould: entry.mould ?? localRow?.mould ?? r.mould,
+                mouldTouched: localRow?.mouldTouched ?? (entry.mould ? true : r.mouldTouched),
+                mouldCleared: localRow?.mouldCleared ?? r.mouldCleared,
+                weight: entry.weight ?? localRow?.weight ?? r.weight,
+                defects: Array.isArray(entry.defects) ? entry.defects : (localRow?.defects ?? []),
+                remark: entry.remark ?? localRow?.remark ?? r.remark,
+              };
+            });
+          }
+        }
+
+        if (!isLiveState || reqVersion === saveRequestVersionRef.current) {
+          const currentSlotRows = nextByDate[savedSlotKey] ?? makeHourlyRows(savedMachine);
+          nextByDate[savedSlotKey] = currentSlotRows.map((r) => {
+            const snap = savedRowsSnapshot.find((sr) => sr.section === r.section && sr.cavity === r.cavity);
+            if (!snap) return r;
+            return {
+              ...r,
+              mould: snap.mouldTouched ? snap.mould : (r.mould || snap.mould),
+              mouldTouched: snap.mouldTouched ?? r.mouldTouched,
+              mouldCleared: snap.mouldCleared ?? r.mouldCleared,
+              weight: r.weight || snap.weight,
+              defects: r.defects.length > 0 ? r.defects : snap.defects,
+              remark: r.remark || snap.remark,
+            };
+          });
+        }
+
+        const prevStaffByDate = machine.staffByDateShift ?? {};
+        const nextDateShifts: Partial<Record<1 | 2 | 3, HourlyShiftStaff>> = {
+          ...(prevStaffByDate[saveDate] ?? {}),
+        };
+        for (const sr of (loaded?.shift_staff ?? [])) {
+          if (sr.shift !== 1 && sr.shift !== 2 && sr.shift !== 3) continue;
+          const shiftNum = sr.shift as 1 | 2 | 3;
+          const existing = nextDateShifts[shiftNum] ?? EMPTY_SHIFT_STAFF;
+          nextDateShifts[shiftNum] = {
+            productionShiftIncharge: sr.production_shift_incharge || existing.productionShiftIncharge || '',
+            qaExecutive: sr.qa_executive || existing.qaExecutive || '',
+            hotEndChecker: sr.hot_end_checker || existing.hotEndChecker || '',
+            machineOperator: sr.machine_operator || existing.machineOperator || '',
+          };
+        }
+        nextDateShifts[savedShift] = savedStaff;
+
+        return {
+          ...prev,
+          [savedMachine]: {
+            ...machine,
+            date: machine.date || saveDate,
+            byDateHour: { ...machine.byDateHour, [saveDate]: nextByDate },
+            changeoverByDate: {
+              ...(machine.changeoverByDate ?? {}),
+              [saveDate]: savedChangeover,
+            },
+            staffByDateShift: {
+              ...prevStaffByDate,
+              [saveDate]: nextDateShifts,
+            },
+          },
+        };
+      };
+
+      const reloadedHourly = reloadedHourlyRes.status === 'fulfilled' ? reloadedHourlyRes.value : null;
+      setCommittedHourlyData((prev) => mergeSavedMachineSlice(prev, reloadedHourly, false));
+      if (reqVersion === saveRequestVersionRef.current && editVersionAtSave === liveEditVersionRef.current) {
+        setHourlyData((prev) => mergeSavedMachineSlice(prev, reloadedHourly, true));
+      }
+
+      const jobCacheKey = `${savedMachine}|${saveDate}`;
+      if (reloadedQualityRes.status === 'fulfilled' && reloadedQualityRes.value.ok) {
+        const res = reloadedQualityRes.value;
+        const machineHourly = (res.hourly?.[String(savedMachine)] ?? {}) as Record<string, any>;
+        const refreshedJobs: Record<string, HourJobInfo>[] = [0, 1, 2].map((si) => {
+          const map: Record<string, HourJobInfo> = {};
+          for (const t of (SHIFT_HOUR_LABELS[si] ?? [])) {
+            const entry = machineHourly?.[toApiTimeKey(t)];
+            const jobId = normalizeJobId(entry?.job_id);
+            map[t] = { time: t, jobId, jobName: resolveJobName(jobId) };
+          }
+          return map;
+        });
+        setJobsByMachineDate((prev) => ({ ...prev, [jobCacheKey]: refreshedJobs }));
+
+        if (savedMachine === activeHourlyMachine && saveDate === currentHourlyData.date) {
+          const byHour: Record<string, string> = {};
+          let found = '';
+          for (let si = 0; si < SHIFT_HOUR_LABELS.length; si++) {
+            for (const t of (SHIFT_HOUR_LABELS[si] ?? [])) {
+              const name = refreshedJobs[si]?.[t]?.jobName || '';
+              if (name) {
+                byHour[t] = name;
+                if (!found) found = name;
+              }
+            }
+          }
+          setHourlyProductByHour(byHour);
+          setHourlyProductName(found);
+        }
+      } else {
+        setJobsByMachineDate((prev) => {
+          if (!(jobCacheKey in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[jobCacheKey];
+          return copy;
+        });
+      }
+      setRegisterRefreshTick((t) => t + 1);
+
+      if (!machineViewDateTouched) setMachineViewDate(saveDate);
+      if (!hourTouched) setMachineViewHour(savedSlotKey);
+
       loadedDatesRef.current.add(saveDate);
       const rowWord = resp.saved_rows === 1 ? 'row' : 'rows';
       const baseMsg = (resp.message || '').trim();
@@ -3189,7 +3463,7 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
         : baseMsg.startsWith('Saved,')
           ? `Saved ${resp.saved_rows} ${rowWord},${baseMsg.slice(6)}`
           : `Saved ${resp.saved_rows} ${rowWord}${baseMsg ? `. ${baseMsg}` : '.'}`;
-      const statusText = `${toastMsg}${mouldSuffix} (Machine ${activeHourlyMachine} · ${slotLabel}).`;
+      const statusText = `${toastMsg}${mouldSuffix} (Machine ${savedMachine} · ${saveDate} · ${slotLabel}).`;
 
       if (resp.staff_warning) {
         toast.warning(resp.staff_warning, { id: 'hourly-staff-warning' });
@@ -3205,12 +3479,26 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
         toast.success(toastMsg);
         setHourlySaveStatus({ kind: 'submitted', message: statusText });
       }
+
+      setLastUpdatedAlert({
+        machineId: savedMachine,
+        hourSlot: slotLabel,
+        message: statusText,
+        timestamp: Date.now(),
+      });
+      setSyncAlertBanner({
+        machineId: savedMachine,
+        date: saveDate,
+        hourSlot: slotLabel,
+        hourKey: savedSlotKey,
+        message: toastMsg,
+      });
     } catch (err) {
       const detail = err instanceof Error ? err.message : 'Database save failed';
       toast.error(`Save failed: ${detail}`);
       setHourlySaveStatus({
         kind: 'error',
-        message: `Save failed for Machine ${activeHourlyMachine} - ${slotLabel}: ${detail}`,
+        message: `Save failed for Machine ${savedMachine} - ${slotLabel}: ${detail}`,
       });
     } finally {
       setHourlySaving(false);
@@ -3267,14 +3555,14 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
     let totalDefectOccurrences = 0;
 
     (MACHINES as MachineId[]).forEach((machineId) => {
-      const byDateHour = hourlyData[machineId]?.byDateHour ?? {};
+      const byDateHour = committedHourlyData[machineId]?.byDateHour ?? {};
       for (const ws of windowSlots) {
         const rows = byDateHour[ws.dk]?.[ws.slot];
         if (!rows || rows.length === 0) continue;
         for (const row of rows) {
           const defects = (row.defects ?? []).map((d) => (d || '').trim()).filter(Boolean);
           if (defects.length === 0) continue;
-          const mould = (row.mouldTouched ? row.mould : (getEffectiveMouldFor(machineId, ws.dk, ws.slot, row.section, row.cavity) || row.mould || '')).trim();
+          const mould = (row.mouldTouched ? row.mould : (getCommittedMouldFor(machineId, ws.dk, ws.slot, row.section, row.cavity) || row.mould || '')).trim();
           // count each defect name once per row entry occurrence
           const unique = Array.from(new Set(defects));
           for (const defectName of unique) {
@@ -3328,7 +3616,7 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
       items: items.slice(0, 8),
       generatedAtLabel: `${dateToKey(now)} ${String(now.getHours()).padStart(2, '0')}:00`,
     };
-  }, [hourlyData, getEffectiveMouldFor]);
+  }, [committedHourlyData, getCommittedMouldFor]);
 
   const handleExport = async () => {
     try {
@@ -3568,6 +3856,65 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
             </div>
           </div>
 
+          {syncAlertBanner && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50/90 px-3 py-2 text-xs text-emerald-900 sm:px-5"
+            >
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span className="inline-flex items-center rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-white">
+                  Synced
+                </span>
+                <span className="font-bold">
+                  Machine {syncAlertBanner.machineId} · {syncAlertBanner.date} · {syncAlertBanner.hourSlot}
+                </span>
+                <span className="text-emerald-800 truncate">{syncAlertBanner.message}</span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMachineViewDateTouched(true);
+                    setMachineViewDate(syncAlertBanner.date);
+                    setHourTouched(true);
+                    setMachineViewHour(syncAlertBanner.hourKey);
+                    setActiveTab('machine-view');
+                  }}
+                  className="rounded-md border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100 transition-colors"
+                >
+                  View in Machine View
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveMachine(syncAlertBanner.machineId);
+                    setRegisterDateTouched(true);
+                    setFormData((prev) => ({
+                      ...prev,
+                      [syncAlertBanner.machineId]: {
+                        ...prev[syncAlertBanner.machineId],
+                        date: syncAlertBanner.date,
+                      },
+                    }));
+                    setActiveTab('hot-end');
+                  }}
+                  className="rounded-md border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100 transition-colors"
+                >
+                  View in Register
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSyncAlertBanner(null)}
+                  aria-label="Dismiss sync notification"
+                  className="rounded p-1 text-emerald-700 hover:bg-emerald-200/60"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="px-2 sm:px-4 md:px-5 py-2 sm:py-4 border-b border-slate-200 bg-white">
             {activeTab === 'machine-view' && (
               <div className="bg-slate-50/60 border border-slate-200 rounded-lg p-2.5 sm:p-3 md:p-4">
@@ -3594,9 +3941,6 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
                         ))}
                       </select>
                     </label>
-                    <div className="text-[11px] sm:text-xs text-slate-500 pb-1 sm:pb-2 max-w-full">
-                      Showing defects from <span className="font-semibold text-slate-700">Hourly Hotend Inspection</span> for the selected date &amp; hour.
-                    </div>
                   </div>
                   <div className="text-[11px] font-semibold text-blue-700">Active hour: {effectiveMachineViewHour}</div>
                 </div>
@@ -3694,14 +4038,21 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
                       <span className="shrink-0">{filtersOpen ? 'Hide filters' : 'Filters'}</span>
                       <span className="text-[10px] text-slate-500 truncate">{currentHourlyData.date || 'No date'} · M{activeHourlyMachine} · {effectiveHourlyHour}</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={handleHourlySave}
-                      disabled={hourlySaving}
-                      className="inline-flex h-8 items-center justify-center rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 transition-colors shrink-0"
-                    >
-                      {hourlySaving ? 'Saving...' : 'Save'}
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {isHourlyDirty && (
+                        <span className="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                          Unsaved changes
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleHourlySave}
+                        disabled={hourlySaving}
+                        className="inline-flex h-8 items-center justify-center rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 transition-colors shrink-0"
+                      >
+                        {hourlySaving ? 'Saving...' : 'Save'}
+                      </button>
+                    </div>
                   </div>
 
                   <div id="hourly-filters" className={`${filtersOpen ? 'mt-2 block' : 'hidden'} lg:mt-0 lg:block`}>
@@ -3810,7 +4161,12 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
                         })}
                       </div>
 
-                      <div className="hidden lg:flex ml-auto shrink-0">
+                      <div className="hidden lg:flex items-center gap-2 ml-auto shrink-0">
+                        {isHourlyDirty && (
+                          <span className="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800 whitespace-nowrap">
+                            Unsaved changes
+                          </span>
+                        )}
                         <button
                           type="button"
                           onClick={handleHourlySave}
@@ -3923,6 +4279,7 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
               )}
               <MachineView
               machines={machineConfigs}
+              lastUpdatedAlert={lastUpdatedAlert}
               onSelectMachine={(machine) => {
                 const id = machine.id;
                 if (id === 1 || id === 2 || id === 3 || id === 4) {

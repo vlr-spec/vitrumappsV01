@@ -69,6 +69,13 @@ export interface GobSelection {
   gob: GobCell;
 }
 
+export interface MachineViewLastUpdatedAlert {
+  machineId: number;
+  hourSlot: string;
+  message: string;
+  timestamp: number;
+}
+
 export interface MachineViewProps {
   /**
    * Live machine data. When omitted, the default 8/10-section,
@@ -85,6 +92,8 @@ export interface MachineViewProps {
   onSelectGob?: (selection: GobSelection) => void;
   onSelectMachine?: (machine: MachineConfig) => void;
   onSelectSection?: (section: SectionRow, machine: MachineConfig) => void;
+  /** Highlights the machine card that was just updated/saved. */
+  lastUpdatedAlert?: MachineViewLastUpdatedAlert | null;
   /**
    * Optional Hourly Hotend Inspection Report component/section to render
    * directly below MachineView on the same page.
@@ -306,27 +315,14 @@ const GobPairBox: React.FC<{
   );
 };
 
-const BottleConveyorBracket: React.FC<{ gobCount: number }> = ({ gobCount }) => (
-  <div
-    className="mt-3 grid gap-1.5 sm:mt-3.5 sm:gap-2 xl:mt-4"
-    style={{ gridTemplateColumns: getMachineGridColumns(gobCount) }}
-  >
-    <span aria-hidden="true" />
-    <div style={{ gridColumn: `2 / span ${gobCount}` }} className="flex flex-col items-center">
-      <div className="h-3.5 w-full rounded-b-md border-x-[1.5px] border-b-[1.5px] border-blue-400/70 bg-linear-to-b from-blue-50/20 to-blue-100/20" />
-      <span className="mt-1.5 text-[9px] font-bold uppercase tracking-[0.18em] text-[#1e3a5f]/90 xl:text-[10px]">
-        BOTTLE CONVEYOR
-      </span>
-    </div>
-  </div>
-);
-
 const MachineCard: React.FC<{
   machine: MachineConfig;
   mouldNumbersByGobId?: Record<string, string | undefined>;
   selectedGobId: string | null;
   activeMachineId: number | null;
   activeSectionId: string | null;
+  justUpdated?: boolean;
+  updatedHourSlot?: string;
   onMachineClick: (machine: MachineConfig) => void;
   onSectionClick: (section: SectionRow, machine: MachineConfig) => void;
   onGobClick: (selection: GobSelection) => void;
@@ -336,6 +332,8 @@ const MachineCard: React.FC<{
   selectedGobId,
   activeMachineId,
   activeSectionId,
+  justUpdated = false,
+  updatedHourSlot,
   onMachineClick,
   onSectionClick,
   onGobClick,
@@ -346,10 +344,12 @@ const MachineCard: React.FC<{
   return (
     <div className="flex h-full w-full min-w-0 flex-col [--sec-col:26px] sm:[--sec-col:30px] xl:[--sec-col:34px]">
       <div
-        className={`flex h-full w-full min-w-0 flex-col overflow-hidden rounded-xl border transition-all duration-150 ${
-          isMachineActive
-            ? 'border-blue-400 bg-white shadow-[0_0_0_1px_rgba(96,165,250,0.35),0_8px_20px_rgba(59,130,246,0.08)]'
-            : 'border-blue-200/90 bg-white shadow-sm hover:border-blue-300/90'
+        className={`flex h-full w-full min-w-0 flex-col overflow-hidden rounded-xl border transition-all duration-300 ${
+          justUpdated
+            ? 'border-emerald-400 bg-white ring-2 ring-emerald-400/80 shadow-[0_0_0_1px_rgba(52,211,153,0.35),0_8px_20px_rgba(16,185,129,0.14)]'
+            : isMachineActive
+              ? 'border-blue-400 bg-white shadow-[0_0_0_1px_rgba(96,165,250,0.35),0_8px_20px_rgba(59,130,246,0.08)]'
+              : 'border-blue-200/90 bg-white shadow-sm hover:border-blue-300/90'
         }`}
       >
         {/* Blue-themed Machine Header */}
@@ -357,19 +357,30 @@ const MachineCard: React.FC<{
           type="button"
           onClick={() => onMachineClick(machine)}
           aria-pressed={isMachineActive}
-          className={`flex min-h-14.5 flex-col items-center justify-center border-b px-3 py-2.5 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-400 sm:min-h-15.5 sm:px-4 ${
-            isMachineActive
-              ? 'border-blue-300 bg-linear-to-b from-blue-100 to-blue-50/80'
-              : 'border-blue-200/80 bg-linear-to-b from-blue-100/90 to-blue-50/70 hover:from-blue-100 hover:to-blue-50'
+          className={`relative flex min-h-14.5 flex-col items-center justify-center border-b px-3 py-2.5 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-400 sm:min-h-15.5 sm:px-4 ${
+            justUpdated
+              ? 'border-emerald-300 bg-linear-to-b from-emerald-100/85 to-emerald-50/70'
+              : isMachineActive
+                ? 'border-blue-300 bg-linear-to-b from-blue-100 to-blue-50/80'
+                : 'border-blue-200/80 bg-linear-to-b from-blue-100/90 to-blue-50/70 hover:from-blue-100 hover:to-blue-50'
           }`}
         >
           <span
             className={`text-[13px] font-extrabold uppercase tracking-[0.08em] sm:text-sm xl:text-[15px] ${
-              isMachineActive ? 'text-blue-800' : 'text-[#1e3a5f]'
+              justUpdated ? 'text-emerald-900' : isMachineActive ? 'text-blue-800' : 'text-[#1e3a5f]'
             }`}
           >
             {machine.name}
-          </span>
+          </span>
+          {justUpdated && (
+            <span
+              className="mt-0.5 inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-100 px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-[0.06em] text-emerald-800 shadow-2xs"
+              title={updatedHourSlot ? `Updated at ${updatedHourSlot}` : 'Recently saved'}
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
+              Updated{updatedHourSlot ? ` · ${updatedHourSlot}` : ''}
+            </span>
+          )}
         </button>
 
         {/* Safety-net horizontal scroll for ultra-narrow viewports (<340px) */}
@@ -429,10 +440,6 @@ const MachineCard: React.FC<{
                 );
               })}
             </div>
-
-            <div className="mt-auto">
-              <BottleConveyorBracket gobCount={machine.gobCount} />
-            </div>
           </div>
         </div>
       </div>
@@ -450,6 +457,7 @@ export const MachineView: React.FC<MachineViewProps> = ({
   onSelectGob,
   onSelectMachine,
   onSelectSection,
+  lastUpdatedAlert,
   hourlyReportSection,
   className = '',
 }) => {
@@ -525,19 +533,24 @@ export const MachineView: React.FC<MachineViewProps> = ({
   const machine4 = machineById.get(4);
   const extraMachines = machineConfigs.filter((m) => ![1, 2, 3, 4].includes(m.id));
 
-  const renderCard = (machine: MachineConfig) => (
-    <MachineCard
-      key={machine.id}
-      machine={machine}
-      mouldNumbersByGobId={mouldNumbersByGobId}
-      selectedGobId={resolvedSelectedGobId}
-      activeMachineId={activeMachineId}
-      activeSectionId={activeSectionId}
-      onMachineClick={handleMachineClick}
-      onSectionClick={handleSectionClick}
-      onGobClick={handleGobClick}
-    />
-  );
+  const renderCard = (machine: MachineConfig) => {
+    const isUpdated = Boolean(lastUpdatedAlert && lastUpdatedAlert.machineId === machine.id);
+    return (
+      <MachineCard
+        key={machine.id}
+        machine={machine}
+        mouldNumbersByGobId={mouldNumbersByGobId}
+        selectedGobId={resolvedSelectedGobId}
+        activeMachineId={activeMachineId}
+        activeSectionId={activeSectionId}
+        justUpdated={isUpdated}
+        updatedHourSlot={isUpdated ? lastUpdatedAlert?.hourSlot : undefined}
+        onMachineClick={handleMachineClick}
+        onSectionClick={handleSectionClick}
+        onGobClick={handleGobClick}
+      />
+    );
+  };
 
   return (
     <div className={`flex w-full flex-col gap-3 sm:gap-4 ${className}`}>

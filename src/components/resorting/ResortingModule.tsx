@@ -3487,6 +3487,13 @@ export const ResortingModule: React.FC = () => {
   const inFlightSecondaryTabsRef = useRef<Set<InputSheetKind>>(new Set());
   const secondaryErrorsRef = useRef<Partial<Record<InputSheetKind, string>>>({});
   const dirtyInputKindsRef = useRef<Set<InputSheetKind>>(new Set());
+  const coreFetchSeqRef = useRef(0);
+  const isMountedRef = useRef(true);
+  const syncOriginIdRef = useRef(`resorting-${Math.random().toString(36).slice(2)}`);
+  const dirtyResortingKindsRef = useRef<Set<ResortingKind>>(new Set());
+  const savingRef = useRef(false);
+  savingRef.current = saving;
+  const pendingSelectiveHydrationRef = useRef<{ preserveKinds: Set<ResortingKind> } | null>(null);
   const bottleContextRef = useRef<{ bottles: typeof bottles; bottleNames: BottleNameItem[] }>({
     bottles,
     bottleNames,
@@ -3495,6 +3502,8 @@ export const ResortingModule: React.FC = () => {
 
   useEffect(() => {
     let active = true;
+    const seq = (coreFetchSeqRef.current += 1);
+    pendingSelectiveHydrationRef.current = null;
     loadedSecondaryTabsRef.current.clear();
     inFlightSecondaryTabsRef.current.clear();
     secondaryErrorsRef.current = {};
@@ -3507,7 +3516,7 @@ export const ResortingModule: React.FC = () => {
       repackingRepository.getAllRepackingData(),
       repackingRepository.getResortingLogs(),
     ]).then(([repackingRes, logsRes]) => {
-      if (!active) return;
+      if (!active || seq !== coreFetchSeqRef.current) return;
       const loadErrors: string[] = [];
 
       if (repackingRes.status === 'fulfilled') {
@@ -3552,6 +3561,73 @@ export const ResortingModule: React.FC = () => {
       active = false;
     };
   }, [refreshKey]);
+
+  const syncResortingCoreData = useCallback(() => {
+    const seq = (coreFetchSeqRef.current += 1);
+    void Promise.allSettled([
+      repackingRepository.getAllRepackingData(),
+      repackingRepository.getResortingLogs(),
+    ]).then(([repackingRes, logsRes]) => {
+      if (!isMountedRef.current || seq !== coreFetchSeqRef.current) return;
+
+      if (repackingRes.status === 'fulfilled') {
+        const sqcList = asArray<RepackingSqcQcHoldEntry>(repackingRes.value?.sqc);
+        const numberingList = asArray<RepackingNumberingEntry>(repackingRes.value?.numbering);
+        const nextBottles = asArray<BottleNameItem>(repackingRes.value?.bottleNames);
+        setEntries(sqcList);
+        setNumberingEntries(numberingList);
+        setBottleNames(nextBottles);
+      } else {
+        console.error('Failed to sync SQC / QC HOLD / Numbering data:', repackingRes.reason);
+      }
+
+      if (logsRes.status === 'fulfilled') {
+        const normalizedLogs = [
+          ...asArray<ResortingLogRecord>(logsRes.value?.sqc),
+          ...asArray<ResortingLogRecord>(logsRes.value?.qc),
+          ...asArray<ResortingLogRecord>(logsRes.value?.numbering),
+        ].map((rec) => ({
+          ...rec,
+          resorting_date: normalizeIsoDate(rec.resorting_date) || asText(rec.resorting_date),
+        }));
+        setSavedResortingLogs(normalizedLogs);
+      } else {
+        console.error('Failed to sync resorting logs:', logsRes.reason);
+      }
+
+      const preserveKinds = savingRef.current
+        ? new Set<ResortingKind>(['sqc', 'qc', 'numbering'])
+        : new Set<ResortingKind>(dirtyResortingKindsRef.current);
+      pendingSelectiveHydrationRef.current = preserveKinds.size > 0 ? { preserveKinds } : null;
+      setResortingHydrationToken((token) => token + 1);
+      setAllDataLoaded(true);
+      setLoading(false);
+    });
+  }, []);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    const unsubscribe = repackingRepository.subscribeSync((detail) => {
+      if (detail.source === 'resorting' && detail.originId === syncOriginIdRef.current) {
+        return;
+      }
+      if (detail.dateKey) {
+        repackingRepository.invalidateRepackingCache(detail.dateKey);
+      }
+      if (detail.dates) {
+        for (const d of detail.dates) {
+          if (d) repackingRepository.invalidateRepackingCache(d);
+        }
+      }
+      repackingRepository.invalidateRepackingCache('');
+      syncResortingCoreData();
+    });
+    return () => {
+      isMountedRef.current = false;
+      coreFetchSeqRef.current += 1;
+      unsubscribe();
+    };
+  }, [syncResortingCoreData]);
 
   useEffect(() => {
     const needed: InputSheetKind[] =
@@ -5155,6 +5231,51 @@ export const ResortingModule: React.FC = () => {
         childProgress[uiId] = { okQty: rec.ok_qty, rejected: rec.rejected };
       }
     }
+
+    const selective = pendingSelectiveHydrationRef.current;
+    pendingSelectiveHydrationRef.current = null;
+    if (selective) {
+      const { preserveKinds } = selective;
+      setChildProgressById((prev) => {
+        const next: Record<string, ChildProgressState> = {};
+        for (const [key, value] of Object.entries(prev)) {
+          const kind = kindFromUiId(key);
+          if (kind && preserveKinds.has(kind)) next[key] = value;
+        }
+        for (const [key, value] of Object.entries(childProgress)) {
+          const kind = kindFromUiId(key);
+          if (!kind || !preserveKinds.has(kind)) next[key] = value;
+        }
+        return next;
+      });
+      setResortingDateByUiId((prev) => {
+        const next: Record<string, string> = {};
+        for (const [key, value] of Object.entries(prev)) {
+          const kind = kindFromUiId(key);
+          if (kind && preserveKinds.has(kind)) next[key] = value;
+        }
+        for (const [key, value] of Object.entries(dates)) {
+          const kind = kindFromUiId(key);
+          if (!kind || !preserveKinds.has(kind)) next[key] = value;
+        }
+        return next;
+      });
+      setResortingBatches((prev) => {
+        const prevByKey = new Map(prev.map((batch) => [`${batch.kind}|${batch.sourceKey}`, batch]));
+        return allDetailRows.map((detail) => {
+          const key = `${detail.kind}|${detail.sourceKey}`;
+          if (preserveKinds.has(detail.kind)) {
+            const existing = prevByKey.get(key);
+            if (existing) return existing;
+          }
+          const saved = parentByKey.get(key);
+          return makeDetailBatch(detail, saved?.ok_qty ?? 0, saved?.rejected ?? 0);
+        });
+      });
+      setHydratedReportToken(resortingHydrationToken);
+      return;
+    }
+
     setChildProgressById(childProgress);
     setResortingDateByUiId(dates);
 
@@ -5304,6 +5425,7 @@ export const ResortingModule: React.FC = () => {
     }
     return next;
   }, [reportEditedUiIdsByKind]);
+  dirtyResortingKindsRef.current = new Set<ResortingKind>([...dirtyKinds, ...reportKindsWithChanges]);
   /** Flat set consumed by the shared detail tables to tint edited rows. */
   const reportEditedUiIds = useMemo(() => {
     const next = new Set<string>();
@@ -6989,14 +7111,28 @@ export const ResortingModule: React.FC = () => {
     const kinds: ResortingKind[] = dirtySet.size > 0
       ? (['sqc', 'qc', 'numbering'] as const).filter((kind) => dirtySet.has(kind))
       : (isResortingKind(selectedLog.kind) ? [selectedLog.kind] : ['sqc']);
+    const savedKinds: ResortingKind[] = [];
+    const savedDates = new Set<string>();
     setSaving(true);
     try {
       for (const kind of kinds) {
-        const rawRecords = await repackingRepository.saveResortingLogs(kind, buildSaveItems(kind));
-        const normalizedRecords = rawRecords.map((rec) => ({
-          ...rec,
-          resorting_date: normalizeIsoDate(rec.resorting_date) || asText(rec.resorting_date),
-        }));
+        const items = buildSaveItems(kind);
+        const rawRecords = await repackingRepository.saveResortingLogs(kind, items);
+        // Invalidate any older in-flight GET so it cannot overwrite the fresh POST response.
+        coreFetchSeqRef.current += 1;
+        savedKinds.push(kind);
+        for (const item of items) {
+          const d = normalizeIsoDate(item.resorting_date);
+          if (d) savedDates.add(d);
+        }
+        const normalizedRecords = rawRecords.map((rec) => {
+          const normalizedDate = normalizeIsoDate(rec.resorting_date) || asText(rec.resorting_date);
+          if (normalizedDate) savedDates.add(normalizedDate);
+          return {
+            ...rec,
+            resorting_date: normalizedDate,
+          };
+        });
         const reconciled = reconcileResortingRecords(normalizedRecords, detailRowsByKind[kind]);
 
         setSavedResortingLogs((prev) => [
@@ -7053,6 +7189,19 @@ export const ResortingModule: React.FC = () => {
         { id: 'resorting-save-error' }
       );
     } finally {
+      if (savedKinds.length > 0) {
+        const dates = [...savedDates];
+        for (const d of dates) {
+          repackingRepository.invalidateRepackingCache(d);
+        }
+        repackingRepository.invalidateRepackingCache('');
+        repackingRepository.emitSync({
+          source: 'resorting',
+          kinds: savedKinds,
+          dates,
+          originId: syncOriginIdRef.current,
+        });
+      }
       setSaving(false);
     }
   };

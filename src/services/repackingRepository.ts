@@ -477,6 +477,29 @@ let employeesCache: EmployeeItem[] | null = null;
 /** Cache key for the date-independent combined repacking fetch. */
 const ALL_REPACKING_CACHE_KEY = '__all_dates__';
 
+export type RepackingSyncSource = 'repacking' | 'resorting';
+export type RepackingSyncKind = 'numbering' | 'sqc' | 'qc';
+
+export interface RepackingSyncEventDetail {
+  source: RepackingSyncSource;
+  /** Affected sheet kind for single-kind updates (e.g. repacking save/delete). */
+  kind?: RepackingSyncKind;
+  /** Affected sheet kinds (populated for resorting saves and single-kind events). */
+  kinds?: RepackingSyncKind[];
+  /** Affected production date YYYY-MM-DD (for repacking saves/deletes). */
+  dateKey?: string;
+  /** Affected production/resorting dates YYYY-MM-DD. */
+  dates?: string[];
+  /** Optional emitter identifier so an instance can ignore its own echoed event. */
+  originId?: string;
+}
+
+/** Window CustomEvent name dispatched after repacking / resorting mutations. */
+export const REPACKING_SYNC_EVENT = 'vitrum:repacking-sync';
+
+/** Monotonic epoch incremented on cache invalidation so stale in-flight fetches never repopulate the cache. */
+let repackingCacheEpoch = 0;
+
 const unwrapRecord = (value: unknown): Record<string, unknown> => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
   const obj = value as Record<string, unknown>;
@@ -565,6 +588,7 @@ export const repackingRepository = {
     const cached = repackingDataCache[productionDate];
     if (cached) return cached;
 
+    const epoch = repackingCacheEpoch;
     try {
       const qs = new URLSearchParams({ production_date: productionDate }).toString();
       const raw = await apiFetch(`/api/production/repacking/?${qs}`);
@@ -576,7 +600,9 @@ export const repackingRepository = {
         bottleNames: asArray<BottleNameItem>(data.bottle_names ?? data.bottleNames),
       };
 
-      repackingDataCache[productionDate] = result;
+      if (epoch === repackingCacheEpoch) {
+        repackingDataCache[productionDate] = result;
+      }
       return result;
     } catch (combinedErr) {
       // Fallback: fetch numbering and SQC/QC HOLD separately (legacy endpoints).
@@ -585,7 +611,9 @@ export const repackingRepository = {
         this.getSqcQcHold(productionDate),
       ]);
       const result = { numbering, sqc, bottleNames: [] as BottleNameItem[] };
-      repackingDataCache[productionDate] = result;
+      if (epoch === repackingCacheEpoch) {
+        repackingDataCache[productionDate] = result;
+      }
       return result;
     }
   },
@@ -604,6 +632,7 @@ export const repackingRepository = {
     const cached = repackingDataCache[ALL_REPACKING_CACHE_KEY];
     if (cached) return cached;
 
+    const epoch = repackingCacheEpoch;
     try {
       const raw = await apiFetch('/api/production/repacking/');
       const data = unwrapRecord(raw);
@@ -612,7 +641,9 @@ export const repackingRepository = {
         sqc: asArray<RepackingSqcQcHoldEntry>(data.sqc_qc_hold ?? data.sqcQcHold),
         bottleNames: asArray<BottleNameItem>(data.bottle_names ?? data.bottleNames),
       };
-      repackingDataCache[ALL_REPACKING_CACHE_KEY] = result;
+      if (epoch === repackingCacheEpoch) {
+        repackingDataCache[ALL_REPACKING_CACHE_KEY] = result;
+      }
       return result;
     } catch (combinedErr) {
       const [numbering, sqc] = await Promise.all([
@@ -623,11 +654,40 @@ export const repackingRepository = {
     }
   },
 
-  /** Evict the cached repacking data for a date so the next fetch is fresh (call after a save). */
-  invalidateRepackingCache(productionDate: string): void {
+  /**
+   * Evict cached repacking data so the next fetch is fresh (call after a save/delete).
+   * Passing an empty string or omitting `productionDate` clears every cached date entry.
+   */
+  invalidateRepackingCache(productionDate?: string): void {
+    repackingCacheEpoch += 1;
+    if (!productionDate) {
+      for (const key of Object.keys(repackingDataCache)) {
+        delete repackingDataCache[key];
+      }
+      return;
+    }
     delete repackingDataCache[productionDate];
     // A save on one date also changes the all-dates view, so evict that cache too.
     delete repackingDataCache[ALL_REPACKING_CACHE_KEY];
+  },
+
+  /** Broadcast a lightweight sync event so mounted listeners refresh immediately. */
+  emitSync(detail: RepackingSyncEventDetail): void {
+    if (typeof window === 'undefined') return;
+    window.dispatchEvent(new CustomEvent<RepackingSyncEventDetail>(REPACKING_SYNC_EVENT, { detail }));
+  },
+
+  /** Subscribe to repacking / resorting sync events; returns an unsubscribe cleanup function. */
+  subscribeSync(listener: (detail: RepackingSyncEventDetail) => void): () => void {
+    if (typeof window === 'undefined') return () => {};
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<RepackingSyncEventDetail>).detail;
+      if (detail) listener(detail);
+    };
+    window.addEventListener(REPACKING_SYNC_EVENT, handler);
+    return () => {
+      window.removeEventListener(REPACKING_SYNC_EVENT, handler);
+    };
   },
 
   // --- Numbering APIs ---

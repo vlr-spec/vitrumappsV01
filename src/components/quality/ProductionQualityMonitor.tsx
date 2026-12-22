@@ -5542,11 +5542,6 @@ export const QualityControlModule: React.FC = () => {
     fontSize: '12.5px', fontWeight: 500, color: '#ffffff', backgroundColor: '#2563eb',
     border: 'none', borderRadius: '6px', cursor: 'pointer', transition: 'background-color 0.15s',
   };
-  const actionSelectorStyle: React.CSSProperties = {
-    height: '30px', padding: '0 8px', fontSize: '12.5px', fontWeight: 500,
-    color: '#1e293b', backgroundColor: '#ffffff', border: '1px solid #d1d5db',
-    borderRadius: '6px', cursor: 'pointer', outline: 'none',
-  };
 
   // The print header follows the view actually on paper.
   const printHeaderDetail =
@@ -5714,8 +5709,6 @@ export const QualityControlModule: React.FC = () => {
             margin-left: 0;
             flex-shrink: 0;
           }
-          /* The SQC / Numbering tabs already select the report on mobile. */
-          .qm-actions-desktop > select { display: none !important; }
           .qm-actions-desktop > button {
             padding: 7px 10px !important;
             font-size: 12px !important;
@@ -6063,20 +6056,10 @@ export const QualityControlModule: React.FC = () => {
 
           <div className="qm-nav-spacer" style={{ flex: '1 0 8px' }} />
 
-          {/* Right edge: report selector (report tab only) + Print / Export (desktop) */}
+          {/* Right edge: Print / Export (desktop) */}
           <div className="qm-actions-desktop" style={{ display: 'flex', alignItems: 'center', gap: '8px', paddingLeft: '8px', flexShrink: 0 }}>
             {activeMachine === 6 && (
               <>
-                <select
-                  aria-label="Select report for print and export"
-                  value={selectedReportType}
-                  onChange={(e) => setSelectedReportType(e.target.value as 'sqc' | 'numbering')}
-                  title="Select report for Print and Export"
-                  style={actionSelectorStyle}
-                >
-                  <option value="sqc">SQC/QC HOLD Report</option>
-                  <option value="numbering">Numbering Report</option>
-                </select>
                 <button
                   onClick={handlePrintReport}
                   title={`Print ${selectedReportType === 'sqc' ? 'SQC/QC HOLD' : 'Numbering'} Report`}
@@ -6501,6 +6484,7 @@ export const QualityControlModule: React.FC = () => {
           <RePackingReport
             date={navDate}
             layout={selectedReportType}
+            onLayoutChange={setSelectedReportType}
             canEdit={canEdit}
             onExportDataReady={handleReportDataReady}
           />
