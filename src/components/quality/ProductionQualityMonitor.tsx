@@ -4,7 +4,16 @@ import { toast, Toaster } from 'sonner';
 import { useERP } from '../../context/ERPContext';
 import { useAuth, MODULES } from '../../context/AuthContext';
 import { planningRepository } from '../../services/planningRepository';
-import { qualityRepository, QualityHourlyStore, QualityShiftMap, QualityDayLoad, QualityDayHourly, hasMeaningfulData } from '../../services/qualityRepository';
+import {
+  qualityRepository,
+  getQualityClientId,
+  QualityHourlyStore,
+  QualityShiftMap,
+  QualityDayLoad,
+  QualityDayHourly,
+  QualityDailyRealtimeEvent,
+  hasMeaningfulData,
+} from '../../services/qualityRepository';
 import type { QualityHourlyEntry as RepositoryQualityHourlyEntry } from '../../services/qualityRepository';
 import { COMPANY_NAME, getReportHeaderLines } from '../../utils/reportHeader';
 import { calculateTheoreticalBottles } from '../../utils/calculations';
@@ -2014,6 +2023,7 @@ const RemarksField: React.FC<{
 // cached), so typing in one row only re-renders that row instead of all 24.
 const QualityTimeRow = React.memo<{
   time: string;
+  machineNo?: number;
   /** Text shown in the Packing Timeline column (full interval, e.g. "9:00 - 10:00 AM" or "3:00 - 3:34 PM"). */
   displayTime?: string;
   /** Independent continuous Production Timeline interval for this row. */
@@ -2079,6 +2089,7 @@ const QualityTimeRow = React.memo<{
   layerOutLocked?: boolean;
 }>(({
   time,
+  machineNo,
   displayTime,
   productionTime,
   isSplitRow = false,
@@ -2198,6 +2209,7 @@ const QualityTimeRow = React.memo<{
   return (
     <tr
       key={time}
+      data-qm-row-key={machineNo !== undefined ? `${machineNo}|${time}` : undefined}
       style={{ backgroundColor: baseBg }}
       onMouseEnter={(e) => { setHovered(true); e.currentTarget.style.backgroundColor = '#ecf1ff'; }}
       onMouseLeave={(e) => { setHovered(false); e.currentTarget.style.backgroundColor = baseBg; }}
@@ -2256,6 +2268,7 @@ const QualityTimeRow = React.memo<{
               </label>
               <input
                 id={`layer-out-${shiftIdx + 1}-${time}`}
+                data-qm-layerout={machineNo !== undefined ? `${machineNo}|${shiftIdx + 1}` : undefined}
                 type="number"
                 min={LAYER_OUT_MIN_MINUTES}
                 max={LAYER_OUT_MAX_MINUTES}
@@ -2713,6 +2726,12 @@ export const QualityControlModule: React.FC = () => {
   const isToday = toIso(navDate) === toIso(new Date());
   const dateKey = toIso(navDate);
   const dateLabel = toDisplay(navDate);
+  const qualityClientId = useMemo(() => getQualityClientId(), []);
+  const activeDateRef = useRef(dateKey);
+  activeDateRef.current = dateKey;
+  const syncTokenRef = useRef(0);
+  const lastRemoteSeqByDateRef = useRef<Record<string, number>>({});
+  const syncDebounceTimerRef = useRef<number | null>(null);
 
   // Two-line report header (company + report title) shown on every printed and
   // exported report. The month/year follows the reporting date in view.
@@ -2891,41 +2910,28 @@ export const QualityControlModule: React.FC = () => {
     };
   }, []);
 
-  // Load the latest database state whenever the selected date changes (and on
-  // mount). Every date change issues a fresh fetch — never reuse previously
-  // loaded rows for a date, since records may have changed or been deleted in
-  // the database. The store for the date is REPLACED with the API result (never
-  // merged with previously loaded rows), so a day with no DB records shows an
-  // empty grid instead of resurrecting stale rows. Two exceptions keep data
-  // from disappearing: rows still marked touched (edited but unsaved) keep the
-  // operator's values, and a failed request leaves the store untouched instead
-  // of blanking it. In-flight requests are shared between concurrent effect
-  // runs to avoid duplicate API calls.
-  useEffect(() => {
-    let cancelled = false;
-    const existing = inFlightRef.current[dateKey];
-    const pending = existing ?? qualityRepository.load(dateKey);
-    inFlightRef.current[dateKey] = pending;
-    pending.then(({ hourly, shifts, ok, error }) => {
-      inFlightRef.current[dateKey] = undefined;
-      if (cancelled) return;
-      setLoadedDates((prev) => ({ ...prev, [dateKey]: true }));
-      setLoadErrors((prev) => ({ ...prev, [dateKey]: ok === false }));
-      setLoadErrorDetails((prev) => ({ ...prev, [dateKey]: ok === false ? (error ?? '') : '' }));
-      if (ok === false) {
-        // The request failed — there is no authoritative data to apply, so
-        // keep whatever is already in memory (including unsaved edits such as
-        // a freshly selected bottle) instead of blanking the grid. The banner
-        // tells the user the refresh could not be performed.
-        return;
-      }
+  const applyLoadedDay = useCallback(
+    (
+      targetDate: string,
+      hourly: QualityDayHourly | undefined,
+      shifts: QualityShiftMap | undefined,
+      options: { dropDeletedPersisted?: boolean } = {},
+    ) => {
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      const focusedLayerOutKey =
+        activeEl instanceof HTMLElement ? activeEl.getAttribute('data-qm-layerout') : null;
+      const focusedRowKey =
+        !focusedLayerOutKey && activeEl instanceof HTMLElement
+          ? activeEl.closest('tr[data-qm-row-key]')?.getAttribute('data-qm-row-key') ?? null
+          : null;
+
       setShiftStore((prev) => ({
         ...prev,
-        [dateKey]: shifts ?? {},
+        [targetDate]: shifts ?? {},
       }));
       setProductionStore((prev) => {
-        const prevDate = prev[dateKey] ?? {};
-        const touched = touchedTimes.current[dateKey];
+        const prevDate = prev[targetDate] ?? {};
+        const touched = touchedTimes.current[targetDate];
         const serverDate = hourly ?? {};
         const mergedDate: Record<string, Record<string, QualityHourlyEntry>> = {};
         const machineKeys = new Set<string>([
@@ -2942,10 +2948,12 @@ export const QualityControlModule: React.FC = () => {
           ])) {
             const serverEntry = serverMachine[tKey];
             const localEntry = localMachine[tKey];
-            if (localEntry && touched?.[mKey]?.[tKey]) {
-              // An in-flight refresh must never drop a row the operator edited
-              // but has not saved yet (a just-selected bottle, for example).
-              // Ids still come from the authoritative response.
+            const rowIdentity = `${mKey}|${tKey}`;
+            const isTouched = !!touched?.[mKey]?.[tKey];
+            const isFocused = focusedRowKey === rowIdentity;
+            if (localEntry && (isTouched || isFocused)) {
+              // Preserve local unsaved edits and any row currently being edited/focused,
+              // while backfilling server-assigned ids if missing.
               byTime[tKey] = {
                 ...localEntry,
                 entry_id: localEntry.entry_id || serverEntry?.entry_id || '',
@@ -2954,7 +2962,11 @@ export const QualityControlModule: React.FC = () => {
               };
             } else if (serverEntry) {
               byTime[tKey] = serverEntry;
-            } else if (localEntry && hasMonitorData(localEntry)) {
+            } else if (
+              localEntry &&
+              hasMonitorData(localEntry) &&
+              !(options.dropDeletedPersisted && localEntry.entry_id)
+            ) {
               byTime[tKey] = localEntry;
             }
           }
@@ -2963,15 +2975,9 @@ export const QualityControlModule: React.FC = () => {
           // and survives Save → Refresh → Reload via the persisted time keys.
           mergedDate[mKey] = stampSplitPeriods(byTime);
         }
-        return { ...prev, [dateKey]: mergedDate };
+        return { ...prev, [targetDate]: mergedDate };
       });
-      // ── Rebuild the persisted Layer Out state ──────────────────────────
-      // The periods the backend just returned for the saved rows carry every
-      // persisted adjustment: the real interval duration of each shift-ending
-      // row (its Layer Out value) and of the day's first row (the previous
-      // day's third-shift carry). Rebuilding from them keeps the Leher Out
-      // inputs across Save → Refresh → Reload. Values touched in this session
-      // are never overwritten — their period may not be re-saved yet.
+      // Rebuild persisted Layer Out state for shifts not touched or focused locally.
       setLayerOutInputs((prev) => {
         let next = prev;
         const write = (forDate: string, machineKey: string, shiftKey: string, value: string) => {
@@ -2980,19 +2986,36 @@ export const QualityControlModule: React.FC = () => {
           next = { ...next, [forDate]: byDate };
         };
         const serverDate = hourly ?? {};
-        const previousDate = addDaysIso(dateKey, -1);
+        const previousDate = addDaysIso(targetDate, -1);
         for (const [mKey, machineRows] of Object.entries(serverDate)) {
           if (!machineRows || typeof machineRows !== 'object') continue;
           const { perShift, carryMinutes } = layerOutInputsFromSavedPeriods(machineRows);
           const machineKey = String(mKey);
-          for (const [shiftKey, minutes] of Object.entries(perShift)) {
-            if (layerOutTouchedRef.current.has(`${dateKey}|${machineKey}|${shiftKey}`)) continue;
-            const strValue = String(minutes);
-            if ((next[dateKey]?.[machineKey]?.[shiftKey] ?? '') === strValue) continue;
-            write(dateKey, machineKey, shiftKey, strValue);
+          for (const shiftId of [1, 2, 3]) {
+            const shiftKey = String(shiftId);
+            if (
+              layerOutTouchedRef.current.has(`${targetDate}|${machineKey}|${shiftKey}`) ||
+              focusedLayerOutKey === `${machineKey}|${shiftKey}`
+            ) {
+              continue;
+            }
+            const minutes = perShift[shiftId];
+            if (minutes !== undefined) {
+              const strValue = String(minutes);
+              if ((next[targetDate]?.[machineKey]?.[shiftKey] ?? '') !== strValue) {
+                write(targetDate, machineKey, shiftKey, strValue);
+              }
+            } else if (
+              options.dropDeletedPersisted &&
+              (next[targetDate]?.[machineKey]?.[shiftKey] ?? '') !== ''
+            ) {
+              write(targetDate, machineKey, shiftKey, '');
+            }
           }
-          if (carryMinutes !== null
-            && !layerOutTouchedRef.current.has(`${previousDate}|${machineKey}|3`)) {
+          if (
+            carryMinutes !== null &&
+            !layerOutTouchedRef.current.has(`${previousDate}|${machineKey}|3`)
+          ) {
             const strCarry = String(carryMinutes);
             if ((next[previousDate]?.[machineKey]?.['3'] ?? '') !== strCarry) {
               write(previousDate, machineKey, '3', strCarry);
@@ -3001,6 +3024,30 @@ export const QualityControlModule: React.FC = () => {
         }
         return next === prev ? prev : next;
       });
+    },
+    [],
+  );
+
+  // Load the latest database state whenever the selected date changes (and on
+  // mount). Every date change issues a fresh fetch — never reuse previously
+  // loaded rows for a date, since records may have changed or been deleted in
+  // the database.
+  useEffect(() => {
+    let cancelled = false;
+    syncTokenRef.current += 1;
+    const existing = inFlightRef.current[dateKey];
+    const pending = existing ?? qualityRepository.load(dateKey);
+    inFlightRef.current[dateKey] = pending;
+    pending.then(({ hourly, shifts, ok, error }) => {
+      inFlightRef.current[dateKey] = undefined;
+      if (cancelled) return;
+      setLoadedDates((prev) => ({ ...prev, [dateKey]: true }));
+      setLoadErrors((prev) => ({ ...prev, [dateKey]: ok === false }));
+      setLoadErrorDetails((prev) => ({ ...prev, [dateKey]: ok === false ? (error ?? '') : '' }));
+      if (ok === false) {
+        return;
+      }
+      applyLoadedDay(dateKey, hourly, shifts, { dropDeletedPersisted: false });
     }).catch((err) => {
       inFlightRef.current[dateKey] = undefined;
       if (!cancelled) {
@@ -3015,7 +3062,74 @@ export const QualityControlModule: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [dateKey]);
+  }, [dateKey, applyLoadedDay]);
+
+  const refreshActiveDateFromServer = useCallback(
+    async (targetDate: string) => {
+      const token = (syncTokenRef.current += 1);
+      try {
+        const { hourly, shifts, ok } = await qualityRepository.load(targetDate, { force: true });
+        if (token !== syncTokenRef.current || targetDate !== activeDateRef.current || ok === false) {
+          return;
+        }
+        setLoadedDates((prev) => ({ ...prev, [targetDate]: true }));
+        setLoadErrors((prev) => ({ ...prev, [targetDate]: false }));
+        setLoadErrorDetails((prev) => ({ ...prev, [targetDate]: '' }));
+        applyLoadedDay(targetDate, hourly, shifts, { dropDeletedPersisted: true });
+      } catch {
+        // Leave existing UI state untouched on transient background sync failure
+      }
+    },
+    [applyLoadedDay],
+  );
+
+  // Realtime SSE subscription for active dateKey: auto-refreshes when other
+  // logged-in devices save, lock/unlock, split, or delete rows, and performs
+  // one catch-up reload on SSE reconnect after a drop.
+  useEffect(() => {
+    const scheduleSync = (targetDate: string, delayMs: number) => {
+      if (syncDebounceTimerRef.current !== null) {
+        window.clearTimeout(syncDebounceTimerRef.current);
+        syncDebounceTimerRef.current = null;
+      }
+      if (delayMs <= 0) {
+        void refreshActiveDateFromServer(targetDate);
+        return;
+      }
+      syncDebounceTimerRef.current = window.setTimeout(() => {
+        syncDebounceTimerRef.current = null;
+        if (activeDateRef.current === targetDate) {
+          void refreshActiveDateFromServer(targetDate);
+        }
+      }, delayMs);
+    };
+
+    const unsubscribe = qualityRepository.subscribeQualityDaily(
+      [dateKey],
+      (evt: QualityDailyRealtimeEvent) => {
+        if (evt.date !== dateKey) return;
+        if (evt.clientId && evt.clientId === qualityClientId) return;
+        const prevSeq = lastRemoteSeqByDateRef.current[dateKey] ?? 0;
+        if (evt.seq > 0 && evt.seq <= prevSeq) return;
+        if (evt.seq > 0) lastRemoteSeqByDateRef.current[dateKey] = evt.seq;
+        scheduleSync(dateKey, 150);
+      },
+      {
+        onReconnect: () => {
+          lastRemoteSeqByDateRef.current[dateKey] = 0;
+          scheduleSync(dateKey, 0);
+        },
+      },
+    );
+
+    return () => {
+      unsubscribe();
+      if (syncDebounceTimerRef.current !== null) {
+        window.clearTimeout(syncDebounceTimerRef.current);
+        syncDebounceTimerRef.current = null;
+      }
+    };
+  }, [dateKey, qualityClientId, refreshActiveDateFromServer]);
 
   const blankEntry = (time: string, shiftId: number): QualityHourlyEntry => ({
     entry_id: '',
@@ -3561,6 +3675,7 @@ export const QualityControlModule: React.FC = () => {
       void (async () => {
         const result = await qualityRepository.save(dateKey, {}, {}, {
           deletedSplits: { [mStr]: [time] },
+          clientId: qualityClientId,
         });
         const stillPresent = !!result.hourly?.[mStr]?.[time];
         if (result.ok && !stillPresent) {
@@ -3836,7 +3951,10 @@ export const QualityControlModule: React.FC = () => {
           };
           const touchedNow = touchedTimes.current[dateKey];
           const seq = touchedNow?.[mStr]?.[time];
-          const result = await qualityRepository.save(dateKey, rowPayload, {}, { lockTimes: { [mStr]: [time] } });
+          const result = await qualityRepository.save(dateKey, rowPayload, {}, {
+            lockTimes: { [mStr]: [time] },
+            clientId: qualityClientId,
+          });
           if (!result.ok) {
             patchLock(false);
             toast.error(result.error ?? 'Save failed. Row not locked.');
@@ -3919,6 +4037,7 @@ export const QualityControlModule: React.FC = () => {
         machineNo: activeMachine,
         productionTime: time,
         isLocked: next,
+        clientId: qualityClientId,
       })
       .then((res) => {
         if (!res.ok) {
@@ -4206,6 +4325,7 @@ export const QualityControlModule: React.FC = () => {
     void (async () => {
       const result = await qualityRepository.save(dateKey, {}, {}, {
         deletedSplits: { [mStr]: [time] },
+        clientId: qualityClientId,
       });
       // The backend always echoes the full day grid, so a deleted hourly slot
       // comes back as an EMPTY default entry: the row counts as gone only
@@ -4552,7 +4672,10 @@ export const QualityControlModule: React.FC = () => {
             if (seq) (sentSeqs[mStr] ??= {})[time] = seq;
           }
         }
-        const result = await qualityRepository.save(date, payload, shifts, { deletedSplits: deletedForDate });
+        const result = await qualityRepository.save(date, payload, shifts, {
+          deletedSplits: deletedForDate,
+          clientId: qualityClientId,
+        });
         attempted = true;
         if (!result.ok) {
           // Never swallow the reason: the rows for this date were NOT saved.
@@ -6406,6 +6529,7 @@ export const QualityControlModule: React.FC = () => {
                     <QualityTimeRow
                       key={time}
                       time={time}
+                      machineNo={activeMachine}
                       displayTime={displayTime}
                       productionTime={productionTime}
                       showProductionTime={showProductionTimeline}

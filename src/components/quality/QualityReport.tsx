@@ -46,9 +46,11 @@ import { useERP } from '../../context/ERPContext';
 import { planningRepository } from '../../services/planningRepository';
 import {
   qualityRepository,
+  getQualityClientId,
   QualityDayHourly,
   QualityHourlyEntry,
   QualityJobRow,
+  QualityDailyRealtimeEvent,
   hasMeaningfulData,
 } from '../../services/qualityRepository';
 import { getGobCountFromDB, calculateTheoreticalBottles } from '../../utils/calculations';
@@ -724,7 +726,7 @@ interface JobWiseRow {
 
 /** Whether an hourly entry is marked with the `without name` (`no_name_export`) flag. */
 const isNoNameExportEntry = (e?: QualityHourlyEntry | null): boolean => {
-  const raw = (e as (QualityHourlyEntry & { no_name_export?: unknown }) | null | undefined)?.no_name_export;
+  const raw: unknown = e?.no_name_export;
   return raw === true || raw === 1 || raw === 'true';
 };
 
@@ -1337,15 +1339,24 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
    * database through the same API — no local cache. The job-wise rows for the
    * same date are fetched alongside it and share the same request token.
    */
-  const loadDay = useCallback(async (targetKey: string) => {
+  const localClientId = useMemo(() => getQualityClientId(), []);
+  const reportDateRef = useRef(dateKey);
+  reportDateRef.current = dateKey;
+  const syncDebounceTimerRef = useRef<number | null>(null);
+  const lastRemoteSeqByDateRef = useRef<Record<string, number>>({});
+
+  const loadDay = useCallback(async (targetKey: string, options: { force?: boolean; silent?: boolean } = {}) => {
     const token = (requestRef.current += 1);
-    setLoading(true);
+    if (!options.silent) setLoading(true);
+    if (options.force) {
+      priorDaysCacheRef.current.delete(targetKey);
+    }
     // Job-wise rows for the SAME date, fetched in parallel with the hourly
     // records so the first load and the Refresh button keep both tables in
     // sync. A failure only affects the job table: it falls back to rows
     // derived from the hourly data below and leaves this report untouched.
     qualityRepository
-      .loadJobs(targetKey)
+      .loadJobs(targetKey, { force: options.force })
       .then(({ rows, ok }) => {
         if (token !== requestRef.current) return;
         setJobRows(ok === false ? [] : rows);
@@ -1359,13 +1370,15 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
         setJobLoadedKey(targetKey);
       });
     try {
-      const { hourly: day, ok, error } = await qualityRepository.load(targetKey);
+      const { hourly: day, ok, error } = await qualityRepository.load(targetKey, { force: options.force });
       if (token !== requestRef.current) return;
-      setLoading(false);
+      if (!options.silent) setLoading(false);
       if (ok === false) {
-        setLoadError(error || 'Could not load saved data.');
-        setLoadedKey(targetKey);
-        setHourly({});
+        if (!options.silent) {
+          setLoadError(error || 'Could not load saved data.');
+          setLoadedKey(targetKey);
+          setHourly({});
+        }
         return;
       }
       setLoadError('');
@@ -1373,10 +1386,12 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
       setHourly(day ?? {});
     } catch (err) {
       if (token !== requestRef.current) return;
-      setLoading(false);
-      setLoadError(err instanceof Error && err.message ? err.message : 'Could not load saved data.');
-      setLoadedKey(targetKey);
-      setHourly({});
+      if (!options.silent) {
+        setLoading(false);
+        setLoadError(err instanceof Error && err.message ? err.message : 'Could not load saved data.');
+        setLoadedKey(targetKey);
+        setHourly({});
+      }
     }
   }, []);
 
@@ -1401,7 +1416,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
   const handleRefresh = useCallback(() => {
     if (refreshing) return;
     setRefreshing(true);
-    void loadDay(dateKey).finally(() => setRefreshing(false));
+    void loadDay(dateKey, { force: true }).finally(() => setRefreshing(false));
   }, [dateKey, loadDay, refreshing]);
 
   /**
@@ -2352,6 +2367,86 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
     void fetchPriorDays().catch(() => {});
     return () => { active = false; };
   }, [jobLoadedKey, dateKey, jobWiseCandidates]);
+
+  // Keep QualityReport (Efficiency, WH-F-08, Job-wise Production Summary) in
+  // sync on both remote SSE mutations and local tab mutations, invalidating
+  // cached prior days when any active job's history date changes.
+  const trackedReportDates = useMemo(() => {
+    const dates = new Set<string>([dateKey]);
+    for (const job of jobWiseCandidates) {
+      for (const iso of isoDatesInRange(job.startKey, dateKey)) {
+        dates.add(iso);
+      }
+    }
+    return [...dates].sort();
+  }, [dateKey, jobWiseCandidates]);
+
+  useEffect(() => {
+    const handleUpdatedDate = (mutatedDate: string, immediate = false) => {
+      if (mutatedDate !== dateKey) {
+        if (priorDaysCacheRef.current.has(mutatedDate)) {
+          priorDaysCacheRef.current.delete(mutatedDate);
+          void qualityRepository
+            .load(mutatedDate, { force: true })
+            .then(({ hourly: priorHourly, ok }) => {
+              if (ok !== false && reportDateRef.current === dateKey) {
+                priorDaysCacheRef.current.set(mutatedDate, priorHourly);
+                setPriorDaysReady((v) => v + 1);
+              }
+            })
+            .catch(() => {});
+        }
+        return;
+      }
+
+      priorDaysCacheRef.current.delete(dateKey);
+      if (syncDebounceTimerRef.current !== null) {
+        window.clearTimeout(syncDebounceTimerRef.current);
+        syncDebounceTimerRef.current = null;
+      }
+      if (immediate) {
+        void loadDay(dateKey, { force: true, silent: true });
+        return;
+      }
+      syncDebounceTimerRef.current = window.setTimeout(() => {
+        syncDebounceTimerRef.current = null;
+        if (reportDateRef.current === dateKey) {
+          void loadDay(dateKey, { force: true, silent: true });
+        }
+      }, 180);
+    };
+
+    const unsubRemote = qualityRepository.subscribeQualityDaily(
+      trackedReportDates,
+      (evt: QualityDailyRealtimeEvent) => {
+        if (evt.clientId && evt.clientId === localClientId) return;
+        const prevSeq = lastRemoteSeqByDateRef.current[evt.date] ?? 0;
+        if (evt.seq > 0 && evt.seq <= prevSeq) return;
+        if (evt.seq > 0) lastRemoteSeqByDateRef.current[evt.date] = evt.seq;
+        handleUpdatedDate(evt.date);
+      },
+      {
+        onReconnect: () => {
+          lastRemoteSeqByDateRef.current = {};
+          priorDaysCacheRef.current.clear();
+          handleUpdatedDate(dateKey, true);
+        },
+      },
+    );
+
+    const unsubLocal = qualityRepository.subscribeLocalQualityMutation((mutatedDate) => {
+      handleUpdatedDate(mutatedDate);
+    });
+
+    return () => {
+      unsubRemote();
+      unsubLocal();
+      if (syncDebounceTimerRef.current !== null) {
+        window.clearTimeout(syncDebounceTimerRef.current);
+        syncDebounceTimerRef.current = null;
+      }
+    };
+  }, [dateKey, trackedReportDates, localClientId, loadDay]);
 
   const thStyle = (last = false): React.CSSProperties => ({
     padding: '7px 6px',

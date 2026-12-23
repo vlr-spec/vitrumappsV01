@@ -1,6 +1,8 @@
 # pyrefly: ignore [missing-import]
+import asyncio
 import logging
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy import select
 from datetime import datetime, date, time as dtime, timedelta
@@ -14,6 +16,12 @@ from app.models.quality import (
 from app.schemas.quality import QualityDailyRequest, QualityDailyResponse, QualityHourlyEntrySchema, QualityShiftAssignmentSchema, QualityJobRowSchema, QualityRowLockRequest, QualityRowLockResponse
 from app.api.permissions import require_module_read, require_module_edit, MODULE_QUALITY_CONTROL
 from app.models.auth import AuthUser
+from app.services.quality_daily_realtime import (
+    next_quality_daily_seq,
+    publish_quality_daily_update,
+    subscribe_quality_daily,
+    unsubscribe_quality_daily,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -578,6 +586,68 @@ def get_default_shape(date_str: str) -> QualityDailyResponse:
     return QualityDailyResponse(hourly=hourly, shift_assignments=shifts)
 
 
+_SSE_KEEPALIVE_SECONDS = 20.0
+
+
+def _parse_stream_dates(dates: Optional[str], single_date: Optional[str]) -> Optional[List[str]]:
+    raw_items: List[str] = []
+    if dates and dates.strip():
+        raw_items.extend(part.strip() for part in dates.split(",") if part.strip())
+    if single_date and single_date.strip():
+        raw_items.append(single_date.strip())
+    if not raw_items:
+        return None
+    parsed: List[str] = []
+    seen = set()
+    for item in raw_items:
+        try:
+            iso = datetime.strptime(item, "%Y-%m-%d").date().isoformat()
+        except ValueError:
+            raise HTTPException(status_code=400, detail=f"Invalid date format '{item}'. Use YYYY-MM-DD")
+        if iso not in seen:
+            seen.add(iso)
+            parsed.append(iso)
+    return parsed or None
+
+
+@router.get("/stream")
+async def stream_daily_quality(
+    request: Request,
+    dates: Optional[str] = Query(default=None, description="Comma-separated YYYY-MM-DD dates"),
+    date: Optional[str] = Query(default=None, description="Single YYYY-MM-DD date"),
+    _user: AuthUser = Depends(require_module_read(MODULE_QUALITY_CONTROL)),
+):
+    """Server-Sent Events stream pushing ``QUALITY_DAILY_UPDATED`` notifications."""
+    date_list = _parse_stream_dates(dates, date)
+    sub = subscribe_quality_daily(date_list)
+
+    async def event_generator():
+        try:
+            yield ": connected\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    frame = await asyncio.wait_for(sub.queue.get(), timeout=_SSE_KEEPALIVE_SECONDS)
+                    yield frame
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        except asyncio.CancelledError:
+            pass
+        finally:
+            unsubscribe_quality_daily(sub)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 @router.get("/", response_model=QualityDailyResponse)
 def get_daily_quality(date: str, db: Session = Depends(get_db), _user: AuthUser = Depends(require_module_read(MODULE_QUALITY_CONTROL))):
     try:
@@ -999,6 +1069,17 @@ def set_row_lock(
             status_code=500,
             detail=f"The row lock was NOT saved (the transaction was rolled back): {exc}",
         )
+
+    publish_quality_daily_update(
+        date_iso=payload.production_date,
+        machine_no=machine_no,
+        machine_nos=[machine_no],
+        action="lock" if bool(entry.is_locked) else "unlock",
+        production_times=[slot_label],
+        split_group_ids=[getattr(entry, "split_group_id", None)] if getattr(entry, "split_group_id", None) else [],
+        client_id=payload.client_id,
+        seq=next_quality_daily_seq(payload.production_date),
+    )
 
     return QualityRowLockResponse(
         entry_id=entry.entry_id,
@@ -1741,4 +1822,81 @@ def save_daily_quality(
     # Return using explicit re-query
     response = get_daily_quality(payload.production_date, db)
     response.continuation = continuation_data
+
+    # Broadcast committed changes only after re-query confirms persistence.
+    mutated_saved_times: Dict[int, List[str]] = {}
+    mutated_deleted_times: Dict[int, List[str]] = {}
+    mutated_split_groups: Dict[int, List[str]] = {}
+    for m_str, m_dict in (payload.hourly or {}).items():
+        try:
+            m_no = int(m_str)
+        except (TypeError, ValueError):
+            continue
+        for t_str, entry_data in (m_dict or {}).items():
+            mutated_saved_times.setdefault(m_no, []).append(t_str)
+            sg = (getattr(entry_data, "split_group_id", None) or "").strip()
+            if sg:
+                mutated_split_groups.setdefault(m_no, []).append(sg)
+    for m_str, del_times in (getattr(payload, "deleted_splits", None) or {}).items():
+        try:
+            m_no = int(m_str)
+        except (TypeError, ValueError):
+            continue
+        for t_str in (del_times or []):
+            mutated_deleted_times.setdefault(m_no, []).append(t_str)
+    for m_str, lock_list in (getattr(payload, "lock_times", None) or {}).items():
+        try:
+            m_no = int(m_str)
+        except (TypeError, ValueError):
+            continue
+        for t_str in (lock_list or []):
+            mutated_saved_times.setdefault(m_no, []).append(t_str)
+
+    affected_machines = sorted(set(mutated_saved_times.keys()) | set(mutated_deleted_times.keys()))
+    if affected_machines:
+        for m_no in affected_machines:
+            saved_t = mutated_saved_times.get(m_no, [])
+            del_t = mutated_deleted_times.get(m_no, [])
+            action = "delete" if del_t and not saved_t else "save"
+            publish_quality_daily_update(
+                date_iso=payload.production_date,
+                machine_no=m_no,
+                machine_nos=affected_machines,
+                action=action,
+                production_times=[*saved_t, *del_t],
+                split_group_ids=mutated_split_groups.get(m_no, []),
+                client_id=payload.client_id,
+                seq=next_quality_daily_seq(payload.production_date),
+            )
+    elif payload.shift_assignments:
+        publish_quality_daily_update(
+            date_iso=payload.production_date,
+            machine_no=0,
+            machine_nos=[],
+            action="save",
+            production_times=[],
+            split_group_ids=[],
+            client_id=payload.client_id,
+            seq=next_quality_daily_seq(payload.production_date),
+        )
+
+    if continuation_entries:
+        next_iso = next_date.isoformat()
+        cont_by_machine: Dict[int, List[str]] = {}
+        for ce in continuation_entries:
+            c_slot = _norm_time(ce.production_time)
+            c_label = f"{c_slot.hour % 12 or 12}:{c_slot.minute:02d} {'AM' if c_slot.hour < 12 else 'PM'}" if c_slot else "9:00 AM"
+            cont_by_machine.setdefault(int(ce.machine_no), []).append(c_label)
+        for m_no, times_list in cont_by_machine.items():
+            publish_quality_daily_update(
+                date_iso=next_iso,
+                machine_no=m_no,
+                machine_nos=sorted(cont_by_machine.keys()),
+                action="save",
+                production_times=times_list,
+                split_group_ids=[],
+                client_id=payload.client_id,
+                seq=next_quality_daily_seq(next_iso),
+            )
+
     return response

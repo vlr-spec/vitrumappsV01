@@ -155,6 +155,8 @@ class QualityDailyRequest(BaseModel):
     # request (machine -> list of production_time labels to lock). Only rows
     # present in this day's report after the save are affected.
     lock_times: Optional[Dict[str, List[str]]] = None
+    # Client tab/session identifier used to suppress self-echo over SSE sync.
+    client_id: Optional[str] = None
 
 class QualityDailyResponse(BaseModel):
     hourly: Dict[str, Dict[str, QualityHourlyEntrySchema]]
@@ -173,6 +175,8 @@ class QualityRowLockRequest(BaseModel):
     machine_no: int
     production_time: str
     is_locked: bool
+    # Client tab/session identifier used to suppress self-echo over SSE sync.
+    client_id: Optional[str] = None
 
 class QualityRowLockResponse(BaseModel):
     """Confirmation of the persisted lock state for the one row requested."""

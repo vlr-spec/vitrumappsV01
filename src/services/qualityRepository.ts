@@ -53,6 +53,8 @@ export interface QualityHourlyEntry {
   cartons_3?: string;
   /** Whether TYPE 3 packaging on this row is marked as Sample. */
   sample?: boolean;
+  /** Whether row is marked as without name (`no_name_export`). */
+  no_name_export?: boolean;
   bottles_in_nos: string;
   efficiency_percentage: string;
   weight_efficiency: string;
@@ -398,6 +400,224 @@ export interface HourlyHotEndRealtimeEvent {
   };
 }
 
+export interface QualityDailyRealtimeEvent {
+  type: 'QUALITY_DAILY_UPDATED';
+  date: string;
+  machineNo: number;
+  machineNos?: number[];
+  action: 'save' | 'lock' | 'unlock' | 'delete';
+  productionTimes: string[];
+  splitGroupIds: string[];
+  clientId: string;
+  seq: number;
+  updatedAt: string;
+}
+
+const QUALITY_CLIENT_ID =
+  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `qm-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
+export const getQualityClientId = (): string => QUALITY_CLIENT_ID;
+
+const localQualityMutationListeners = new Set<(dateKey: string) => void>();
+
+const notifyLocalQualityMutation = (dateKey: string): void => {
+  const clean = String(dateKey ?? '').trim();
+  if (!clean) return;
+  localQualityMutationListeners.forEach((listener) => {
+    try {
+      listener(clean);
+    } catch {
+      // Never let one UI listener break persistence flow
+    }
+  });
+};
+
+type QualityDailySubEntry = {
+  dates: string[];
+  onEvent: (event: QualityDailyRealtimeEvent) => void;
+  onStatusChange?: (connected: boolean) => void;
+  onReconnect?: () => void;
+};
+
+const qualityDailySubs = new Set<QualityDailySubEntry>();
+let qdActiveController: AbortController | null = null;
+let qdRetryTimer: number | null = null;
+let qdAttempt = 0;
+let qdConnected = false;
+let qdHasConnectedOnce = false;
+let qdDroppedSinceConnect = false;
+let qdCurrentDatesKey = '';
+let qdGeneration = 0;
+
+const computeQualityDailyDatesKey = (): string => {
+  if (qualityDailySubs.size === 0) return '';
+  const allDates: string[] = [];
+  for (const sub of qualityDailySubs) {
+    if (sub.dates.length === 0) return '*';
+    allDates.push(...sub.dates);
+  }
+  return normalizeDateListKey(allDates).join(',');
+};
+
+const stopQualityDailyStream = (): void => {
+  qdGeneration += 1;
+  if (qdRetryTimer !== null) {
+    window.clearTimeout(qdRetryTimer);
+    qdRetryTimer = null;
+  }
+  if (qdActiveController) {
+    qdActiveController.abort();
+    qdActiveController = null;
+  }
+  qdCurrentDatesKey = '';
+  if (qdConnected) {
+    qdConnected = false;
+    qualityDailySubs.forEach((sub) => sub.onStatusChange?.(false));
+  }
+};
+
+const scheduleQualityDailyReconnect = (expectedGen: number): void => {
+  if (expectedGen !== qdGeneration || qualityDailySubs.size === 0) return;
+  if (qdConnected) {
+    qdConnected = false;
+    qualityDailySubs.forEach((sub) => sub.onStatusChange?.(false));
+  }
+  if (qdHasConnectedOnce) qdDroppedSinceConnect = true;
+  const delayMs = Math.min(30000, 1000 * Math.pow(2, Math.min(qdAttempt, 5))) + Math.floor(Math.random() * 350);
+  qdAttempt += 1;
+  if (qdRetryTimer !== null) window.clearTimeout(qdRetryTimer);
+  qdRetryTimer = window.setTimeout(() => {
+    qdRetryTimer = null;
+    if (expectedGen === qdGeneration && qualityDailySubs.size > 0) {
+      void connectQualityDailyStream();
+    }
+  }, delayMs);
+};
+
+const connectQualityDailyStream = async (): Promise<void> => {
+  if (qualityDailySubs.size === 0) return;
+  const datesKey = computeQualityDailyDatesKey();
+  if (!datesKey) return;
+  qdGeneration += 1;
+  const gen = qdGeneration;
+  if (qdRetryTimer !== null) {
+    window.clearTimeout(qdRetryTimer);
+    qdRetryTimer = null;
+  }
+  if (qdActiveController) {
+    qdActiveController.abort();
+    qdActiveController = null;
+  }
+  qdCurrentDatesKey = datesKey;
+  const controller = new AbortController();
+  qdActiveController = controller;
+
+  const streamUrl = datesKey === '*'
+    ? `${API_BASE}/api/production/quality/daily/stream`
+    : `${API_BASE}/api/production/quality/daily/stream?dates=${encodeURIComponent(datesKey)}`;
+  const token = typeof localStorage !== 'undefined' ? localStorage.getItem('authToken') : null;
+
+  try {
+    const response = await fetch(streamUrl, {
+      method: 'GET',
+      headers: {
+        Accept: 'text/event-stream',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+
+    if (gen !== qdGeneration || qualityDailySubs.size === 0) return;
+
+    if (!response.ok || !response.body) {
+      if (response.status === 401 || response.status === 403) {
+        qdConnected = false;
+        qualityDailySubs.forEach((sub) => sub.onStatusChange?.(false));
+        return;
+      }
+      scheduleQualityDailyReconnect(gen);
+      return;
+    }
+
+    qdAttempt = 0;
+    const isReconnect = qdHasConnectedOnce && qdDroppedSinceConnect;
+    qdHasConnectedOnce = true;
+    qdDroppedSinceConnect = false;
+    qdConnected = true;
+    qualityDailySubs.forEach((sub) => {
+      sub.onStatusChange?.(true);
+      if (isReconnect) sub.onReconnect?.();
+    });
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+
+    while (gen === qdGeneration && qualityDailySubs.size > 0) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+
+      buffer += decoder.decode(value, { stream: true });
+      buffer = buffer.replace(/\r\n/g, '\n');
+
+      let boundaryIdx = buffer.indexOf('\n\n');
+      while (boundaryIdx !== -1) {
+        const rawBlock = buffer.slice(0, boundaryIdx);
+        buffer = buffer.slice(boundaryIdx + 2);
+        boundaryIdx = buffer.indexOf('\n\n');
+
+        if (!rawBlock.trim()) continue;
+        const dataLines: string[] = [];
+        for (const line of rawBlock.split('\n')) {
+          if (line.startsWith(':')) continue;
+          if (line.startsWith('data:')) {
+            dataLines.push(line.slice(5).trimStart());
+          }
+        }
+        if (dataLines.length === 0) continue;
+        try {
+          const parsed = JSON.parse(dataLines.join('\n')) as QualityDailyRealtimeEvent;
+          if (parsed && parsed.type === 'QUALITY_DAILY_UPDATED') {
+            qualityDailySubs.forEach((sub) => {
+              if (sub.dates.length === 0 || sub.dates.includes(parsed.date)) {
+                sub.onEvent(parsed);
+              }
+            });
+          }
+        } catch {
+          // Ignore malformed SSE event payload
+        }
+      }
+    }
+  } catch {
+    // Handled by reconnect scheduler below unless stopped/superseded
+  } finally {
+    if (qdActiveController === controller) {
+      qdActiveController = null;
+    }
+  }
+
+  if (gen === qdGeneration && qualityDailySubs.size > 0) {
+    scheduleQualityDailyReconnect(gen);
+  }
+};
+
+const syncQualityDailyStreamDates = (): void => {
+  if (qualityDailySubs.size === 0) {
+    stopQualityDailyStream();
+    return;
+  }
+  const nextKey = computeQualityDailyDatesKey();
+  if (nextKey !== qdCurrentDatesKey || (!qdActiveController && qdRetryTimer === null)) {
+    qdAttempt = 0;
+    void connectQualityDailyStream();
+  }
+};
+
 const inFlightHourlyHotEndLoads = new Map<string, Promise<HourlyHotEndHydrateResponse>>();
 
 const normalizeDateListKey = (dates: string[]): string[] =>
@@ -550,6 +770,14 @@ const fromDbEntry = (raw: Record<string, unknown>): QualityHourlyEntry => ({
   is_locked: raw.is_locked === true || raw.is_locked === 1 || raw.is_locked === 'true',
   // Sample flag for TYPE 3 packaging (falls back to false until DB column is populated).
   sample: raw.sample === true || raw.sample === 1 || raw.sample === 'true',
+  // Without-name export flag (`no_name_export` / `without_name`), mapped if present.
+  no_name_export:
+    raw.no_name_export === true ||
+    raw.no_name_export === 1 ||
+    raw.no_name_export === 'true' ||
+    raw.without_name === true ||
+    raw.without_name === 1 ||
+    raw.without_name === 'true',
   // Periods are (re)derived from ordering after load; passed through when present.
   ...(toStrOrEmpty(raw.period_start)
     ? { period_start: toStrOrEmpty(raw.period_start) }
@@ -634,11 +862,15 @@ export const qualityRepository = {
    * no records), so the UI correctly shows an empty grid when no rows exist.
    * Concurrent calls for the same date share one request.
    */
-  async load(dateKey: string): Promise<QualityDayLoad> {
-    const pending = inFlightLoads.get(dateKey);
-    if (pending) return pending;
+  async load(dateKey: string, options: { force?: boolean } = {}): Promise<QualityDayLoad> {
+    if (!options.force) {
+      const pending = inFlightLoads.get(dateKey);
+      if (pending) return pending;
+    }
     const promise = this._load(dateKey).finally(() => {
-      inFlightLoads.delete(dateKey);
+      if (inFlightLoads.get(dateKey) === promise) {
+        inFlightLoads.delete(dateKey);
+      }
     });
     inFlightLoads.set(dateKey, promise);
     return promise;
@@ -686,11 +918,15 @@ export const qualityRepository = {
    * caller can fall back to deriving the rows from its already-loaded hourly
    * records instead of breaking the existing report.
    */
-  async loadJobs(dateKey: string): Promise<QualityJobsLoad> {
-    const pending = inFlightJobLoads.get(dateKey);
-    if (pending) return pending;
+  async loadJobs(dateKey: string, options: { force?: boolean } = {}): Promise<QualityJobsLoad> {
+    if (!options.force) {
+      const pending = inFlightJobLoads.get(dateKey);
+      if (pending) return pending;
+    }
     const promise = this._loadJobs(dateKey).finally(() => {
-      inFlightJobLoads.delete(dateKey);
+      if (inFlightJobLoads.get(dateKey) === promise) {
+        inFlightJobLoads.delete(dateKey);
+      }
     });
     inFlightJobLoads.set(dateKey, promise);
     return promise;
@@ -731,6 +967,7 @@ export const qualityRepository = {
     machineNo: number;
     productionTime: string;
     isLocked: boolean;
+    clientId?: string;
   }): Promise<{ ok: boolean; is_locked: boolean; error?: string }> {
     try {
       const res = await apiFetch('/api/production/quality/daily/lock/', {
@@ -740,12 +977,14 @@ export const qualityRepository = {
           machine_no: params.machineNo,
           production_time: params.productionTime,
           is_locked: params.isLocked,
+          client_id: params.clientId ?? QUALITY_CLIENT_ID,
         }),
       });
       const body = res as { is_locked?: boolean } | null;
       if (!body || typeof body !== 'object') {
         return { ok: false, is_locked: !params.isLocked, error: 'The server did not confirm the lock.' };
       }
+      notifyLocalQualityMutation(params.dateKey);
       return { ok: true, is_locked: body.is_locked === true };
     } catch (err) {
       return {
@@ -774,7 +1013,7 @@ export const qualityRepository = {
     dateKey: string,
     hourly: QualityDayHourly,
     shifts: QualityShiftMap,
-    options: { keepalive?: boolean; deletedSplits?: Record<string, string[]>; lockTimes?: Record<string, string[]> } = {}
+    options: { keepalive?: boolean; deletedSplits?: Record<string, string[]>; lockTimes?: Record<string, string[]>; clientId?: string } = {}
   ): Promise<QualitySaveResult> {
     try {
       const res = await apiFetch('/api/production/quality/daily/', {
@@ -784,6 +1023,7 @@ export const qualityRepository = {
           production_date: dateKey,
           hourly: buildDbHourly(hourly),
           shift_assignments: shifts,
+          client_id: options.clientId ?? QUALITY_CLIENT_ID,
           ...(options.deletedSplits && Object.keys(options.deletedSplits).length > 0
             ? { deleted_splits: options.deletedSplits }
             : {}),
@@ -818,6 +1058,10 @@ export const qualityRepository = {
         nextDate.setDate(nextDate.getDate() + 1);
         const pad = (n: number) => String(n).padStart(2, '0');
         result.continuationDate = `${nextDate.getFullYear()}-${pad(nextDate.getMonth() + 1)}-${pad(nextDate.getDate())}`;
+      }
+      notifyLocalQualityMutation(dateKey);
+      if (result.continuationDate) {
+        notifyLocalQualityMutation(result.continuationDate);
       }
       return result;
     } catch (err) {
@@ -1013,6 +1257,43 @@ export const qualityRepository = {
         activeController = null;
       }
       options.onStatusChange?.(false);
+    };
+  },
+
+  /**
+   * Subscribes to Server-Sent Events at /api/production/quality/daily/stream?dates=...
+   * over a shared multiplexed connection per tab so Hourly Production Monitor
+   * and QualityReport stay in sync without opening duplicate SSE connections.
+   */
+  subscribeQualityDaily(
+    dates: string[],
+    onEvent: (event: QualityDailyRealtimeEvent) => void,
+    options: { onStatusChange?: (connected: boolean) => void; onReconnect?: () => void } = {},
+  ): () => void {
+    const cleanDates = normalizeDateListKey(dates);
+    const entry: QualityDailySubEntry = {
+      dates: cleanDates,
+      onEvent,
+      onStatusChange: options.onStatusChange,
+      onReconnect: options.onReconnect,
+    };
+    qualityDailySubs.add(entry);
+    if (qdConnected) {
+      options.onStatusChange?.(true);
+    }
+    syncQualityDailyStreamDates();
+    return () => {
+      qualityDailySubs.delete(entry);
+      options.onStatusChange?.(false);
+      syncQualityDailyStreamDates();
+    };
+  },
+
+  /** Subscribes to same-tab confirmed saves/locks/deletes for sibling report refresh. */
+  subscribeLocalQualityMutation(listener: (dateKey: string) => void): () => void {
+    localQualityMutationListeners.add(listener);
+    return () => {
+      localQualityMutationListeners.delete(listener);
     };
   },
 };
