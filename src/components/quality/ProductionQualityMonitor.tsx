@@ -2214,7 +2214,9 @@ const QualityTimeRow = React.memo<{
       onMouseEnter={(e) => { setHovered(true); e.currentTarget.style.backgroundColor = '#ecf1ff'; }}
       onMouseLeave={(e) => { setHovered(false); e.currentTarget.style.backgroundColor = baseBg; }}
     >
-      {isFirstInShift && (
+      {isFirstInShift && (() => {
+        const compactLayerOut = layerOutValue !== undefined && rowSpan <= 2;
+        return (
         <td
           rowSpan={rowSpan}
           style={{
@@ -2232,81 +2234,107 @@ const QualityTimeRow = React.memo<{
           }}
         >
           <div
-            style={{
-              fontSize: '10px',
-              fontWeight: 700,
-              color: SHIFT_CELL_COLOR[shiftIdx],
-              letterSpacing: '0.04em',
-              textTransform: 'uppercase',
-              whiteSpace: 'nowrap',
-              lineHeight: 1.2,
-              userSelect: 'none',
-            }}
+            style={
+              compactLayerOut
+                ? {
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '4px',
+                  }
+                : undefined
+            }
           >
-            {SHIFT_LABELS[shiftIdx]}
-          </div>
-          {layerOutValue !== undefined && (
             <div
               style={{
-                position: 'absolute',
-                left: 0,
-                right: 0,
-                bottom: '4px',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                gap: '1px',
-                padding: '0 2px',
-                boxSizing: 'border-box',
+                fontSize: '10px',
+                fontWeight: 700,
+                color: SHIFT_CELL_COLOR[shiftIdx],
+                letterSpacing: '0.04em',
+                textTransform: 'uppercase',
+                whiteSpace: 'nowrap',
+                lineHeight: 1.2,
+                userSelect: 'none',
               }}
             >
-              <label
-                htmlFor={`layer-out-${shiftIdx + 1}-${time}`}
-                style={{ fontSize: '10px', fontWeight: 700, color: SHIFT_CELL_COLOR[shiftIdx], letterSpacing: '0.02em', whiteSpace: 'nowrap', userSelect: 'none', lineHeight: 1.1 }}
-              >
-                Lehr Out
-              </label>
-              <input
-                id={`layer-out-${shiftIdx + 1}-${time}`}
-                data-qm-layerout={machineNo !== undefined ? `${machineNo}|${shiftIdx + 1}` : undefined}
-                type="number"
-                min={LAYER_OUT_MIN_MINUTES}
-                max={LAYER_OUT_MAX_MINUTES}
-                step={1}
-                value={layerOutValue}
-                disabled={layerOutDisabled}
-                onChange={(e) => onLayerOutChange?.(shiftIdx + 1, e.target.value)}
-                placeholder="0"
-                title={layerOutError || (layerOutLocked ? 'Lehr Out is locked — uncheck the final hour row checkbox to edit it.' : "Minutes from the start of the shift's final hour to layer out (0–119). Persists with the row save: lock & check the row checkbox to keep it across refreshes.")}
-                style={{
-                  width: '38px',
-                  minWidth: 0,
-                  maxWidth: '38px',
-                  boxSizing: 'border-box',
-                  padding: '2px 1px',
-                  fontSize: '15px',
-                  textAlign: 'center',
-                  color: C.textMain,
-                  backgroundColor: 'transparent',
-                  border: `1px solid ${layerOutError ? '#fca5a5' : C.border}`,
-                  borderRadius: '4px',
-                  outline: 'none',
-                  cursor: layerOutDisabled ? 'not-allowed' : 'text',
-                  opacity: layerOutDisabled ? 0.6 : 1,
-                }}
-              />
-              {layerOutError && (
-                <span
-                  title={layerOutError}
-                  style={{ fontSize: '7px', lineHeight: 1.1, color: '#b91c1c', width: '100%', textAlign: 'center', wordBreak: 'break-word' }}
-                >
-                  {layerOutError}
-                </span>
-              )}
+              {SHIFT_LABELS[shiftIdx]}
             </div>
-          )}
+            {layerOutValue !== undefined && (
+              <div
+                style={
+                  compactLayerOut
+                    ? {
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        gap: '1px',
+                        padding: '0 2px',
+                        boxSizing: 'border-box',
+                      }
+                    : {
+                        position: 'absolute',
+                        left: 0,
+                        right: 0,
+                        bottom: '4px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        gap: '1px',
+                        padding: '0 2px',
+                        boxSizing: 'border-box',
+                      }
+                }
+              >
+                <label
+                  htmlFor={`layer-out-${shiftIdx + 1}-${time}`}
+                  style={{ fontSize: '10px', fontWeight: 700, color: SHIFT_CELL_COLOR[shiftIdx], letterSpacing: '0.02em', whiteSpace: 'nowrap', userSelect: 'none', lineHeight: 1.1 }}
+                >
+                  Lehr Out
+                </label>
+                <input
+                  id={`layer-out-${shiftIdx + 1}-${time}`}
+                  data-qm-layerout={machineNo !== undefined ? `${machineNo}|${shiftIdx + 1}` : undefined}
+                  type="number"
+                  min={LAYER_OUT_MIN_MINUTES}
+                  max={LAYER_OUT_MAX_MINUTES}
+                  step={1}
+                  value={layerOutValue}
+                  disabled={layerOutDisabled}
+                  onChange={(e) => onLayerOutChange?.(shiftIdx + 1, e.target.value)}
+                  placeholder="0"
+                  title={layerOutError || (layerOutLocked ? 'Lehr Out is locked — uncheck the final hour row checkbox to edit it.' : "Minutes from the start of the shift's final hour to layer out (0–119). Persists with the row save: lock & check the row checkbox to keep it across refreshes.")}
+                  style={{
+                    width: '38px',
+                    minWidth: 0,
+                    maxWidth: '38px',
+                    boxSizing: 'border-box',
+                    padding: '2px 1px',
+                    fontSize: '15px',
+                    textAlign: 'center',
+                    color: C.textMain,
+                    backgroundColor: 'transparent',
+                    border: `1px solid ${layerOutError ? '#fca5a5' : C.border}`,
+                    borderRadius: '4px',
+                    outline: 'none',
+                    cursor: layerOutDisabled ? 'not-allowed' : 'text',
+                    opacity: layerOutDisabled ? 0.6 : 1,
+                  }}
+                />
+                {layerOutError && (
+                  <span
+                    title={layerOutError}
+                    style={{ fontSize: '7px', lineHeight: 1.1, color: '#b91c1c', width: '100%', textAlign: 'center', wordBreak: 'break-word' }}
+                  >
+                    {layerOutError}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
         </td>
-      )}
+        );
+      })()}
 
       <td className="qm-hide-mobile" style={{ ...tdCenter, width: '34px', padding: '4px 2px', backgroundColor: columnLocked ? '#fef2f2' : undefined }}>
         <input
@@ -2320,7 +2348,7 @@ const QualityTimeRow = React.memo<{
       </td>
 
       <td
-        className={showProductionTime ? undefined : 'qm-hidden-desktop'}
+        className={showProductionTime ? 'qm-hide-mobile' : 'qm-hidden-desktop qm-hide-mobile'}
         style={{ ...tdCenter, padding: '6px 2px', fontWeight: 500, fontSize: '12px', color: C.textMuted, whiteSpace: 'nowrap' }}
         onMouseEnter={() => setProductionTimeHovered(true)}
         onMouseLeave={() => setProductionTimeHovered(false)}
@@ -2379,7 +2407,6 @@ const QualityTimeRow = React.memo<{
       </td>
 
       <td
-        className="qm-hide-mobile"
         style={{ ...tdCenter, padding: '6px 2px', fontWeight: 500, fontSize: '12px', color: C.textMuted, whiteSpace: 'nowrap' }}
         onMouseEnter={() => setTimeHovered(true)}
         onMouseLeave={() => setTimeHovered(false)}
@@ -3544,6 +3571,41 @@ export const QualityControlModule: React.FC = () => {
     for (const k of displayKeys) counts[shiftIdxByKey[k] ?? 0] += 1;
     return counts;
   }, [displayKeys, shiftIdxByKey]);
+
+  // Mobile-only (<= 767px) display filter: hide blank rows and recalculate
+  // shift rowSpans cleanly so tablet (>= 768px) and desktop stay untouched.
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 767px)').matches
+      : false,
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 767px)');
+    const sync = () => setIsMobileViewport(mq.matches);
+    sync();
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', sync);
+      return () => mq.removeEventListener('change', sync);
+    }
+    mq.addListener(sync);
+    return () => mq.removeListener(sync);
+  }, []);
+
+  const visibleDisplayKeys = useMemo(() => {
+    if (!isMobileViewport) return displayKeys;
+    return displayKeys.filter((time) => {
+      const entry = activeRows[time];
+      return hasMonitorData(entry) || hasBottleSelection(entry?.bottle_id) || !!entry?.is_locked;
+    });
+  }, [isMobileViewport, displayKeys, activeRows]);
+
+  const visibleShiftBlockCounts = useMemo(() => {
+    if (!isMobileViewport) return shiftBlockCounts;
+    const counts = [0, 0, 0];
+    for (const k of visibleDisplayKeys) counts[shiftIdxByKey[k] ?? 0] += 1;
+    return counts;
+  }, [isMobileViewport, shiftBlockCounts, visibleDisplayKeys, shiftIdxByKey]);
 
   /** Builds the current layer-out-adjusted timeline for any machine row map. */
   const timelineForRows = useCallback((rows: Record<string, QualityHourlyEntry | undefined>) => {
@@ -5933,7 +5995,6 @@ export const QualityControlModule: React.FC = () => {
         }
         @media screen and (max-width: 1024px) {
           .qm-hide-mobile { display: none !important; }
-          .qm-hidden-desktop { display: table-cell !important; }
           .qm-desktop-only { display: none !important; }
           .qm-mobile-only { display: table-cell !important; }
         }
@@ -6473,12 +6534,12 @@ export const QualityControlModule: React.FC = () => {
                     {columnLocked && <span style={{ fontSize: '10px', lineHeight: 1, userSelect: 'none' }}>🔒</span>}
                   </div>
                 </th>
-                <th rowSpan={2} title="Production Timeline" className={showProductionTimeline ? undefined : 'qm-hidden-desktop'} style={{ ...stickyThStyle(0), width: '64px', borderBottom: `2px solid ${C.border}`, padding: '4px 2px', lineHeight: 1.15 }}>Production<br />Timeline</th>
-                <th rowSpan={2} title="Packing Timeline" className="qm-hide-mobile" style={{ ...stickyThStyle(0), width: '64px', borderBottom: `2px solid ${C.border}`, padding: '4px 2px', lineHeight: 1.15 }}>Packing<br />Timeline</th>
+                <th rowSpan={2} title="Production Timeline" className={showProductionTimeline ? 'qm-hide-mobile' : 'qm-hidden-desktop qm-hide-mobile'} style={{ ...stickyThStyle(0), width: '64px', borderBottom: `2px solid ${C.border}`, padding: '4px 2px', lineHeight: 1.15 }}>Production<br />Timeline</th>
+                <th rowSpan={2} title="Packing Timeline" style={{ ...stickyThStyle(0), width: '64px', borderBottom: `2px solid ${C.border}`, padding: '4px 2px', lineHeight: 1.15 }}>Packing<br />Timeline</th>
                 <th rowSpan={2} className="qm-col-bottle" style={{ ...stickyThStyle(0), width: '200px', borderBottom: `2px solid ${C.border}`, padding: '9px 10px', textAlign: 'left' }}>Bottle Name</th>
                 <th rowSpan={2} title="without name" className="qm-hide-mobile" style={{ ...stickyThStyle(0), width: '48px', borderBottom: `2px solid ${C.border}`, padding: '4px 2px', fontSize: '9px', lineHeight: 1.2, whiteSpace: 'normal' }}>without<br />name</th>
                 <th colSpan={hasM ? 3 : 2} className="qm-hide-mobile" style={{ ...stickyThStyle(0), borderBottom: `1px solid ${C.border}` }}>Weight (gms)</th>
-                <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', borderBottom: `2px solid ${C.border}`, color: '#475569' }}>Avg</th>
+                <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', borderBottom: `2px solid ${C.border}`, color: '#475569' }}>Avg Weight</th>
                 <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', borderBottom: `2px solid ${C.border}` }}>{'Speed\n/Min'}</th>
                 <th rowSpan={2} className="qm-hide-mobile" style={{ ...stickyThStyle(0), width: '34px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nType'}</th>
                 <th rowSpan={2} className="qm-hide-mobile" style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nSize'}</th>
@@ -6563,9 +6624,26 @@ export const QualityControlModule: React.FC = () => {
               </tr>
             </thead>
             <tbody>
-              {(() => {
+              {visibleDisplayKeys.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={8}
+                    style={{
+                      padding: '16px 12px',
+                      textAlign: 'center',
+                      fontSize: '12px',
+                      fontWeight: 500,
+                      color: C.textMuted,
+                      backgroundColor: C.white,
+                      borderBottom: `1px solid ${C.border}`,
+                    }}
+                  >
+                    No hourly production entries recorded for {dateLabel}.
+                  </td>
+                </tr>
+              ) : (() => {
                 const seen = new Set<number>();
-                return displayKeys.map((time) => {
+                return visibleDisplayKeys.map((time) => {
                   const shiftIdx = shiftIdxByKey[time] ?? 0;
                   // The shift cell belongs to the first displayed row of the
                   // block, including a pre-9 AM split row placed above 9 AM.
@@ -6616,7 +6694,7 @@ export const QualityControlModule: React.FC = () => {
                       // row. The interval comes from the Lehr-Out-adjusted
                       // timeline slot, so no time/key/index is special-cased.
                       canSplit={(slot?.durationMinutes ?? 0) > 0}
-                      rowSpan={shiftBlockCounts[shiftIdx] ?? 8}
+                      rowSpan={visibleShiftBlockCounts[shiftIdx] ?? 1}
                       durationHours={
                         slot ? slot.durationMinutes / 60 : durationByKey[time] ?? 1
                       }

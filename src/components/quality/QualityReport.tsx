@@ -2295,9 +2295,9 @@ export const QualityReport = React.forwardRef<QualityReportHandle, { date: Date 
         const units = bucket.overallBreakdown.length > 0 ? overallTotal : bucket.rawUnits;
         const bucketName =
           suffix === 'no-name'
-            ? `${baseItemName} (no name)`
+            ? `${baseItemName} (without name)`
             : suffix === 'sample'
-              ? `${baseItemName} (sample)`
+              ? 'Sample Bottle'
               : baseItemName;
         out.push({
           key: suffix ? `${job.key}|${suffix}` : job.key,
@@ -2719,6 +2719,7 @@ export const QualityReport = React.forwardRef<QualityReportHandle, { date: Date 
           .dppr-cartons-report-date { font-size: 10.5px; line-height: 1.35; margin-top: 4px; }
           .dppr-cartons-header-bottom { display: none !important; }
           .dppr-cartons-actions { display: none !important; }
+          .dppr-mw-actions { display: none !important; }
           .dppr-cartons-no-scroll {
             overflow-x: auto !important;
             overflow-y: hidden !important;
@@ -3430,7 +3431,7 @@ export const QualityReport = React.forwardRef<QualityReportHandle, { date: Date 
 
 
           {/* Print — screen only; never part of the printed report. */}
-          <div className="no-print" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <div className="no-print dppr-mw-actions" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <button
               type="button"
               onClick={() => setTotalsHidden((hidden) => !hidden)}
