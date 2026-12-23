@@ -2474,7 +2474,7 @@ export const QualityReport = React.forwardRef<QualityReportHandle, { date: Date 
   const thStyle = (last = false): React.CSSProperties => ({
     padding: '7px 6px',
     color: C.headerText,
-    fontWeight: 600,
+    fontWeight: 700,
     fontSize: '11px',
     letterSpacing: '0.03em',
     textTransform: 'uppercase',
@@ -2687,7 +2687,7 @@ export const QualityReport = React.forwardRef<QualityReportHandle, { date: Date 
         .dppr-cartons-report-date {
           margin-top: 3px;
           font-size: 12px;
-          font-weight: 600;
+          font-weight: 700;
           color: #1e293b;
         }
         .dppr-cartons-header-bottom {
@@ -3175,7 +3175,7 @@ export const QualityReport = React.forwardRef<QualityReportHandle, { date: Date 
                     <th
                       key={`cartons-id-${label}`}
                       rowSpan={2}
-                      style={{ ...swThBottom(), textTransform: 'none' }}
+                      style={{ ...swThBottom(), fontWeight: 700, textTransform: 'none' }}
                     >
                       {label}
                     </th>
@@ -3187,6 +3187,7 @@ export const QualityReport = React.forwardRef<QualityReportHandle, { date: Date 
                       colSpan={4}
                       style={{
                         ...swTh(),
+                        fontWeight: 700,
                         borderLeft: '2px solid #93c5fd',
                       }}
                     >
@@ -3197,6 +3198,7 @@ export const QualityReport = React.forwardRef<QualityReportHandle, { date: Date 
                     colSpan={2}
                     style={{
                       ...swTh(),
+                      fontWeight: 700,
                       borderLeft: '2px solid #93c5fd',
                     }}
                   >
@@ -3211,6 +3213,7 @@ export const QualityReport = React.forwardRef<QualityReportHandle, { date: Date 
                       <th
                         style={{
                           ...swThBottom(),
+                          fontWeight: 700,
                           borderLeft: '2px solid #93c5fd',
                           lineHeight: 1.12,
                           padding: '6px 4px',
@@ -3218,22 +3221,23 @@ export const QualityReport = React.forwardRef<QualityReportHandle, { date: Date 
                       >
                         {packHeader('Pack Type')}
                       </th>
-                      <th style={{ ...swThBottom(), lineHeight: 1.12, padding: '6px 4px' }}>
+                      <th style={{ ...swThBottom(), fontWeight: 700, lineHeight: 1.12, padding: '6px 4px' }}>
                         {packHeader('Pack Size')}
                       </th>
-                      <th style={swThBottom()}>Cartons</th>
-                      <th style={swThBottom()}>Bottles</th>
+                      <th style={{ ...swThBottom(), fontWeight: 700 }}>Cartons</th>
+                      <th style={{ ...swThBottom(), fontWeight: 700 }}>Bottles</th>
                     </React.Fragment>
                   ))}
                   <th
                     style={{
                       ...swThBottom(),
+                      fontWeight: 700,
                       borderLeft: '2px solid #93c5fd',
                     }}
                   >
                     Cartons
                   </th>
-                  <th style={{ ...swThBottom(true), borderRight: 'none' }}>Bottles</th>
+                  <th style={{ ...swThBottom(true), fontWeight: 700, borderRight: 'none' }}>Bottles</th>
                 </tr>
               </thead>
 

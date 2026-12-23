@@ -5701,7 +5701,7 @@ export const QualityControlModule: React.FC = () => {
   const thStyle = (last = false): React.CSSProperties => ({
     padding: '8px 6px',
     color: C.headerText,
-    fontWeight: 600,
+    fontWeight: 700,
     fontSize: '11px',
     letterSpacing: '0.03em',
     textTransform: 'uppercase',
@@ -5748,13 +5748,13 @@ export const QualityControlModule: React.FC = () => {
   // Shared action-bar button styles — only the visible controls change per tab.
   const actionPrintStyle: React.CSSProperties = {
     display: 'flex', alignItems: 'center', gap: '6px', padding: '6px 14px',
-    fontSize: '12.5px', fontWeight: 500, color: '#1e293b', backgroundColor: '#ffffff',
+    fontSize: '12.5px', fontWeight: 700, color: '#1e293b', backgroundColor: '#ffffff',
     border: '1px solid #d1d5db', borderRadius: '6px', cursor: 'pointer',
     transition: 'background-color 0.15s',
   };
   const actionExportStyle: React.CSSProperties = {
     display: 'flex', alignItems: 'center', gap: '6px', padding: '6px 14px',
-    fontSize: '12.5px', fontWeight: 500, color: '#ffffff', backgroundColor: '#2563eb',
+    fontSize: '12.5px', fontWeight: 700, color: '#ffffff', backgroundColor: '#2563eb',
     border: 'none', borderRadius: '6px', cursor: 'pointer', transition: 'background-color 0.15s',
   };
 
@@ -6095,7 +6095,7 @@ export const QualityControlModule: React.FC = () => {
                       padding: '7px 18px',
                       margin: '8px 4px',
                       fontSize: '13px',
-                      fontWeight: active ? 600 : 400,
+                      fontWeight: 700,
                       color: active ? '#ffffff' : C.textMuted,
                       backgroundColor: active ? '#2563eb' : 'transparent',
                       border: `1px solid ${active ? '#2563eb' : C.border}`,
@@ -6126,7 +6126,7 @@ export const QualityControlModule: React.FC = () => {
                   padding: '7px 18px',
                   margin: '8px 4px',
                   fontSize: '13px',
-                  fontWeight: activeMachine === 6 && selectedReportType === 'sqc' ? 600 : 400,
+                  fontWeight: 700,
                   color: activeMachine === 6 && selectedReportType === 'sqc' ? '#ffffff' : C.textMuted,
                   backgroundColor: activeMachine === 6 && selectedReportType === 'sqc' ? '#2563eb' : 'transparent',
                   border: `1px solid ${activeMachine === 6 && selectedReportType === 'sqc' ? '#2563eb' : C.border}`,
@@ -6148,7 +6148,7 @@ export const QualityControlModule: React.FC = () => {
                   padding: '7px 18px',
                   margin: '8px 4px',
                   fontSize: '13px',
-                  fontWeight: activeMachine === 6 && selectedReportType === 'numbering' ? 600 : 400,
+                  fontWeight: 700,
                   color: activeMachine === 6 && selectedReportType === 'numbering' ? '#ffffff' : C.textMuted,
                   backgroundColor: activeMachine === 6 && selectedReportType === 'numbering' ? '#2563eb' : 'transparent',
                   border: `1px solid ${activeMachine === 6 && selectedReportType === 'numbering' ? '#2563eb' : C.border}`,
@@ -6171,7 +6171,7 @@ export const QualityControlModule: React.FC = () => {
                   padding: '7px 18px',
                   margin: '8px 4px',
                   fontSize: '13px',
-                  fontWeight: activeMachine === 5 ? 600 : 400,
+                  fontWeight: 700,
                   color: activeMachine === 5 ? '#ffffff' : C.textMuted,
                   backgroundColor: activeMachine === 5 ? '#2563eb' : 'transparent',
                   border: `1px solid ${activeMachine === 5 ? '#2563eb' : C.border}`,
@@ -6193,7 +6193,7 @@ export const QualityControlModule: React.FC = () => {
                   padding: '7px 18px',
                   margin: '8px 4px',
                   fontSize: '13px',
-                  fontWeight: activeMachine === 0 ? 600 : 400,
+                  fontWeight: 700,
                   color: activeMachine === 0 ? '#ffffff' : C.textMuted,
                   backgroundColor: activeMachine === 0 ? '#2563eb' : 'transparent',
                   border: `1px solid ${activeMachine === 0 ? '#2563eb' : C.border}`,
@@ -6217,7 +6217,7 @@ export const QualityControlModule: React.FC = () => {
             <label
               style={{
                 display: 'flex', alignItems: 'center', gap: '5px', padding: '3px 8px',
-                fontSize: '12px', fontWeight: 500, color: C.textMuted,
+                fontSize: '12px', fontWeight: 700, color: C.textMuted,
                 backgroundColor: C.white,
                 border: `1px solid ${C.border}`, borderRadius: '6px', cursor: 'pointer',
                 whiteSpace: 'nowrap', transition: 'background-color 0.15s', marginLeft: '6px',
@@ -6236,7 +6236,7 @@ export const QualityControlModule: React.FC = () => {
                   onChange={(e) => { if (/^\d{4}-\d{2}$/.test(e.target.value)) setMonthlyDrawMonth(e.target.value); }}
                   style={{
                     border: 'none', outline: 'none', background: 'transparent',
-                    fontSize: '12px', fontWeight: 600, color: '#1e293b',
+                    fontSize: '12px', fontWeight: 700, color: '#1e293b',
                     padding: '2px 0', cursor: 'pointer',
                     minWidth: '118px',
                   }}
@@ -6250,7 +6250,7 @@ export const QualityControlModule: React.FC = () => {
                   onChange={(e) => pickDate(e.target.value)}
                   style={{
                     border: 'none', outline: 'none', background: 'transparent',
-                    fontSize: '12px', fontWeight: 600, color: '#1e293b',
+                    fontSize: '12px', fontWeight: 700, color: '#1e293b',
                     padding: '2px 0', cursor: 'pointer',
                   }}
                 />
@@ -6264,7 +6264,7 @@ export const QualityControlModule: React.FC = () => {
                   onClick={() => shiftDate(-1)}
                   style={{
                     display: 'flex', alignItems: 'center', gap: '4px', padding: '5px 11px',
-                    fontSize: '12px', fontWeight: 500, color: C.textMuted, backgroundColor: 'transparent',
+                    fontSize: '12px', fontWeight: 700, color: C.textMuted, backgroundColor: 'transparent',
                     border: `1px solid ${C.border}`, borderRadius: '6px', cursor: 'pointer',
                     whiteSpace: 'nowrap', transition: 'background-color 0.15s',
                   }}
@@ -6278,7 +6278,7 @@ export const QualityControlModule: React.FC = () => {
                   onClick={() => setNavDate(new Date())}
                   style={{
                     display: 'flex', alignItems: 'center', gap: '5px', padding: '5px 12px',
-                    fontSize: '12px', fontWeight: isToday ? 700 : 500,
+                    fontSize: '12px', fontWeight: 700,
                     color: isToday ? '#2563eb' : C.textMuted,
                     backgroundColor: isToday ? '#eff6ff' : 'transparent',
                     border: `1px solid ${isToday ? '#bfdbfe' : C.border}`,
@@ -6295,7 +6295,7 @@ export const QualityControlModule: React.FC = () => {
                   onClick={() => shiftDate(1)}
                   style={{
                     display: 'flex', alignItems: 'center', gap: '4px', padding: '5px 11px',
-                    fontSize: '12px', fontWeight: 500, color: C.textMuted, backgroundColor: 'transparent',
+                    fontSize: '12px', fontWeight: 700, color: C.textMuted, backgroundColor: 'transparent',
                     border: `1px solid ${C.border}`, borderRadius: '6px', cursor: 'pointer',
                     whiteSpace: 'nowrap', transition: 'background-color 0.15s',
                   }}
@@ -6314,7 +6314,7 @@ export const QualityControlModule: React.FC = () => {
                   aria-label="Refresh"
                   style={{
                     display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '5px 8px',
-                    fontSize: '12px', fontWeight: 500, color: C.textMuted, backgroundColor: 'transparent',
+                    fontSize: '12px', fontWeight: 700, color: C.textMuted, backgroundColor: 'transparent',
                     border: `1px solid ${C.border}`, borderRadius: '6px',
                     cursor: refreshing ? 'not-allowed' : 'pointer',
                     whiteSpace: 'nowrap', transition: 'background-color 0.15s',
