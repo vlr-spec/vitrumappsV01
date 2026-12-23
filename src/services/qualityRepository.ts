@@ -51,6 +51,8 @@ export interface QualityHourlyEntry {
   packing_category_3?: string[];
   packing_size_3?: string;
   cartons_3?: string;
+  /** Whether TYPE 3 packaging on this row is marked as Sample. */
+  sample?: boolean;
   bottles_in_nos: string;
   efficiency_percentage: string;
   weight_efficiency: string;
@@ -124,6 +126,8 @@ export interface QualityEntryPayload {
   packing_category_3: string | null;
   packing_size_3: number | null;
   cartons_3: number | null;
+  /** Whether TYPE 3 packaging on this row is marked as Sample. */
+  sample?: boolean;
   bottles_in_nos: number | null;
   efficiency_percentage: number | null;
   weight_efficiency: number | null;
@@ -503,6 +507,7 @@ const toDbEntry = (entry: QualityHourlyEntry): QualityEntryPayload => ({
   period_start: toStrOrNull(entry.period_start),
   period_end: toStrOrNull(entry.period_end),
   split_group_id: entry.split_group_id?.trim() ? entry.split_group_id.trim() : null,
+  sample: entry.sample === true,
   is_locked: entry.is_locked === true,
 });
 
@@ -543,6 +548,8 @@ const fromDbEntry = (raw: Record<string, unknown>): QualityHourlyEntry => ({
     : {}),
   // Row lock: the database flag, mapped straight through from the API.
   is_locked: raw.is_locked === true || raw.is_locked === 1 || raw.is_locked === 'true',
+  // Sample flag for TYPE 3 packaging (falls back to false until DB column is populated).
+  sample: raw.sample === true || raw.sample === 1 || raw.sample === 'true',
   // Periods are (re)derived from ordering after load; passed through when present.
   ...(toStrOrEmpty(raw.period_start)
     ? { period_start: toStrOrEmpty(raw.period_start) }

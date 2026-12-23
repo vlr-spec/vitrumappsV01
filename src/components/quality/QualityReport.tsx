@@ -703,6 +703,8 @@ interface JobWiseRow {
   itemName: string;
   /** Packing name mapped to the row's configured/parent bottle (read-only). */
   packingName: string;
+  /** Bucket sort order within a job: 0 = normal, 1 = (no name), 2 = (sample). */
+  bucketOrder?: 0 | 1 | 2;
   dateText: string;
   timeText: string;
   startSort: Date;
@@ -719,6 +721,18 @@ interface JobWiseRow {
   /** Selected-date remarks for this job, numbered. */
   remark: string;
 }
+
+/** Whether an hourly entry is marked with the `without name` (`no_name_export`) flag. */
+const isNoNameExportEntry = (e?: QualityHourlyEntry | null): boolean => {
+  const raw = (e as (QualityHourlyEntry & { no_name_export?: unknown }) | null | undefined)?.no_name_export;
+  return raw === true || raw === 1 || raw === 'true';
+};
+
+/** Whether an hourly entry's Type 3 packaging is marked as `sample`. */
+const isSampleEntry = (e?: QualityHourlyEntry | null): boolean => {
+  const raw: unknown = e?.sample;
+  return raw === true || raw === 1 || raw === 'true';
+};
 
 /**
  * Fallback source for the job-wise table when the job endpoint is
@@ -987,37 +1001,49 @@ const buildJobWiseCandidates = (
   );
 };
 
-/** Add one slot's (packType, packSize) carton/bottle totals to a job breakdown. */
-const accumulatePackLinesFromEntry = (lines: JobPackLine[], entry: QualityHourlyEntry): void => {
-  const addGroup = (
-    types: string[] | undefined,
-    sizeRaw: string | undefined,
-    cartonsRaw: string | undefined
-  ): void => {
-    const cartons = parseInt(String(cartonsRaw ?? ''), 10);
-    if (!Number.isFinite(cartons) || cartons <= 0) return;
-    const parsedSize = parseInt(String(sizeRaw ?? ''), 10);
-    const packSize = Number.isFinite(parsedSize) && parsedSize > 0 ? parsedSize : 0;
-    const names = [...new Set(
-      (Array.isArray(types) ? types : [])
-        .map((t) => String(t ?? '').trim())
-        .filter((t) => t.length > 0)
-    )];
-    if (names.length === 0) return;
-    for (const packType of names) {
-      const existing = lines.find((line) => line.packType === packType && line.packSize === packSize);
-      const bottles = packSize * cartons;
-      if (existing) {
-        existing.cartons += cartons;
-        existing.totalBottles += bottles;
-      } else {
-        lines.push({ packType, packSize, cartons, totalBottles: bottles });
-      }
+/** Add one packaging group (packType, packSize, cartons) into a job breakdown. Returns bottles added. */
+const addPackGroupToLines = (
+  lines: JobPackLine[],
+  types: string[] | undefined,
+  sizeRaw: string | undefined,
+  cartonsRaw: string | undefined
+): { addedLines: number; bottlesAdded: number } => {
+  const cartons = parseInt(String(cartonsRaw ?? ''), 10);
+  if (!Number.isFinite(cartons) || cartons <= 0) return { addedLines: 0, bottlesAdded: 0 };
+  const parsedSize = parseInt(String(sizeRaw ?? ''), 10);
+  const packSize = Number.isFinite(parsedSize) && parsedSize > 0 ? parsedSize : 0;
+  const names = [...new Set(
+    (Array.isArray(types) ? types : [])
+      .map((t) => String(t ?? '').trim())
+      .filter((t) => t.length > 0)
+  )];
+  if (names.length === 0) return { addedLines: 0, bottlesAdded: 0 };
+  let bottlesAdded = 0;
+  for (const packType of names) {
+    const existing = lines.find((line) => line.packType === packType && line.packSize === packSize);
+    const bottles = packSize * cartons;
+    bottlesAdded += bottles;
+    if (existing) {
+      existing.cartons += cartons;
+      existing.totalBottles += bottles;
+    } else {
+      lines.push({ packType, packSize, cartons, totalBottles: bottles });
     }
-  };
-  addGroup(entry.packing_category, entry.packing_size, entry.cartons);
-  addGroup(entry.packing_category_2, entry.packing_size_2, entry.cartons_2);
-  addGroup(entry.packing_category_3, entry.packing_size_3, entry.cartons_3);
+  }
+  return { addedLines: names.length, bottlesAdded };
+};
+
+/** Add one slot's (packType, packSize) carton/bottle totals to a job breakdown. */
+const accumulatePackLinesFromEntry = (
+  lines: JobPackLine[],
+  entry: QualityHourlyEntry,
+  includeType3 = true
+): void => {
+  addPackGroupToLines(lines, entry.packing_category, entry.packing_size, entry.cartons);
+  addPackGroupToLines(lines, entry.packing_category_2, entry.packing_size_2, entry.cartons_2);
+  if (includeType3) {
+    addPackGroupToLines(lines, entry.packing_category_3, entry.packing_size_3, entry.cartons_3);
+  }
 };
 
 // ─── Shift-Wise Efficiency Report ─────────────────────────────
@@ -2149,11 +2175,17 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
     const out: JobWiseRow[] = [];
 
     for (const job of jobWiseCandidates) {
-      const todayBreakdown: JobPackLine[] = [];
-      const overallBreakdown: JobPackLine[] = [];
-      const remarkSet = new Set<string>();
-      const remarkTexts: string[] = [];
-      let rawUnits = 0;
+      const makeBucket = () => ({
+        entryCount: 0,
+        todayBreakdown: [] as JobPackLine[],
+        overallBreakdown: [] as JobPackLine[],
+        remarkSet: new Set<string>(),
+        remarkTexts: [] as string[],
+        rawUnits: 0,
+      });
+      const normalBucket = makeBucket();
+      const noNameBucket = makeBucket();
+      const sampleBucket = makeBucket();
 
       for (const iso of isoDatesInRange(job.startKey, dateKey)) {
         const day = knownDays.get(iso);
@@ -2164,40 +2196,132 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
           if (!entry || !hasMeaningfulData(entry)) continue;
           if (entryJob(entry) !== job.jobId) continue;
           if (entryBottle(entry) !== job.bottleId) continue;
-          rawUnits += hourlyUnits(entry);
-          accumulatePackLinesFromEntry(overallBreakdown, entry);
+
+          const mainBucket = isNoNameExportEntry(entry) ? noNameBucket : normalBucket;
+          const entrySample = isSampleEntry(entry);
+
+          if (entrySample) {
+            const sampleCheck: JobPackLine[] = [];
+            const type3Info = addPackGroupToLines(
+              sampleCheck,
+              entry.packing_category_3,
+              entry.packing_size_3,
+              entry.cartons_3
+            );
+            if (type3Info.addedLines > 0) {
+              sampleBucket.entryCount += 1;
+              sampleBucket.rawUnits += type3Info.bottlesAdded;
+              addPackGroupToLines(
+                sampleBucket.overallBreakdown,
+                entry.packing_category_3,
+                entry.packing_size_3,
+                entry.cartons_3
+              );
+              if (iso === dateKey) {
+                addPackGroupToLines(
+                  sampleBucket.todayBreakdown,
+                  entry.packing_category_3,
+                  entry.packing_size_3,
+                  entry.cartons_3
+                );
+              }
+              const type1 = packagingBottles(entry.packing_size, entry.cartons) ?? 0;
+              const type2 = packagingBottles(entry.packing_size_2, entry.cartons_2) ?? 0;
+              const mainUnits = type1 + type2;
+              const hasMainPack =
+                (entry.packing_category?.length ?? 0) > 0 ||
+                !!entry.packing_size ||
+                !!entry.cartons ||
+                (entry.packing_category_2?.length ?? 0) > 0 ||
+                !!entry.packing_size_2 ||
+                !!entry.cartons_2;
+              if (hasMainPack || mainUnits > 0) {
+                mainBucket.entryCount += 1;
+                mainBucket.rawUnits += mainUnits;
+                accumulatePackLinesFromEntry(mainBucket.overallBreakdown, entry, false);
+                if (iso === dateKey) {
+                  accumulatePackLinesFromEntry(mainBucket.todayBreakdown, entry, false);
+                  const t = String(entry.remarks ?? '').trim();
+                  if (t && !mainBucket.remarkSet.has(t)) {
+                    mainBucket.remarkSet.add(t);
+                    mainBucket.remarkTexts.push(t);
+                  }
+                }
+              }
+              continue;
+            }
+          }
+
+          mainBucket.entryCount += 1;
+          mainBucket.rawUnits += hourlyUnits(entry);
+          accumulatePackLinesFromEntry(mainBucket.overallBreakdown, entry, true);
           if (iso === dateKey) {
-            accumulatePackLinesFromEntry(todayBreakdown, entry);
+            accumulatePackLinesFromEntry(mainBucket.todayBreakdown, entry, true);
             const t = String(entry.remarks ?? '').trim();
-            if (t && !remarkSet.has(t)) { remarkSet.add(t); remarkTexts.push(t); }
+            if (t && !mainBucket.remarkSet.has(t)) {
+              mainBucket.remarkSet.add(t);
+              mainBucket.remarkTexts.push(t);
+            }
           }
         }
       }
 
-      const overallTotal = overallBreakdown.reduce((sum, line) => sum + line.totalBottles, 0);
-      // Production to Date is the Overall Total; r.units is only a fallback for
-      // a job with no carton lines at all.
-      const units = overallBreakdown.length > 0 ? overallTotal : rawUnits;
-      const itemName = displayBottleName(job.bottleId);
-      out.push({
-        key: job.key,
-        machineNo: job.machineNo,
-        bottleId: job.bottleId,
-        itemName,
-        packingName: itemName,
-        dateText: fmtDateSlash(job.startDate),
-        timeText: fmtTime12(job.startDate),
-        startSort: overnightShift(job.startDate),
-        units,
-        packKey: job.key,
-        startKey: job.startKey,
-        todayBreakdown,
-        overallBreakdown,
-        remark: remarkTexts.map((t, idx) => `${idx + 1}. ${t}`).join('  '),
-      });
+      const baseItemName = displayBottleName(job.bottleId);
+      const startSort = overnightShift(job.startDate);
+      const dateText = fmtDateSlash(job.startDate);
+      const timeText = fmtTime12(job.startDate);
+
+      const pushBucketRow = (
+        bucket: ReturnType<typeof makeBucket>,
+        suffix: '' | 'no-name' | 'sample',
+        bucketOrder: 0 | 1 | 2
+      ) => {
+        const overallTotal = bucket.overallBreakdown.reduce((sum, line) => sum + line.totalBottles, 0);
+        // Production to Date is the Overall Total; r.units is only a fallback for
+        // a job with no carton lines at all.
+        const units = bucket.overallBreakdown.length > 0 ? overallTotal : bucket.rawUnits;
+        const bucketName =
+          suffix === 'no-name'
+            ? `${baseItemName} (no name)`
+            : suffix === 'sample'
+              ? `${baseItemName} (sample)`
+              : baseItemName;
+        out.push({
+          key: suffix ? `${job.key}|${suffix}` : job.key,
+          machineNo: job.machineNo,
+          bottleId: job.bottleId,
+          itemName: bucketName,
+          packingName: bucketName,
+          bucketOrder,
+          dateText,
+          timeText,
+          startSort,
+          units,
+          packKey: job.key,
+          startKey: job.startKey,
+          todayBreakdown: bucket.todayBreakdown,
+          overallBreakdown: bucket.overallBreakdown,
+          remark: bucket.remarkTexts.map((t, idx) => `${idx + 1}. ${t}`).join('  '),
+        });
+      };
+
+      if (normalBucket.entryCount > 0 || (noNameBucket.entryCount === 0 && sampleBucket.entryCount === 0)) {
+        pushBucketRow(normalBucket, '', 0);
+      }
+      if (noNameBucket.entryCount > 0) {
+        pushBucketRow(noNameBucket, 'no-name', 1);
+      }
+      if (sampleBucket.entryCount > 0) {
+        pushBucketRow(sampleBucket, 'sample', 2);
+      }
     }
 
-    return out.sort((a, b) => a.machineNo - b.machineNo || b.startSort.getTime() - a.startSort.getTime());
+    return out.sort(
+      (a, b) =>
+        a.machineNo - b.machineNo ||
+        b.startSort.getTime() - a.startSort.getTime() ||
+        (a.bucketOrder ?? 0) - (b.bucketOrder ?? 0)
+    );
   }, [jobLoadedKey, dateKey, jobWiseCandidates, displayBottleName, priorDaysReady]);
 
   // Fetch every day from each job's startKey through the day before dateKey.
@@ -2466,34 +2590,47 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
         @media screen and (max-width: 1200px) {
           .dppr-sw-card { width: 45%; max-width: 45%; }
         }
+        @media screen and (max-width: 1024px) {
+          /* WH-F-08 Daily Production Report — tablet & mobile: compact header,
+             hide Print/Export, and enable horizontal scroll with nowrap cells
+             so numbers never break mid-value. */
+          .dppr-cartons-report-header { padding: 8px 10px 6px; }
+          .dppr-cartons-header-top { flex-direction: column; align-items: flex-start; gap: 2px; }
+          .dppr-cartons-report-label { position: static; font-size: 13px; text-align: left; }
+          .dppr-cartons-company { width: 100%; font-size: 14px; line-height: 1.25; text-align: center; }
+          .dppr-cartons-report-date { font-size: 10.5px; line-height: 1.35; margin-top: 4px; }
+          .dppr-cartons-header-bottom { display: none !important; }
+          .dppr-cartons-actions { display: none !important; }
+          .dppr-cartons-no-scroll {
+            overflow-x: auto !important;
+            overflow-y: hidden !important;
+            -webkit-overflow-scrolling: touch;
+          }
+          .dppr-cartons-no-scroll .dppr-table {
+            table-layout: auto !important;
+            width: max-content !important;
+            min-width: max(100%, 980px) !important;
+          }
+          .dppr-cartons-no-scroll .dppr-table th,
+          .dppr-cartons-no-scroll .dppr-table td {
+            white-space: nowrap !important;
+            overflow-wrap: normal !important;
+            font-size: 10.5px !important;
+            padding: 5px 6px !important;
+            line-height: 1.25 !important;
+          }
+          .dppr-cartons-no-scroll .dppr-table td.dppr-cartons-bottle-desc {
+            white-space: normal !important;
+            min-width: 140px;
+            max-width: 220px;
+          }
+        }
         @media screen and (max-width: 900px) {
           .dppr-sw-card { width: 70%; max-width: 70%; }
         }
         @media screen and (max-width: 640px) {
           .dppr-sw-card { width: 100%; max-width: 100%; }
           .dppr-sw-scroll .dppr-table { min-width: 400px; }
-
-          /* WH-F-08 Daily Production Report — mobile only: keep header readable
-             and allow horizontal scroll so 16 columns stay legible. */
-          .dppr-cartons-report-header { padding: 8px 10px 6px; }
-          .dppr-cartons-header-top { flex-direction: column; align-items: flex-start; gap: 2px; }
-          .dppr-cartons-report-label { position: static; font-size: 13px; text-align: left; }
-          .dppr-cartons-company { width: 100%; font-size: 14px; line-height: 1.25; text-align: center; }
-          .dppr-cartons-report-date { font-size: 10.5px; line-height: 1.35; margin-top: 4px; }
-          .dppr-cartons-header-bottom { justify-content: center; margin-top: 8px; min-height: 0; }
-          .dppr-cartons-actions { width: 100%; justify-content: center; flex-wrap: wrap; }
-          .dppr-cartons-no-scroll {
-            overflow-x: auto;
-            overflow-y: hidden;
-            -webkit-overflow-scrolling: touch;
-          }
-          .dppr-cartons-no-scroll .dppr-table { min-width: 980px !important; }
-          .dppr-cartons-no-scroll .dppr-table th,
-          .dppr-cartons-no-scroll .dppr-table td {
-            font-size: 10px !important;
-            padding: 5px 4px !important;
-            line-height: 1.25 !important;
-          }
         }
         @media print {
           .dppr-table tbody tr:hover td { background-color: transparent; }
@@ -2992,7 +3129,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
                     }}
                   >
                     <td style={{ ...swTd, fontWeight: 600 }}>{r.machineNo}</td>
-                    <td style={{ ...swTd, textAlign: 'left', whiteSpace: 'normal' }}>
+                    <td className="dppr-cartons-bottle-desc" style={{ ...swTd, textAlign: 'left', whiteSpace: 'normal' }}>
                       {r.bottleName || '—'}
                     </td>
 

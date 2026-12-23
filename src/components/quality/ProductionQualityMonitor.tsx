@@ -18,13 +18,17 @@ import AllMachineReport from './AllMachineReport';
 import DailyMcSpeedWeightReport from './DailyMcSpeedWeightReport';
 import RePackingReport, { type RePackingExportData } from './numbering-SQC-QC-Hold';
 
-// TYPE 3 packaging is a UI-only extension of the hourly row. Keeping the extra
-// fields local means the shared qualityRepository request/response contract is
-// left exactly as-is.
+// TYPE 3 packaging / no_name_export are UI-only extensions of the hourly row.
+// Keeping the extra fields local means the shared qualityRepository
+// request/response contract is left exactly as-is.
 type QualityHourlyEntry = RepositoryQualityHourlyEntry & {
   packing_category_3?: string[];
   packing_size_3?: string;
   cartons_3?: string;
+  /** UI-only: mark row as no-name/export (excluded naming/export handling where used). */
+  no_name_export?: boolean;
+  /** Mark TYPE 3 packaging on this row as Sample. */
+  sample?: boolean;
 };
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -2291,7 +2295,7 @@ const QualityTimeRow = React.memo<{
         </td>
       )}
 
-      <td style={{ ...tdCenter, width: '34px', padding: '4px 2px', backgroundColor: columnLocked ? '#fef2f2' : undefined }}>
+      <td className="qm-hide-mobile" style={{ ...tdCenter, width: '34px', padding: '4px 2px', backgroundColor: columnLocked ? '#fef2f2' : undefined }}>
         <input
           type="checkbox"
           checked={locked}
@@ -2302,8 +2306,8 @@ const QualityTimeRow = React.memo<{
         />
       </td>
 
-      {showProductionTime && (
       <td
+        className={showProductionTime ? undefined : 'qm-hidden-desktop'}
         style={{ ...tdCenter, padding: '6px 2px', fontWeight: 500, fontSize: '12px', color: C.textMuted, whiteSpace: 'nowrap' }}
         onMouseEnter={() => setProductionTimeHovered(true)}
         onMouseLeave={() => setProductionTimeHovered(false)}
@@ -2360,9 +2364,9 @@ const QualityTimeRow = React.memo<{
           </button>
         )}
       </td>
-      )}
 
       <td
+        className="qm-hide-mobile"
         style={{ ...tdCenter, padding: '6px 2px', fontWeight: 500, fontSize: '12px', color: C.textMuted, whiteSpace: 'nowrap' }}
         onMouseEnter={() => setTimeHovered(true)}
         onMouseLeave={() => setTimeHovered(false)}
@@ -2544,15 +2548,26 @@ const QualityTimeRow = React.memo<{
         </div>
       </td>
 
-      <td style={{ ...tdCenter, padding: '4px 2px', width: '50px' }}>
+      <td className="qm-hide-mobile" style={{ ...tdCenter, width: '48px', padding: '4px 2px' }}>
+        <input
+          type="checkbox"
+          checked={!!entry?.no_name_export}
+          disabled={fieldsDisabled}
+          onChange={(e) => patchEntry(time, { no_name_export: e.target.checked })}
+          title={fieldsDisabled ? (locked ? 'This row is locked and cannot be edited.' : undefined) : 'Mark as without name'}
+          style={{ accentColor: '#2563eb', width: '14px', height: '14px', cursor: fieldsDisabled ? 'not-allowed' : 'pointer', verticalAlign: 'middle' }}
+        />
+      </td>
+
+      <td className="qm-hide-mobile" style={{ ...tdCenter, padding: '4px 2px', width: '50px' }}>
         <NumInput value={entry?.weight_front ?? ''} disabled={fieldsDisabled} onChange={(v) => patchEntry(time, { weight_front: v })} />
       </td>
       {hasM && (
-        <td style={{ ...tdCenter, padding: '4px 2px', width: '50px' }}>
+        <td className="qm-hide-mobile" style={{ ...tdCenter, padding: '4px 2px', width: '50px' }}>
           <NumInput value={entry?.weight_middle ?? ''} disabled={fieldsDisabled} onChange={(v) => patchEntry(time, { weight_middle: v })} />
         </td>
       )}
-      <td style={{ ...tdCenter, padding: '4px 2px', width: '50px' }}>
+      <td className="qm-hide-mobile" style={{ ...tdCenter, padding: '4px 2px', width: '50px' }}>
         <NumInput value={entry?.weight_rear ?? ''} disabled={fieldsDisabled} onChange={(v) => patchEntry(time, { weight_rear: v })} />
       </td>
 
@@ -2565,7 +2580,7 @@ const QualityTimeRow = React.memo<{
       </td>
 
       {/* TYPE 1 packaging entry (existing packing_category / packing_size / cartons). */}
-      <td style={{ ...tdCenter, padding: '4px 2px' }}>
+      <td className="qm-hide-mobile" style={{ ...tdCenter, padding: '4px 2px' }}>
         <PackingMultiSelect
           selected={entry?.packing_category ?? []}
           disabled={fieldsDisabled}
@@ -2573,16 +2588,16 @@ const QualityTimeRow = React.memo<{
         />
       </td>
 
-      <td style={{ ...tdCenter, padding: '4px 4px' }}>
+      <td className="qm-hide-mobile" style={{ ...tdCenter, padding: '4px 4px' }}>
         <NumInput value={entry?.packing_size ?? ''} disabled={fieldsDisabled} onChange={(v) => patchEntry(time, { packing_size: v })} />
       </td>
 
-      <td style={{ ...tdCenter, padding: '4px 4px' }}>
+      <td className="qm-hide-mobile" style={{ ...tdCenter, padding: '4px 4px' }}>
         <NumInput value={entry?.cartons ?? ''} disabled={fieldsDisabled} onChange={(v) => patchEntry(time, { cartons: v })} />
       </td>
 
       {/* TYPE 2 packaging entry — independent fields, never shared with TYPE 1. */}
-      <td style={{ ...tdCenter, padding: '4px 2px' }}>
+      <td className="qm-hide-mobile" style={{ ...tdCenter, padding: '4px 2px' }}>
         <PackingMultiSelect
           selected={entry?.packing_category_2 ?? []}
           disabled={fieldsDisabled}
@@ -2590,18 +2605,18 @@ const QualityTimeRow = React.memo<{
         />
       </td>
 
-      <td style={{ ...tdCenter, padding: '4px 4px' }}>
+      <td className="qm-hide-mobile" style={{ ...tdCenter, padding: '4px 4px' }}>
         <NumInput value={entry?.packing_size_2 ?? ''} disabled={fieldsDisabled} onChange={(v) => patchEntry(time, { packing_size_2: v })} />
       </td>
 
-      <td style={{ ...tdCenter, padding: '4px 4px' }}>
+      <td className="qm-hide-mobile" style={{ ...tdCenter, padding: '4px 4px' }}>
         <NumInput value={entry?.cartons_2 ?? ''} disabled={fieldsDisabled} onChange={(v) => patchEntry(time, { cartons_2: v })} />
       </td>
 
       {/* TYPE 3 packaging entry — independent fields, shown on demand. */}
       {showThirdPacking && (
         <>
-          <td style={{ ...tdCenter, padding: '4px 2px' }}>
+          <td className="qm-hide-mobile" style={{ ...tdCenter, padding: '4px 2px' }}>
             <PackingMultiSelect
               selected={entry?.packing_category_3 ?? []}
               disabled={fieldsDisabled}
@@ -2609,12 +2624,23 @@ const QualityTimeRow = React.memo<{
             />
           </td>
 
-          <td style={{ ...tdCenter, padding: '4px 4px' }}>
+          <td className="qm-hide-mobile" style={{ ...tdCenter, padding: '4px 4px' }}>
             <NumInput value={entry?.packing_size_3 ?? ''} disabled={fieldsDisabled} onChange={(v) => patchEntry(time, { packing_size_3: v })} />
           </td>
 
-          <td style={{ ...tdCenter, padding: '4px 4px' }}>
+          <td className="qm-hide-mobile" style={{ ...tdCenter, padding: '4px 4px' }}>
             <NumInput value={entry?.cartons_3 ?? ''} disabled={fieldsDisabled} onChange={(v) => patchEntry(time, { cartons_3: v })} />
+          </td>
+
+          <td className="qm-hide-mobile" style={{ ...tdCenter, width: '44px', padding: '4px 2px' }}>
+            <input
+              type="checkbox"
+              checked={!!entry?.sample}
+              disabled={fieldsDisabled}
+              onChange={(e) => patchEntry(time, { sample: e.target.checked })}
+              title={fieldsDisabled ? (locked ? 'This row is locked and cannot be edited.' : undefined) : 'Mark Type 3 as sample'}
+              style={{ accentColor: '#2563eb', width: '14px', height: '14px', cursor: fieldsDisabled ? 'not-allowed' : 'pointer', verticalAlign: 'middle' }}
+            />
           </td>
         </>
       )}
@@ -2627,7 +2653,7 @@ const QualityTimeRow = React.memo<{
         <EffBadge val={calcEffForEntry(entry, gobCount, durationHours)} />
       </td>
 
-      <td style={{ ...tdLast, padding: '4px 8px', minWidth: '120px', width: '120px' }}>
+      <td className="qm-col-remarks" style={{ ...tdLast, padding: '4px 8px', minWidth: '120px', width: '120px' }}>
         <RemarksField
           value={entry?.remarks ?? ''}
           disabled={fieldsDisabled}
@@ -3012,6 +3038,8 @@ export const QualityControlModule: React.FC = () => {
     packing_category_3: [],
     packing_size_3: '',
     cartons_3: '',
+    sample: false,
+    no_name_export: false,
     bottles_in_nos: '',
     efficiency_percentage: '',
     weight_efficiency: '',
@@ -4746,18 +4774,19 @@ export const QualityControlModule: React.FC = () => {
       const workbook = new ExcelJS.Workbook();
 
       // One shared set of widths for every machine worksheet. Machines 2/3
-      // omit Weight M (17 columns) while machines 1/4 use all 18; these widths
-      // stay readable in both layouts. When third packing is shown, the three
-      // TYPE 3 columns are appended after the TYPE 2 Cartons column.
+      // omit Weight M while machines 1/4 include it; widths stay readable in
+      // both layouts. When third packing is shown, the three TYPE 3 columns are
+      // appended after the TYPE 2 Cartons column.
       const colWidths = showThirdPacking
-        ? [6.5, 9.5, 9.5, 24, 7.5, 7.5, 8, 8.5, 9, 10, 9.5, 8.5, 10, 9.5, 8.5, 10, 9.5, 8.5, 8.5, 14, 20]
-        : [6.5, 9.5, 9.5, 24, 7.5, 7.5, 8, 8.5, 9, 10, 9.5, 8.5, 10, 9.5, 8.5, 8.5, 14, 20];
+        ? [6.5, 9.5, 9.5, 24, 6.5, 7.5, 7.5, 8, 8.5, 9, 10, 9.5, 8.5, 10, 9.5, 8.5, 10, 9.5, 8.5, 6.5, 8.5, 14, 20]
+        : [6.5, 9.5, 9.5, 24, 6.5, 7.5, 7.5, 8, 8.5, 9, 10, 9.5, 8.5, 10, 9.5, 8.5, 8.5, 14, 20];
 
       const tableHeaderFor = (hasM: boolean) => [
         'Shift',
         'Time',
         'Production Timeline',
         'Bottle Name',
+        'without name',
         ...(hasM ? ['Weight F', 'Weight M', 'Weight R'] : ['Weight F', 'Weight R']),
         'Average',
         'Speed/Min',
@@ -4767,7 +4796,7 @@ export const QualityControlModule: React.FC = () => {
         'Pack Type',
         'Pack Size',
         'Cartons',
-        ...(showThirdPacking ? ['Pack Type', 'Pack Size', 'Cartons'] : []),
+        ...(showThirdPacking ? ['Pack Type', 'Pack Size', 'Cartons', 'Sample'] : []),
         'Bottles',
         'Pieces EFF%',
         'Remarks',
@@ -4853,6 +4882,7 @@ export const QualityControlModule: React.FC = () => {
             timeLabel,
             productionTimeLabel,
             e?.bottle_id ? bottleNameFor(e.bottle_id) : '',
+            e?.no_name_export ? 'Yes' : '',
             numeric(e?.weight_front ?? ''),
             ...(report.hasM ? [numeric(e?.weight_middle ?? '')] : []),
             numeric(e?.weight_rear ?? ''),
@@ -4868,6 +4898,7 @@ export const QualityControlModule: React.FC = () => {
               (e?.packing_category_3 ?? []).join(' / '),
               numeric(e?.packing_size_3 ?? ''),
               numeric(e?.cartons_3 ?? ''),
+              e?.sample ? 'Yes' : '',
             ] : []),
             numeric(calcBottlesInNos(e) || e?.bottles_in_nos || ''),
             numeric(calcEffForEntry(
@@ -4884,6 +4915,7 @@ export const QualityControlModule: React.FC = () => {
         const summaryValues: any[] = new Array(colCount).fill('');
         summaryValues[0] = 'Day Avg / Summary';
         let wIdx = 4;
+        wIdx++; // without name (kept blank in summary)
         summaryValues[wIdx++] = numeric(report.dayAvgs.front);
         if (report.hasM) summaryValues[wIdx++] = numeric(report.dayAvgs.middle);
         summaryValues[wIdx++] = numeric(report.dayAvgs.rear);
@@ -4899,6 +4931,7 @@ export const QualityControlModule: React.FC = () => {
           wIdx++; // TYPE 3 Pack Type
           wIdx++; // TYPE 3 Pack Size
           summaryValues[wIdx++] = report.stats.totalCartonsType3;
+          wIdx++; // Sample (kept blank in summary)
         }
         summaryValues[wIdx++] = report.stats.totalBottles;
         summaryValues[wIdx++] = `${report.stats.avgEff}%`;
@@ -4921,9 +4954,9 @@ export const QualityControlModule: React.FC = () => {
 
           for (let c = 1; c <= colCount; c++) {
             const cell = row.getCell(c);
-            // Bottle Name (col 4) and Remarks (last col) stay left aligned;
+            // Bottle Name (col 4), without name (col 5) and Remarks (last) stay left aligned;
             // every numeric/time column is centered like the PDF.
-            const leftAligned = c === 4 || c === colCount;
+            const leftAligned = c === 4 || c === 5 || c === colCount;
             const horizontal = isSummary && c === 1 ? 'right' : leftAligned ? 'left' : 'center';
 
             cell.font = { bold: isSummary, size: 9, color: { argb: 'FF1E293B' } };
@@ -5195,6 +5228,7 @@ export const QualityControlModule: React.FC = () => {
           'Time',
           'Production Timeline',
           'Bottle Name',
+          'without name',
           ...(report.hasM ? ['Weight F', 'Weight M', 'Weight R'] : ['Weight F', 'Weight R']),
           'Average',
           'Speed/Min',
@@ -5204,7 +5238,7 @@ export const QualityControlModule: React.FC = () => {
           'Pack Type',
           'Pack Size',
           'Cartons',
-          ...(showThirdPacking ? ['Pack Type', 'Pack Size', 'Cartons'] : []),
+          ...(showThirdPacking ? ['Pack Type', 'Pack Size', 'Cartons', 'Sample'] : []),
           'Bottles',
           'Pieces EFF%',
           'Remarks',
@@ -5231,6 +5265,7 @@ export const QualityControlModule: React.FC = () => {
             timeLabel,
             productionTimeLabel,
             e?.bottle_id ? bottleNameFor(e.bottle_id) : '',
+            e?.no_name_export ? 'Yes' : '',
             e?.weight_front ?? '',
             ...(report.hasM ? [e?.weight_middle ?? ''] : []),
             e?.weight_rear ?? '',
@@ -5246,6 +5281,7 @@ export const QualityControlModule: React.FC = () => {
               (e?.packing_category_3 ?? []).join(' / '),
               e?.packing_size_3 ?? '',
               e?.cartons_3 ?? '',
+              e?.sample ? 'Yes' : '',
             ] : []),
             calcBottlesInNos(e) || e?.bottles_in_nos || '',
             calcEffForEntry(
@@ -5258,7 +5294,7 @@ export const QualityControlModule: React.FC = () => {
         }
 
         // Day Avg / Summary row — this machine's own totals only.
-        const colCount = (report.hasM ? 18 : 17) + (showThirdPacking ? 3 : 0);
+        const colCount = (report.hasM ? 19 : 18) + (showThirdPacking ? 4 : 0);
         const summary: any[] = new Array(colCount).fill('');
         summary[0] = {
           content: 'Day Avg / Summary',
@@ -5266,6 +5302,7 @@ export const QualityControlModule: React.FC = () => {
           styles: { halign: 'right', fontStyle: 'bold' },
         };
         let wIdx = 4;
+        wIdx++; // without name (kept blank in summary)
         summary[wIdx++] = report.dayAvgs.front;
         if (report.hasM) summary[wIdx++] = report.dayAvgs.middle;
         summary[wIdx++] = report.dayAvgs.rear;
@@ -5281,23 +5318,23 @@ export const QualityControlModule: React.FC = () => {
           wIdx++; // TYPE 3 Pack Type
           wIdx++; // TYPE 3 Pack Size
           summary[wIdx++] = report.stats.totalCartonsType3.toLocaleString();
+          wIdx++; // Sample (kept blank in summary)
         }
         summary[wIdx++] = report.stats.totalBottles.toLocaleString();
         summary[wIdx++] = `${report.stats.avgEff}%`;
         body.push(summary);
         bodyMeta.push({ shiftIdx: 0, grouped: false, summary: true });
 
-        // ── Column widths + alignment (unchanged PDF design) ─────────────
+        // ── Column widths + alignment ────────────────────────────────────
         // A4 landscape is 297mm wide; with 7.5mm side margins the available
-        // width is 282mm. Both width lists sum to exactly 282mm so the header
-        // and every data column stay aligned across the full page width.
+        // width is 282mm. Widths stay aligned across the full page width.
         const colWidths = showThirdPacking
           ? (report.hasM
-            ? [12, 17, 13, 27, 12, 12, 12, 14, 13, 15, 14, 13, 15, 14, 13, 10, 9, 9, 13, 13, 12]
-            : [12, 17, 13, 31, 12, 12, 14, 13, 15, 14, 13, 15, 14, 13, 10, 9, 9, 13, 13, 20])
+            ? [12, 16, 12, 24, 8, 11, 11, 11, 13, 12, 14, 13, 12, 14, 13, 12, 9, 9, 9, 8, 12, 12, 15]
+            : [12, 16, 12, 29, 8, 12, 11, 13, 12, 14, 13, 12, 14, 13, 12, 9, 9, 9, 8, 12, 12, 20])
           : (report.hasM
-            ? [12, 17, 17, 37, 12, 12, 12, 14, 13, 15, 14, 13, 15, 14, 13, 13, 13, 26]
-            : [12, 17, 17, 43, 12, 12, 14, 13, 15, 14, 13, 15, 14, 13, 13, 13, 32]);
+            ? [12, 16, 16, 35, 8, 11, 11, 11, 13, 12, 14, 13, 12, 14, 13, 12, 12, 12, 25]
+            : [12, 16, 16, 41, 8, 12, 11, 13, 12, 14, 13, 12, 14, 13, 12, 12, 12, 29]);
 
         const columnStyles: Record<number, any> = {};
         colWidths.forEach((w, i) => {
@@ -5578,17 +5615,20 @@ export const QualityControlModule: React.FC = () => {
         .qm-content-scroll { scrollbar-gutter: stable; }
         .qm-table-scroll { scrollbar-gutter: stable; }
         .qm-mc-short { display: none; }
+        .qm-hidden-desktop { display: none; }
+        .qm-mobile-only { display: none; }
         /* One mounted report serves the selector's export + print flows. On
            screen it is only shown on the report tab; print shows it on demand. */
         .report-print-container { display: none !important; }
         .report-print-container.report-visible { display: block !important; }
-        @media (max-width: 767px) {
-          /* Release the desktop app-shell lock so the page can scroll vertically on phones. */
+        @media (max-width: 1024px) {
+          /* Release the desktop app-shell lock so the page can scroll vertically on phones/tablets. */
           .qm-root.print-container {
             height: auto !important;
             min-height: 0 !important;
             max-height: none !important;
             overflow: visible !important;
+            padding: 6px !important;
           }
           .qm-content-scroll {
             flex: none !important;
@@ -5596,6 +5636,8 @@ export const QualityControlModule: React.FC = () => {
             min-height: 0 !important;
             max-height: none !important;
             overflow: visible !important;
+            margin-top: 6px !important;
+            gap: 8px !important;
           }
           .qm-table-card {
             overflow: visible !important;
@@ -5614,6 +5656,23 @@ export const QualityControlModule: React.FC = () => {
             overscroll-behavior-x: contain;
             touch-action: pan-x pan-y;
           }
+          .qm-table-scroll table {
+            min-width: 600px !important;
+            width: 100% !important;
+          }
+          .qm-table-scroll th,
+          .qm-table-scroll td {
+            padding: 5px 4px !important;
+            font-size: 11.5px !important;
+          }
+          .qm-col-bottle {
+            width: auto !important;
+            min-width: 145px !important;
+          }
+          .qm-col-remarks {
+            width: 96px !important;
+            min-width: 96px !important;
+          }
           /* Sticky table headers can trap vertical swipes on mobile browsers. */
           .qm-sticky-head th {
             position: static !important;
@@ -5625,98 +5684,109 @@ export const QualityControlModule: React.FC = () => {
             flex-wrap: nowrap !important;
             overflow-x: visible !important;
             overflow-y: visible !important;
-            gap: 8px !important;
-            padding: 10px 8px !important;
+            gap: 5px !important;
+            padding: 6px !important;
             min-height: 0 !important;
           }
-          .qm-nav-machines {
+          .qm-nav-tabs {
             display: grid !important;
-            grid-template-columns: repeat(4, minmax(0, 1fr));
-            gap: 6px;
+            grid-template-columns: repeat(6, minmax(0, 1fr));
+            gap: 4px;
             width: 100%;
           }
-          .qm-nav-machines > button {
+          .qm-nav-machines,
+          .qm-nav-views {
+            display: contents !important;
+          }
+          .qm-nav-tabs button {
             margin: 0 !important;
-            padding: 8px 4px !important;
+            padding: 5px 2px !important;
             width: 100%;
             min-width: 0;
-            font-size: 12px !important;
+            font-size: 11.5px !important;
+            line-height: 1.2 !important;
+            white-space: nowrap !important;
+            text-align: center;
           }
           .qm-mc-full { display: none !important; }
           .qm-mc-short { display: inline !important; }
-          .qm-nav-views {
-            display: grid !important;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
+          .qm-nav-secondary { display: none !important; }
+          /* Single-row date picker + day navigation on mobile & tablet. */
+          .qm-nav-date-actions {
+            display: flex !important;
+            align-items: center;
+            justify-content: flex-start;
             gap: 6px;
             width: 100%;
-          }
-          .qm-nav-views > button {
-            margin: 0 !important;
-            padding: 8px 6px !important;
-            width: 100%;
-            min-width: 0;
-            font-size: 12px !important;
-            white-space: normal !important;
-            line-height: 1.2;
-          }
-          /* Date on the left, Print / Export on the right, day nav full-width below. */
-          .qm-nav-date-actions {
-            display: grid !important;
-            grid-template-columns: minmax(0, 1fr) auto;
-            grid-template-areas:
-              "date actions"
-              "daynav daynav";
-            align-items: center;
-            column-gap: 8px;
-            row-gap: 8px;
-            width: 100%;
+            flex-wrap: nowrap !important;
           }
           .qm-nav-date { display: contents !important; }
           .qm-nav-date > label {
-            grid-area: date;
             margin-left: 0 !important;
-            width: 100%;
+            padding: 3px 6px !important;
+            flex: 0 1 auto;
             min-width: 0;
+            max-width: 155px;
             justify-content: flex-start;
             box-sizing: border-box;
           }
           .qm-nav-date > label input {
             width: 100%;
             min-width: 0 !important;
+            font-size: 11px !important;
+            padding: 1px 0 !important;
           }
           .qm-nav-daynav {
-            grid-area: daynav;
-            display: grid !important;
-            grid-template-columns: repeat(3, minmax(0, 1fr));
-            gap: 6px;
-            width: 100%;
-            padding: 0 !important;
-          }
-          .qm-nav-daynav > button {
-            width: 100%;
-            min-width: 0;
-            justify-content: center;
-            padding: 8px 4px !important;
-            font-size: 12px !important;
-          }
-          .qm-nav-spacer { display: none !important; }
-          .qm-actions-desktop {
-            grid-area: actions;
             display: flex !important;
             align-items: center;
-            gap: 6px;
-            padding-left: 0 !important;
-            margin-left: 0;
+            gap: 4px;
+            padding: 0 !important;
             flex-shrink: 0;
           }
-          .qm-actions-desktop > button {
-            padding: 7px 10px !important;
-            font-size: 12px !important;
+          .qm-nav-daynav > button {
+            justify-content: center;
+            padding: 4px 8px !important;
+            font-size: 11px !important;
+            gap: 3px !important;
+            white-space: nowrap !important;
+          }
+          .qm-nav-spacer { display: none !important; }
+          .qm-actions-desktop { display: none !important; }
+        }
+        @media screen and (max-width: 1024px) {
+          .qm-hide-mobile { display: none !important; }
+          .qm-hidden-desktop { display: table-cell !important; }
+          .qm-desktop-only { display: none !important; }
+          .qm-mobile-only { display: table-cell !important; }
+        }
+        @media (max-width: 540px) {
+          .qm-nav-date-actions {
+            justify-content: space-between;
             gap: 4px;
-            white-space: nowrap;
+          }
+          .qm-nav-date > label {
+            flex: 1 1 0;
+            padding: 2px 5px !important;
+            gap: 2px !important;
+          }
+          .qm-nav-date > label > svg,
+          .qm-nav-daynav > button > svg {
+            display: none !important;
+          }
+          .qm-nav-date > label input {
+            font-size: 10.5px !important;
+          }
+          .qm-nav-daynav {
+            gap: 3px !important;
+          }
+          .qm-nav-daynav > button {
+            padding: 4px 5px !important;
+            font-size: 10.5px !important;
           }
         }
         @media print {
+          .qm-mobile-only { display: none !important; }
+          .qm-hidden-desktop { display: none !important; }
           @page { size: A4 landscape; margin: 6mm 7.5mm; }
           body { margin: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
           .print-container { padding: 0 !important; max-width: none !important; animation: none !important; display: block !important; height: auto !important; min-height: 0 !important; }
@@ -5835,126 +5905,132 @@ export const QualityControlModule: React.FC = () => {
           </div>
         )}
         <div className="no-print qm-navbar-scroll" style={{ display: 'flex', alignItems: 'center', padding: '0 8px', backgroundColor: '#f8fafc', gap: '2px', flexShrink: 0, width: '100%', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box', minHeight: '52px', flexWrap: 'nowrap', overflowX: 'auto', overflowY: 'hidden' }}>
-          <div className="qm-nav-machines" style={{ display: 'contents' }}>
-            {DB_MACHINE_MASTER.map((m) => {
-              const active = activeMachine === m.machine_no;
-              return (
-                <button
-                  key={m.machine_no}
-                  onClick={() => setActiveMachine(m.machine_no)}
-                  style={{
-                    padding: '7px 18px',
-                    margin: '8px 4px',
-                    fontSize: '13px',
-                    fontWeight: active ? 600 : 400,
-                    color: active ? '#ffffff' : C.textMuted,
-                    backgroundColor: active ? '#2563eb' : 'transparent',
-                    border: `1px solid ${active ? '#2563eb' : C.border}`,
-                    borderRadius: '6px',
-                    cursor: 'pointer',
-                    transition: 'all 0.15s',
-                    outline: 'none',
-                    whiteSpace: 'nowrap',
-                  }}
-                  onMouseEnter={(e) => { if (!active) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
-                  onMouseLeave={(e) => { if (!active) e.currentTarget.style.backgroundColor = 'transparent'; }}
-                >
-                  <span className="qm-mc-full">Machine {m.machine_no}</span>
-                  <span className="qm-mc-short">MC {m.machine_no}</span>
-                </button>
-              );
-            })}
-          </div>
+          <div className="qm-nav-tabs" style={{ display: 'contents' }}>
+            <div className="qm-nav-machines" style={{ display: 'contents' }}>
+              {DB_MACHINE_MASTER.map((m) => {
+                const active = activeMachine === m.machine_no;
+                return (
+                  <button
+                    key={m.machine_no}
+                    onClick={() => setActiveMachine(m.machine_no)}
+                    style={{
+                      padding: '7px 18px',
+                      margin: '8px 4px',
+                      fontSize: '13px',
+                      fontWeight: active ? 600 : 400,
+                      color: active ? '#ffffff' : C.textMuted,
+                      backgroundColor: active ? '#2563eb' : 'transparent',
+                      border: `1px solid ${active ? '#2563eb' : C.border}`,
+                      borderRadius: '6px',
+                      cursor: 'pointer',
+                      transition: 'all 0.15s',
+                      outline: 'none',
+                      whiteSpace: 'nowrap',
+                    }}
+                    onMouseEnter={(e) => { if (!active) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
+                    onMouseLeave={(e) => { if (!active) e.currentTarget.style.backgroundColor = 'transparent'; }}
+                  >
+                    <span className="qm-mc-full">Machine {m.machine_no}</span>
+                    <span className="qm-mc-short">M{m.machine_no}</span>
+                  </button>
+                );
+              })}
+            </div>
 
-          <div className="qm-nav-views" style={{ display: 'contents' }}>
-            {/* SQC/QC HOLD + NUMBERING — Re-Packing Report views, reachable
-                straight from the main navigation bar (same styling as the
-                other nav buttons). Both open the Re-Packing Report (machine
-                view 6) and select its layout. */}
-            <button
-              onClick={() => { setSelectedReportType('sqc'); setActiveMachine(6); }}
-              style={{
-                padding: '7px 18px',
-                margin: '8px 4px',
-                fontSize: '13px',
-                fontWeight: activeMachine === 6 && selectedReportType === 'sqc' ? 600 : 400,
-                color: activeMachine === 6 && selectedReportType === 'sqc' ? '#ffffff' : C.textMuted,
-                backgroundColor: activeMachine === 6 && selectedReportType === 'sqc' ? '#2563eb' : 'transparent',
-                border: `1px solid ${activeMachine === 6 && selectedReportType === 'sqc' ? '#2563eb' : C.border}`,
-                borderRadius: '6px',
-                cursor: 'pointer',
-                transition: 'all 0.15s',
-                outline: 'none',
-                whiteSpace: 'nowrap',
-              }}
-              onMouseEnter={(e) => { if (!(activeMachine === 6 && selectedReportType === 'sqc')) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
-              onMouseLeave={(e) => { if (!(activeMachine === 6 && selectedReportType === 'sqc')) e.currentTarget.style.backgroundColor = 'transparent'; }}
-            >
-              SQC/QC HOLD
-            </button>
-            <button
-              onClick={() => { setSelectedReportType('numbering'); setActiveMachine(6); }}
-              style={{
-                padding: '7px 18px',
-                margin: '8px 4px',
-                fontSize: '13px',
-                fontWeight: activeMachine === 6 && selectedReportType === 'numbering' ? 600 : 400,
-                color: activeMachine === 6 && selectedReportType === 'numbering' ? '#ffffff' : C.textMuted,
-                backgroundColor: activeMachine === 6 && selectedReportType === 'numbering' ? '#2563eb' : 'transparent',
-                border: `1px solid ${activeMachine === 6 && selectedReportType === 'numbering' ? '#2563eb' : C.border}`,
-                borderRadius: '6px',
-                cursor: 'pointer',
-                transition: 'all 0.15s',
-                outline: 'none',
-                whiteSpace: 'nowrap',
-              }}
-              onMouseEnter={(e) => { if (!(activeMachine === 6 && selectedReportType === 'numbering')) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
-              onMouseLeave={(e) => { if (!(activeMachine === 6 && selectedReportType === 'numbering')) e.currentTarget.style.backgroundColor = 'transparent'; }}
-            >
-              NUMBERING
-            </button>
-            <button
-              onClick={() => setActiveMachine(5)}
-              style={{
-                padding: '7px 18px',
-                margin: '8px 4px',
-                fontSize: '13px',
-                fontWeight: activeMachine === 5 ? 600 : 400,
-                color: activeMachine === 5 ? '#ffffff' : C.textMuted,
-                backgroundColor: activeMachine === 5 ? '#2563eb' : 'transparent',
-                border: `1px solid ${activeMachine === 5 ? '#2563eb' : C.border}`,
-                borderRadius: '6px',
-                cursor: 'pointer',
-                transition: 'all 0.15s',
-                outline: 'none',
-                whiteSpace: 'nowrap',
-              }}
-              onMouseEnter={(e) => { if (activeMachine !== 5) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
-              onMouseLeave={(e) => { if (activeMachine !== 5) e.currentTarget.style.backgroundColor = 'transparent'; }}
-            >
-              Speed & Weight
-            </button>
-            <button
-              onClick={() => setActiveMachine(0)}
-              style={{
-                padding: '7px 18px',
-                margin: '8px 4px',
-                fontSize: '13px',
-                fontWeight: activeMachine === 0 ? 600 : 400,
-                color: activeMachine === 0 ? '#ffffff' : C.textMuted,
-                backgroundColor: activeMachine === 0 ? '#2563eb' : 'transparent',
-                border: `1px solid ${activeMachine === 0 ? '#2563eb' : C.border}`,
-                borderRadius: '6px',
-                cursor: 'pointer',
-                transition: 'all 0.15s',
-                outline: 'none',
-                whiteSpace: 'nowrap',
-              }}
-              onMouseEnter={(e) => { if (activeMachine !== 0) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
-              onMouseLeave={(e) => { if (activeMachine !== 0) e.currentTarget.style.backgroundColor = 'transparent'; }}
-            >
-              Monthly Draw
-            </button>
+            <div className="qm-nav-views" style={{ display: 'contents' }}>
+              {/* SQC/QC HOLD + NUMBERING — Re-Packing Report views, reachable
+                  straight from the main navigation bar (same styling as the
+                  other nav buttons). Both open the Re-Packing Report (machine
+                  view 6) and select its layout. */}
+              <button
+                onClick={() => { setSelectedReportType('sqc'); setActiveMachine(6); }}
+                style={{
+                  padding: '7px 18px',
+                  margin: '8px 4px',
+                  fontSize: '13px',
+                  fontWeight: activeMachine === 6 && selectedReportType === 'sqc' ? 600 : 400,
+                  color: activeMachine === 6 && selectedReportType === 'sqc' ? '#ffffff' : C.textMuted,
+                  backgroundColor: activeMachine === 6 && selectedReportType === 'sqc' ? '#2563eb' : 'transparent',
+                  border: `1px solid ${activeMachine === 6 && selectedReportType === 'sqc' ? '#2563eb' : C.border}`,
+                  borderRadius: '6px',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s',
+                  outline: 'none',
+                  whiteSpace: 'nowrap',
+                }}
+                onMouseEnter={(e) => { if (!(activeMachine === 6 && selectedReportType === 'sqc')) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
+                onMouseLeave={(e) => { if (!(activeMachine === 6 && selectedReportType === 'sqc')) e.currentTarget.style.backgroundColor = 'transparent'; }}
+              >
+                <span className="qm-mc-full">SQC/QC HOLD</span>
+                <span className="qm-mc-short">SQC</span>
+              </button>
+              <button
+                onClick={() => { setSelectedReportType('numbering'); setActiveMachine(6); }}
+                style={{
+                  padding: '7px 18px',
+                  margin: '8px 4px',
+                  fontSize: '13px',
+                  fontWeight: activeMachine === 6 && selectedReportType === 'numbering' ? 600 : 400,
+                  color: activeMachine === 6 && selectedReportType === 'numbering' ? '#ffffff' : C.textMuted,
+                  backgroundColor: activeMachine === 6 && selectedReportType === 'numbering' ? '#2563eb' : 'transparent',
+                  border: `1px solid ${activeMachine === 6 && selectedReportType === 'numbering' ? '#2563eb' : C.border}`,
+                  borderRadius: '6px',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s',
+                  outline: 'none',
+                  whiteSpace: 'nowrap',
+                }}
+                onMouseEnter={(e) => { if (!(activeMachine === 6 && selectedReportType === 'numbering')) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
+                onMouseLeave={(e) => { if (!(activeMachine === 6 && selectedReportType === 'numbering')) e.currentTarget.style.backgroundColor = 'transparent'; }}
+              >
+                <span className="qm-mc-full">NUMBERING</span>
+                <span className="qm-mc-short">NUM</span>
+              </button>
+              <button
+                className="qm-nav-secondary"
+                onClick={() => setActiveMachine(5)}
+                style={{
+                  padding: '7px 18px',
+                  margin: '8px 4px',
+                  fontSize: '13px',
+                  fontWeight: activeMachine === 5 ? 600 : 400,
+                  color: activeMachine === 5 ? '#ffffff' : C.textMuted,
+                  backgroundColor: activeMachine === 5 ? '#2563eb' : 'transparent',
+                  border: `1px solid ${activeMachine === 5 ? '#2563eb' : C.border}`,
+                  borderRadius: '6px',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s',
+                  outline: 'none',
+                  whiteSpace: 'nowrap',
+                }}
+                onMouseEnter={(e) => { if (activeMachine !== 5) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
+                onMouseLeave={(e) => { if (activeMachine !== 5) e.currentTarget.style.backgroundColor = 'transparent'; }}
+              >
+                Speed & Weight
+              </button>
+              <button
+                className="qm-nav-secondary"
+                onClick={() => setActiveMachine(0)}
+                style={{
+                  padding: '7px 18px',
+                  margin: '8px 4px',
+                  fontSize: '13px',
+                  fontWeight: activeMachine === 0 ? 600 : 400,
+                  color: activeMachine === 0 ? '#ffffff' : C.textMuted,
+                  backgroundColor: activeMachine === 0 ? '#2563eb' : 'transparent',
+                  border: `1px solid ${activeMachine === 0 ? '#2563eb' : C.border}`,
+                  borderRadius: '6px',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s',
+                  outline: 'none',
+                  whiteSpace: 'nowrap',
+                }}
+                onMouseEnter={(e) => { if (activeMachine !== 0) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
+                onMouseLeave={(e) => { if (activeMachine !== 0) e.currentTarget.style.backgroundColor = 'transparent'; }}
+              >
+                Monthly Draw
+              </button>
+            </div>
           </div>
 
           <div className="qm-nav-date-actions" style={{ display: 'contents' }}>
@@ -6150,7 +6226,7 @@ export const QualityControlModule: React.FC = () => {
       <div className="qm-content-scroll" style={{ flex: 1, minHeight: 0, minWidth: 0, width: '100%', maxWidth: '100%', boxSizing: 'border-box', overflow: 'auto', marginTop: '8px', display: 'flex', flexDirection: 'column', gap: '12px', paddingBottom: '4px' }}>
 
         {activeMachine >= 1 && activeMachine <= 4 && (
-        <div className="qm-table-card qm-production-print-target qm-active-view" style={{ backgroundColor: C.white, border: `1px solid ${C.border}`, borderRadius: '10px', boxShadow: '0 1px 4px rgba(0,0,0,0.05)', overflow: 'clip', flexShrink: 0, minWidth: `${(hasM ? 1278 : 1218) + (showThirdPacking ? 114 : 0)}px`, width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}>
+        <div className="qm-table-card qm-production-print-target qm-active-view" style={{ backgroundColor: C.white, border: `1px solid ${C.border}`, borderRadius: '10px', boxShadow: '0 1px 4px rgba(0,0,0,0.05)', overflow: 'clip', flexShrink: 0, minWidth: `${(hasM ? 1326 : 1266) + (showThirdPacking ? 158 : 0)}px`, width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}>
         {/* Table — no scroll container in this chain: the sticky header must
             resolve against .qm-content-scroll (the module's single scrollport),
             so it stays pinned for the whole 24-hour table and only disappears
@@ -6164,11 +6240,11 @@ export const QualityControlModule: React.FC = () => {
     maxWidth: '100%',
     boxSizing: 'border-box'
   }}
->          <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: `${(hasM ? 1276 : 1216) + (showThirdPacking ? 114 : 0)}px` }}>
+>          <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: `${(hasM ? 1324 : 1264) + (showThirdPacking ? 158 : 0)}px` }}>
             <thead className="qm-sticky-head">
               <tr style={{ backgroundColor: C.headerBg, height: QM_HEAD_ROW1_H }}>
                 <th rowSpan={2} style={{ ...stickyThStyle(0), width: '48px', borderBottom: `2px solid ${C.border}`, padding: '9px 4px' }}>Shift</th>
-                <th rowSpan={2} title={columnLocked ? 'Checkbox column is locked — row checkboxes cannot be changed' : 'Lock / unlock row'} style={{ ...stickyThStyle(0), width: '34px', borderBottom: `2px solid ${C.border}`, padding: '9px 2px', backgroundColor: columnLocked ? '#fee2e2' : C.headerBg, color: columnLocked ? '#b91c1c' : undefined }}>
+                <th rowSpan={2} className="qm-hide-mobile" title={columnLocked ? 'Checkbox column is locked — row checkboxes cannot be changed' : 'Lock / unlock row'} style={{ ...stickyThStyle(0), width: '34px', borderBottom: `2px solid ${C.border}`, padding: '9px 2px', backgroundColor: columnLocked ? '#fee2e2' : C.headerBg, color: columnLocked ? '#b91c1c' : undefined }}>
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '2px' }}>
                     <button
                       type="button"
@@ -6197,30 +6273,30 @@ export const QualityControlModule: React.FC = () => {
                     {columnLocked && <span style={{ fontSize: '10px', lineHeight: 1, userSelect: 'none' }}>🔒</span>}
                   </div>
                 </th>
-                {showProductionTimeline && (
-                  <th rowSpan={2} title="Production Timeline" style={{ ...stickyThStyle(0), width: '64px', borderBottom: `2px solid ${C.border}`, padding: '4px 2px', lineHeight: 1.15 }}>Production<br />Timeline</th>
-                )}
-                <th rowSpan={2} title="Packing Timeline" style={{ ...stickyThStyle(0), width: '64px', borderBottom: `2px solid ${C.border}`, padding: '4px 2px', lineHeight: 1.15 }}>Packing<br />Timeline</th>
-                <th rowSpan={2} style={{ ...stickyThStyle(0), width: '200px', borderBottom: `2px solid ${C.border}`, padding: '9px 10px', textAlign: 'left' }}>Bottle Name</th>
-                <th colSpan={hasM ? 3 : 2} style={{ ...stickyThStyle(0), borderBottom: `1px solid ${C.border}` }}>Weight (gms)</th>
+                <th rowSpan={2} title="Production Timeline" className={showProductionTimeline ? undefined : 'qm-hidden-desktop'} style={{ ...stickyThStyle(0), width: '64px', borderBottom: `2px solid ${C.border}`, padding: '4px 2px', lineHeight: 1.15 }}>Production<br />Timeline</th>
+                <th rowSpan={2} title="Packing Timeline" className="qm-hide-mobile" style={{ ...stickyThStyle(0), width: '64px', borderBottom: `2px solid ${C.border}`, padding: '4px 2px', lineHeight: 1.15 }}>Packing<br />Timeline</th>
+                <th rowSpan={2} className="qm-col-bottle" style={{ ...stickyThStyle(0), width: '200px', borderBottom: `2px solid ${C.border}`, padding: '9px 10px', textAlign: 'left' }}>Bottle Name</th>
+                <th rowSpan={2} title="without name" className="qm-hide-mobile" style={{ ...stickyThStyle(0), width: '48px', borderBottom: `2px solid ${C.border}`, padding: '4px 2px', fontSize: '9px', lineHeight: 1.2, whiteSpace: 'normal' }}>without<br />name</th>
+                <th colSpan={hasM ? 3 : 2} className="qm-hide-mobile" style={{ ...stickyThStyle(0), borderBottom: `1px solid ${C.border}` }}>Weight (gms)</th>
                 <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', borderBottom: `2px solid ${C.border}`, color: '#475569' }}>Avg</th>
                 <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', borderBottom: `2px solid ${C.border}` }}>{'Speed\n/Min'}</th>
-                <th rowSpan={2} style={{ ...stickyThStyle(0), width: '34px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nType'}</th>
-                <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nSize'}</th>
-                <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>Cartons</th>
-                <th rowSpan={2} style={{ ...stickyThStyle(0), width: '34px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nType'}</th>
-                <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nSize'}</th>
-                <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>Cartons</th>
+                <th rowSpan={2} className="qm-hide-mobile" style={{ ...stickyThStyle(0), width: '34px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nType'}</th>
+                <th rowSpan={2} className="qm-hide-mobile" style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nSize'}</th>
+                <th rowSpan={2} className="qm-hide-mobile" style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>Cartons</th>
+                <th rowSpan={2} className="qm-hide-mobile" style={{ ...stickyThStyle(0), width: '34px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nType'}</th>
+                <th rowSpan={2} className="qm-hide-mobile" style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nSize'}</th>
+                <th rowSpan={2} className="qm-hide-mobile" style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>Cartons</th>
                 {showThirdPacking && (
                   <>
-                    <th rowSpan={2} style={{ ...stickyThStyle(0), width: '34px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nType'}</th>
-                    <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nSize'}</th>
-                    <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>Cartons</th>
+                    <th rowSpan={2} className="qm-hide-mobile" style={{ ...stickyThStyle(0), width: '34px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nType'}</th>
+                    <th rowSpan={2} className="qm-hide-mobile" style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>{'Pack\nSize'}</th>
+                    <th rowSpan={2} className="qm-hide-mobile" style={{ ...stickyThStyle(0), width: '40px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}` }}>Cartons</th>
+                    <th rowSpan={2} title="Sample" className="qm-hide-mobile" style={{ ...stickyThStyle(0), width: '44px', backgroundColor: '#f8fdff', borderBottom: `2px solid ${C.border}`, padding: '4px 2px', fontSize: '9px', lineHeight: 1.2, whiteSpace: 'normal' }}>Sample</th>
                   </>
                 )}
                 <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', borderBottom: `2px solid ${C.border}` }}>{'Bottles\nin Pieces'}</th>
                 <th rowSpan={2} style={{ ...stickyThStyle(0), width: '40px', borderBottom: `2px solid ${C.border}` }}>Pieces EFF%</th>
-                <th rowSpan={2} style={{ ...stickyThStyle(0), width: '160px', textAlign: 'left', borderBottom: `2px solid ${C.border}` }}>
+                <th rowSpan={2} className="qm-col-remarks" style={{ ...stickyThStyle(0), width: '160px', textAlign: 'left', borderBottom: `2px solid ${C.border}` }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                     <span>Remarks</span>
                     <span style={{ position: 'relative', display: 'inline-flex' }}>
@@ -6280,10 +6356,10 @@ export const QualityControlModule: React.FC = () => {
                   </div>
                 </th>
               </tr>
-              <tr style={{ backgroundColor: C.headerBg }}>
-                <th style={{ ...stickyThStyle(QM_HEAD_ROW2_TOP), width: '50px', fontSize: '10px', borderBottom: `2px solid ${C.border}`, color: '#475569' }}>F</th>
-                {hasM && <th style={{ ...stickyThStyle(QM_HEAD_ROW2_TOP), width: '50px', fontSize: '10px', borderBottom: `2px solid ${C.border}`, color: '#475569' }}>M</th>}
-                <th style={{ ...stickyThStyle(QM_HEAD_ROW2_TOP), width: '50px', fontSize: '10px', borderBottom: `2px solid ${C.border}`, color: '#475569' }}>R</th>
+              <tr className="qm-hide-mobile" style={{ backgroundColor: C.headerBg }}>
+                <th className="qm-hide-mobile" style={{ ...stickyThStyle(QM_HEAD_ROW2_TOP), width: '50px', fontSize: '10px', borderBottom: `2px solid ${C.border}`, color: '#475569' }}>F</th>
+                {hasM && <th className="qm-hide-mobile" style={{ ...stickyThStyle(QM_HEAD_ROW2_TOP), width: '50px', fontSize: '10px', borderBottom: `2px solid ${C.border}`, color: '#475569' }}>M</th>}
+                <th className="qm-hide-mobile" style={{ ...stickyThStyle(QM_HEAD_ROW2_TOP), width: '50px', fontSize: '10px', borderBottom: `2px solid ${C.border}`, color: '#475569' }}>R</th>
               </tr>
             </thead>
             <tbody>
@@ -6378,18 +6454,22 @@ export const QualityControlModule: React.FC = () => {
 
               {/* Day Avg / Summary row */}
               <tr style={{ backgroundColor: '#f0f4fa', borderTop: `2px solid ${C.border}` }}>
-                <td colSpan={showProductionTimeline ? 5 : 4} style={{ padding: '8px 12px', textAlign: 'right', fontWeight: 700, fontSize: '11px', color: '#334155', letterSpacing: '0.06em', textTransform: 'uppercase', borderRight: `1px solid ${C.border}`, whiteSpace: 'nowrap' }}>
+                <td colSpan={showProductionTimeline ? 5 : 4} className="qm-desktop-only" style={{ padding: '8px 12px', textAlign: 'right', fontWeight: 700, fontSize: '11px', color: '#334155', letterSpacing: '0.06em', textTransform: 'uppercase', borderRight: `1px solid ${C.border}`, whiteSpace: 'nowrap' }}>
                   Day Avg / Summary
                 </td>
-                <td style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, fontSize: '12px', color: '#1e293b', borderRight: `1px solid ${C.border}` }}>
+                <td colSpan={3} className="qm-mobile-only" style={{ padding: '8px 12px', textAlign: 'right', fontWeight: 700, fontSize: '11px', color: '#334155', letterSpacing: '0.06em', textTransform: 'uppercase', borderRight: `1px solid ${C.border}`, whiteSpace: 'nowrap' }}>
+                  Day Avg / Summary
+                </td>
+                <td className="qm-hide-mobile" style={{ padding: '8px 6px', borderRight: `1px solid ${C.border}` }} />
+                <td className="qm-hide-mobile" style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, fontSize: '12px', color: '#1e293b', borderRight: `1px solid ${C.border}` }}>
                   {dayAvgs.front}
                 </td>
                 {hasM && (
-                  <td style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, fontSize: '12px', color: '#1e293b', borderRight: `1px solid ${C.border}` }}>
+                  <td className="qm-hide-mobile" style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, fontSize: '12px', color: '#1e293b', borderRight: `1px solid ${C.border}` }}>
                     {dayAvgs.middle}
                   </td>
                 )}
-                <td style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, fontSize: '12px', color: '#1e293b', borderRight: `1px solid ${C.border}` }}>
+                <td className="qm-hide-mobile" style={{ padding: '8px 6px', textAlign: 'center', fontWeight: 700, fontSize: '12px', color: '#1e293b', borderRight: `1px solid ${C.border}` }}>
                   {dayAvgs.rear}
                 </td>
                 <td style={{ padding: '8px 6px', textAlign: 'center', borderRight: `1px solid ${C.border}` }}>
@@ -6400,23 +6480,24 @@ export const QualityControlModule: React.FC = () => {
                   ) : ''}
                 </td>
                 <td style={{ padding: '8px 6px', borderRight: `1px solid ${C.border}` }} />
-                <td style={{ padding: '8px 6px', borderRight: `1px solid ${C.border}` }} />
-                <td style={{ padding: '8px 6px', borderRight: `1px solid ${C.border}` }} />
-                <td style={{ padding: '8px 10px', textAlign: 'center', fontWeight: 700, color: '#1e293b', fontSize: '13px', borderRight: `1px solid ${C.border}` }}>
+                <td className="qm-hide-mobile" style={{ padding: '8px 6px', borderRight: `1px solid ${C.border}` }} />
+                <td className="qm-hide-mobile" style={{ padding: '8px 6px', borderRight: `1px solid ${C.border}` }} />
+                <td className="qm-hide-mobile" style={{ padding: '8px 10px', textAlign: 'center', fontWeight: 700, color: '#1e293b', fontSize: '13px', borderRight: `1px solid ${C.border}` }}>
                   {stats.totalCartons.toLocaleString()}
                 </td>
-                <td style={{ padding: '8px 6px', borderRight: `1px solid ${C.border}` }} />
-                <td style={{ padding: '8px 6px', borderRight: `1px solid ${C.border}` }} />
-                <td style={{ padding: '8px 10px', textAlign: 'center', fontWeight: 700, color: '#1e293b', fontSize: '13px', borderRight: `1px solid ${C.border}` }}>
+                <td className="qm-hide-mobile" style={{ padding: '8px 6px', borderRight: `1px solid ${C.border}` }} />
+                <td className="qm-hide-mobile" style={{ padding: '8px 6px', borderRight: `1px solid ${C.border}` }} />
+                <td className="qm-hide-mobile" style={{ padding: '8px 10px', textAlign: 'center', fontWeight: 700, color: '#1e293b', fontSize: '13px', borderRight: `1px solid ${C.border}` }}>
                   {stats.totalCartonsType2.toLocaleString()}
                 </td>
                 {showThirdPacking && (
                   <>
-                    <td style={{ padding: '8px 6px', borderRight: `1px solid ${C.border}` }} />
-                    <td style={{ padding: '8px 6px', borderRight: `1px solid ${C.border}` }} />
-                    <td style={{ padding: '8px 10px', textAlign: 'center', fontWeight: 700, color: '#1e293b', fontSize: '13px', borderRight: `1px solid ${C.border}` }}>
+                    <td className="qm-hide-mobile" style={{ padding: '8px 6px', borderRight: `1px solid ${C.border}` }} />
+                    <td className="qm-hide-mobile" style={{ padding: '8px 6px', borderRight: `1px solid ${C.border}` }} />
+                    <td className="qm-hide-mobile" style={{ padding: '8px 10px', textAlign: 'center', fontWeight: 700, color: '#1e293b', fontSize: '13px', borderRight: `1px solid ${C.border}` }}>
                       {stats.totalCartonsType3.toLocaleString()}
                     </td>
+                    <td className="qm-hide-mobile" style={{ padding: '8px 6px', borderRight: `1px solid ${C.border}` }} />
                   </>
                 )}
                 <td style={{ padding: '8px 10px', textAlign: 'center', fontWeight: 700, color: '#1e293b', fontSize: '13px', borderRight: `1px solid ${C.border}` }}>
@@ -6438,7 +6519,7 @@ export const QualityControlModule: React.FC = () => {
             <tfoot>
               <tr style={{ backgroundColor: columnLocked ? '#e8e8e8' : '#f8fafc', borderTop: `2px solid ${C.border}` }}>
                 <td style={{ width: '48px', borderRight: `1px solid ${C.border}` }} />
-                <td style={{ width: '34px', padding: '8px 2px', textAlign: 'center', verticalAlign: 'middle', backgroundColor: columnLocked ? '#e8e8e8' : undefined }}>
+                <td className="qm-hide-mobile" style={{ width: '34px', padding: '8px 2px', textAlign: 'center', verticalAlign: 'middle', backgroundColor: columnLocked ? '#e8e8e8' : undefined }}>
                   <input
                     type="checkbox"
                     checked={columnLocked}
@@ -6451,7 +6532,10 @@ export const QualityControlModule: React.FC = () => {
                     Lock
                   </div>
                 </td>
-                <td colSpan={(hasM ? 17 : 16) - (showProductionTimeline ? 0 : 1) + (showThirdPacking ? 3 : 0)} style={{ padding: '8px 10px', fontSize: '11.5px', fontWeight: columnLocked ? 600 : 400, color: columnLocked ? '#b91c1c' : '#94a3b8' }}>
+                <td colSpan={(hasM ? 18 : 17) - (showProductionTimeline ? 0 : 1) + (showThirdPacking ? 4 : 0)} className="qm-desktop-only" style={{ padding: '8px 10px', fontSize: '11.5px', fontWeight: columnLocked ? 600 : 400, color: columnLocked ? '#b91c1c' : '#94a3b8' }}>
+                  {columnLocked ? 'Column locked — row checkboxes cannot be changed.' : ''}
+                </td>
+                <td colSpan={7} className="qm-mobile-only" style={{ padding: '8px 10px', fontSize: '11.5px', fontWeight: columnLocked ? 600 : 400, color: columnLocked ? '#b91c1c' : '#94a3b8' }}>
                   {columnLocked ? 'Column locked — row checkboxes cannot be changed.' : ''}
                 </td>
               </tr>
