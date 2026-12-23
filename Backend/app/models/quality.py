@@ -123,6 +123,8 @@ class HourlyProduction(Base):
     # Only the dedicated lock endpoint flips this flag, so the database stays
     # the source of truth even when a client bypasses the frontend checkbox.
     is_locked = Column(Boolean, nullable=False, default=False)
+    without_name = Column(Boolean, nullable=False, default=False)
+    sample = Column(Boolean, nullable=False, default=False)
     # Logical grouping of time segments created by one manual split
     # (e.g. a 2:00-3:00 PM hour split at 2:30 PM yields a 2:00-2:30 PM row and
     # a 2:30-3:00 PM row carrying the same split_group_id such as "SG001").

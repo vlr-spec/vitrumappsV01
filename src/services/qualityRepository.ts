@@ -53,7 +53,9 @@ export interface QualityHourlyEntry {
   cartons_3?: string;
   /** Whether TYPE 3 packaging on this row is marked as Sample. */
   sample?: boolean;
-  /** Whether row is marked as without name (`no_name_export`). */
+  /** Whether row is marked as without name (`without_name` in DB). */
+  without_name?: boolean;
+  /** Legacy alias kept in sync with `without_name` for backwards compatibility. */
   no_name_export?: boolean;
   bottles_in_nos: string;
   efficiency_percentage: string;
@@ -130,6 +132,8 @@ export interface QualityEntryPayload {
   cartons_3: number | null;
   /** Whether TYPE 3 packaging on this row is marked as Sample. */
   sample?: boolean;
+  /** Whether row is marked as without name (`without_name` in DB). */
+  without_name?: boolean;
   bottles_in_nos: number | null;
   efficiency_percentage: number | null;
   weight_efficiency: number | null;
@@ -727,7 +731,8 @@ const toDbEntry = (entry: QualityHourlyEntry): QualityEntryPayload => ({
   period_start: toStrOrNull(entry.period_start),
   period_end: toStrOrNull(entry.period_end),
   split_group_id: entry.split_group_id?.trim() ? entry.split_group_id.trim() : null,
-  sample: entry.sample === true,
+  without_name: Boolean(entry.without_name ?? entry.no_name_export),
+  sample: Boolean(entry.sample),
   is_locked: entry.is_locked === true,
 });
 
@@ -768,16 +773,23 @@ const fromDbEntry = (raw: Record<string, unknown>): QualityHourlyEntry => ({
     : {}),
   // Row lock: the database flag, mapped straight through from the API.
   is_locked: raw.is_locked === true || raw.is_locked === 1 || raw.is_locked === 'true',
-  // Sample flag for TYPE 3 packaging (falls back to false until DB column is populated).
+  // Sample flag for TYPE 3 packaging (persisted in hpr.hourly_production.sample).
   sample: raw.sample === true || raw.sample === 1 || raw.sample === 'true',
-  // Without-name export flag (`no_name_export` / `without_name`), mapped if present.
-  no_name_export:
-    raw.no_name_export === true ||
-    raw.no_name_export === 1 ||
-    raw.no_name_export === 'true' ||
+  // Without-name flag (`without_name` in DB, plus `no_name_export` alias fallback).
+  without_name:
     raw.without_name === true ||
     raw.without_name === 1 ||
-    raw.without_name === 'true',
+    raw.without_name === 'true' ||
+    raw.no_name_export === true ||
+    raw.no_name_export === 1 ||
+    raw.no_name_export === 'true',
+  no_name_export:
+    raw.without_name === true ||
+    raw.without_name === 1 ||
+    raw.without_name === 'true' ||
+    raw.no_name_export === true ||
+    raw.no_name_export === 1 ||
+    raw.no_name_export === 'true',
   // Periods are (re)derived from ordering after load; passed through when present.
   ...(toStrOrEmpty(raw.period_start)
     ? { period_start: toStrOrEmpty(raw.period_start) }

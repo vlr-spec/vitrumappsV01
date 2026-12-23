@@ -1,5 +1,5 @@
 # pyrefly: ignore [missing-import]
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import List, Optional, Dict, Union
 from datetime import date, time, datetime
 
@@ -73,6 +73,10 @@ class QualityHourlyEntrySchema(BaseModel):
     # dedicated lock endpoint does), so a client cannot unlock a row by simply
     # echoing is_locked = false in a save payload.
     is_locked: Optional[bool] = False
+    # Persisted flags for "without name" export split and Type 3 "sample" split.
+    # Optional on request so partial payloads preserve existing DB values.
+    without_name: Optional[bool] = None
+    sample: Optional[bool] = None
     # Actual start/end labels ("3:00 PM" / "3:40 PM") of the period this hourly
     # row covers. The frontend sends them whenever a Layer Out Time adjustment
     # shifts the interval away from the default order-derived one. They are
@@ -83,6 +87,16 @@ class QualityHourlyEntrySchema(BaseModel):
     # survives Save → Refresh → Reload.
     period_start: Optional[str] = None
     period_end: Optional[str] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_without_name_alias(cls, data):
+        """Accept legacy ``no_name_export`` alias when ``without_name`` is omitted."""
+        if isinstance(data, dict) and data.get("without_name") is None and "no_name_export" in data:
+            copied = dict(data)
+            copied["without_name"] = copied.get("no_name_export")
+            return copied
+        return data
 
     @field_validator("packing_category", "packing_category_2", "packing_category_3")
     @classmethod

@@ -194,6 +194,10 @@ def _locked_payload_differs(entry: HourlyProduction, data: QualityHourlyEntrySch
         return True
     if _norm_lock_value(getattr(entry, "split_group_id", None)) != _norm_lock_value(data.split_group_id):
         return True
+    if data.without_name is not None and bool(getattr(entry, "without_name", False)) != bool(data.without_name):
+        return True
+    if data.sample is not None and bool(getattr(entry, "sample", False)) != bool(data.sample):
+        return True
     stored_defects = tuple(sorted(str(d.defect_name) for d in entry.defects))
     incoming_defects = tuple(sorted(str(n) for n in (data.defect_ids or []) if str(n).strip()))
     return stored_defects != incoming_defects
@@ -578,7 +582,9 @@ def get_default_shape(date_str: str) -> QualityDailyResponse:
                 defect_ids=[],
                 job_id=None,
                 split_group_id=None,
-                is_locked=False
+                is_locked=False,
+                without_name=False,
+                sample=False,
             )
     
     shifts = {str(s): QualityShiftAssignmentSchema(supervisor="", executive="") for s in SHIFTS}
@@ -774,6 +780,8 @@ def get_daily_quality(date: str, db: Session = Depends(get_db), _user: AuthUser 
             job_id=entry.job_id,
             split_group_id=getattr(entry, 'split_group_id', None),
             is_locked=bool(getattr(entry, 'is_locked', False)),
+            without_name=bool(getattr(entry, 'without_name', False)),
+            sample=bool(getattr(entry, 'sample', False)),
             period_start=period_start,
             period_end=period_end,
         )
@@ -1077,6 +1085,12 @@ def set_row_lock(
         action="lock" if bool(entry.is_locked) else "unlock",
         production_times=[slot_label],
         split_group_ids=[getattr(entry, "split_group_id", None)] if getattr(entry, "split_group_id", None) else [],
+        slot_states={
+            slot_label: {
+                "without_name": bool(getattr(entry, "without_name", False)),
+                "sample": bool(getattr(entry, "sample", False)),
+            }
+        },
         client_id=payload.client_id,
         seq=next_quality_daily_seq(payload.production_date),
     )
@@ -1340,6 +1354,8 @@ def save_daily_quality(
                         # stored verbatim and never influences any job,
                         # scheduling or calculation logic below.
                         split_group_id=(entry_data.split_group_id or "").strip() or None,
+                        without_name=bool(entry_data.without_name) if entry_data.without_name is not None else False,
+                        sample=bool(entry_data.sample) if entry_data.sample is not None else False,
                     )
                     db.add(entry)
                     entry_map[map_key] = entry
@@ -1383,6 +1399,10 @@ def save_daily_quality(
                         entry.split_group_id = (entry_data.split_group_id or "").strip() or None
                     except AttributeError:
                         pass
+                    if entry_data.without_name is not None:
+                        entry.without_name = bool(entry_data.without_name)
+                    if entry_data.sample is not None:
+                        entry.sample = bool(entry_data.sample)
                     if entry_data.job_id:
                         entry.job_id = entry_data.job_id
                     elif b_id is None and stored_bottle_id is not None:
@@ -1720,6 +1740,8 @@ def save_daily_quality(
                         qc_hold=entry_8am.qc_hold,
                         num=entry_8am.num,
                         remarks=entry_8am.remarks,
+                        without_name=bool(getattr(entry_8am, "without_name", False)),
+                        sample=bool(getattr(entry_8am, "sample", False)),
                     )
                     db.add(new_entry)
                     continuation_entries.append(new_entry)
@@ -1772,6 +1794,8 @@ def save_daily_quality(
                     job_id=entry.job_id,
                     split_group_id=getattr(entry, 'split_group_id', None),
                     is_locked=bool(getattr(entry, 'is_locked', False)),
+                    without_name=bool(getattr(entry, 'without_name', False)),
+                    sample=bool(getattr(entry, 'sample', False)),
                 )
 
         # Optional: lock specific rows in the same transaction as the save.
@@ -1858,6 +1882,15 @@ def save_daily_quality(
             saved_t = mutated_saved_times.get(m_no, [])
             del_t = mutated_deleted_times.get(m_no, [])
             action = "delete" if del_t and not saved_t else "save"
+            machine_hourly = (response.hourly or {}).get(str(m_no), {})
+            slot_states = {}
+            for t_str in saved_t:
+                resp_entry = machine_hourly.get(t_str)
+                if resp_entry is not None:
+                    slot_states[t_str] = {
+                        "without_name": bool(getattr(resp_entry, "without_name", False)),
+                        "sample": bool(getattr(resp_entry, "sample", False)),
+                    }
             publish_quality_daily_update(
                 date_iso=payload.production_date,
                 machine_no=m_no,
@@ -1865,6 +1898,7 @@ def save_daily_quality(
                 action=action,
                 production_times=[*saved_t, *del_t],
                 split_group_ids=mutated_split_groups.get(m_no, []),
+                slot_states=slot_states,
                 client_id=payload.client_id,
                 seq=next_quality_daily_seq(payload.production_date),
             )
@@ -1888,6 +1922,15 @@ def save_daily_quality(
             c_label = f"{c_slot.hour % 12 or 12}:{c_slot.minute:02d} {'AM' if c_slot.hour < 12 else 'PM'}" if c_slot else "9:00 AM"
             cont_by_machine.setdefault(int(ce.machine_no), []).append(c_label)
         for m_no, times_list in cont_by_machine.items():
+            cont_machine_hourly = (continuation_data or {}).get(str(m_no), {})
+            cont_slot_states = {
+                t_str: {
+                    "without_name": bool(getattr(cont_machine_hourly.get(t_str), "without_name", False)),
+                    "sample": bool(getattr(cont_machine_hourly.get(t_str), "sample", False)),
+                }
+                for t_str in times_list
+                if t_str in cont_machine_hourly
+            }
             publish_quality_daily_update(
                 date_iso=next_iso,
                 machine_no=m_no,
@@ -1895,6 +1938,7 @@ def save_daily_quality(
                 action="save",
                 production_times=times_list,
                 split_group_ids=[],
+                slot_states=cont_slot_states,
                 client_id=payload.client_id,
                 seq=next_quality_daily_seq(next_iso),
             )

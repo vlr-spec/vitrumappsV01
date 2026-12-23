@@ -40,8 +40,8 @@
  * machine's overall day efficiency, calculated in this file only — no extra
  * API call and no schema or backend change.
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Printer, RefreshCw } from 'lucide-react';
+import React, { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { Download, Printer } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
 import { planningRepository } from '../../services/planningRepository';
 import {
@@ -724,9 +724,9 @@ interface JobWiseRow {
   remark: string;
 }
 
-/** Whether an hourly entry is marked with the `without name` (`no_name_export`) flag. */
+/** Whether an hourly entry is marked with the `without name` (`without_name` / `no_name_export`) flag. */
 const isNoNameExportEntry = (e?: QualityHourlyEntry | null): boolean => {
-  const raw: unknown = e?.no_name_export;
+  const raw: unknown = e?.without_name ?? e?.no_name_export;
   return raw === true || raw === 1 || raw === 'true';
 };
 
@@ -1237,13 +1237,17 @@ const buildShiftWiseRows = (
   return out;
 };
 
+export interface QualityReportHandle {
+  refresh: (targetDateKey?: string) => Promise<boolean>;
+}
+
 // ─── Report ────────────────────────────────────────────────────────────────
 /**
  * The report is read-only and has no date state of its own: `date` is the
  * single selected date owned by the Quality Module's Hourly Production Monitor
  * controls, so both sections always show the same day.
  */
-export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
+export const QualityReport = React.forwardRef<QualityReportHandle, { date: Date }>(({ date }, ref) => {
   const erpContext = useERP();
   const { machines, bottles } = erpContext;
 
@@ -1295,7 +1299,6 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
   // flight — the report always reflects the selected 24-hour window only.
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState('');
   // Hide/Show Total — controls every total row of the Daily Production
   // Performance Report together (machine-wise totals + the bottom Grand Total).
@@ -1325,7 +1328,9 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
   // render trigger for completed loads (the map itself is a ref, so mutating it
   // does not by itself re-render).
   const priorDaysCacheRef = useRef<Map<string, QualityDayHourly>>(new Map());
+  const forcePriorDaysRef = useRef(false);
   const [priorDaysReady, setPriorDaysReady] = useState(0);
+  const [priorDaysRefreshTick, setPriorDaysRefreshTick] = useState(0);
 
   const dateKey = toIso(date);
   const dateLabel = toDisplay(date);
@@ -1345,7 +1350,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
   const syncDebounceTimerRef = useRef<number | null>(null);
   const lastRemoteSeqByDateRef = useRef<Record<string, number>>({});
 
-  const loadDay = useCallback(async (targetKey: string, options: { force?: boolean; silent?: boolean } = {}) => {
+  const loadDay = useCallback(async (targetKey: string, options: { force?: boolean; silent?: boolean } = {}): Promise<boolean> => {
     const token = (requestRef.current += 1);
     if (!options.silent) setLoading(true);
     if (options.force) {
@@ -1355,37 +1360,42 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
     // records so the first load and the Refresh button keep both tables in
     // sync. A failure only affects the job table: it falls back to rows
     // derived from the hourly data below and leaves this report untouched.
-    qualityRepository
+    const jobsPromise = qualityRepository
       .loadJobs(targetKey, { force: options.force })
       .then(({ rows, ok }) => {
-        if (token !== requestRef.current) return;
+        if (token !== requestRef.current) return true;
         setJobRows(ok === false ? [] : rows);
         setJobRowsOk(ok !== false);
         setJobLoadedKey(targetKey);
+        return ok !== false;
       })
       .catch(() => {
-        if (token !== requestRef.current) return;
+        if (token !== requestRef.current) return true;
         setJobRows([]);
         setJobRowsOk(false);
         setJobLoadedKey(targetKey);
+        return false;
       });
+    let hourlyOk = true;
     try {
       const { hourly: day, ok, error } = await qualityRepository.load(targetKey, { force: options.force });
-      if (token !== requestRef.current) return;
+      if (token !== requestRef.current) return true;
       if (!options.silent) setLoading(false);
       if (ok === false) {
+        hourlyOk = false;
         if (!options.silent) {
           setLoadError(error || 'Could not load saved data.');
           setLoadedKey(targetKey);
           setHourly({});
         }
-        return;
+      } else {
+        setLoadError('');
+        setLoadedKey(targetKey);
+        setHourly(day ?? {});
       }
-      setLoadError('');
-      setLoadedKey(targetKey);
-      setHourly(day ?? {});
     } catch (err) {
-      if (token !== requestRef.current) return;
+      if (token !== requestRef.current) return true;
+      hourlyOk = false;
       if (!options.silent) {
         setLoading(false);
         setLoadError(err instanceof Error && err.message ? err.message : 'Could not load saved data.');
@@ -1393,6 +1403,8 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
         setHourly({});
       }
     }
+    await jobsPromise;
+    return hourlyOk;
   }, []);
 
   // Load the existing HPR/Quality records for the selected date.
@@ -1404,20 +1416,6 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
       requestRef.current += 1;
     };
   }, [dateKey, loadDay]);
-
-  /**
-   * Refresh — re-fetches the selected report date through the same
-   * qualityRepository call the initial load uses. `dateKey` comes from the same
-   * `date` prop the report already renders, so the selected date, every filter
-   * and the table itself are left untouched; only the fetched records are
-   * replaced, and rows/totals recompute from them exactly as they do on first
-   * load.
-   */
-  const handleRefresh = useCallback(() => {
-    if (refreshing) return;
-    setRefreshing(true);
-    void loadDay(dateKey, { force: true }).finally(() => setRefreshing(false));
-  }, [dateKey, loadDay, refreshing]);
 
   /**
    * Print — prints the report only. Everything outside the report card is
@@ -2344,6 +2342,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
     if (jobLoadedKey !== dateKey || jobWiseCandidates.length === 0) return;
     const token = requestRef.current;
     let active = true;
+    const forcePrior = forcePriorDaysRef.current;
     const datesToLoad = new Set<string>();
     for (const job of jobWiseCandidates) {
       for (const iso of isoDatesInRange(job.startKey, dateKey)) {
@@ -2355,18 +2354,42 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
       let loadedAny = false;
       for (const iso of orderedDates) {
         if (!active || token !== requestRef.current) return;
-        if (priorDaysCacheRef.current.has(iso)) continue;
-        const { hourly, ok } = await qualityRepository.load(iso);
+        if (!forcePrior && priorDaysCacheRef.current.has(iso)) continue;
+        const { hourly, ok } = await qualityRepository.load(iso, forcePrior ? { force: true } : undefined);
         if (!active || token !== requestRef.current) return;
         if (ok === false) continue;
         priorDaysCacheRef.current.set(iso, hourly);
         loadedAny = true;
       }
-      if (active && token === requestRef.current && loadedAny) setPriorDaysReady((v) => v + 1);
+      if (active && token === requestRef.current) {
+        forcePriorDaysRef.current = false;
+        if (loadedAny) setPriorDaysReady((v) => v + 1);
+      }
     };
     void fetchPriorDays().catch(() => {});
     return () => { active = false; };
-  }, [jobLoadedKey, dateKey, jobWiseCandidates]);
+  }, [jobLoadedKey, dateKey, jobWiseCandidates, priorDaysRefreshTick]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      refresh: async (targetDateKey?: string): Promise<boolean> => {
+        const key = targetDateKey ?? dateKey;
+        priorDaysCacheRef.current.delete(key);
+        for (const job of jobWiseCandidates) {
+          for (const iso of isoDatesInRange(job.startKey, key)) {
+            priorDaysCacheRef.current.delete(iso);
+          }
+        }
+        priorDaysCacheRef.current.clear();
+        forcePriorDaysRef.current = true;
+        const ok = await loadDay(key, { force: true });
+        setPriorDaysRefreshTick((v) => v + 1);
+        return ok;
+      },
+    }),
+    [dateKey, jobWiseCandidates, loadDay],
+  );
 
   // Keep QualityReport (Efficiency, WH-F-08, Job-wise Production Summary) in
   // sync on both remote SSE mutations and local tab mutations, invalidating
@@ -3402,7 +3425,7 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
 
 
 
-          {/* Print / Refresh — screen only; never part of the printed report. */}
+          {/* Print — screen only; never part of the printed report. */}
           <div className="no-print" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <button
               type="button"
@@ -3433,24 +3456,6 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
               onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#ffffff'; }}
             >
               <Printer className="w-3.5 h-3.5" /> Print
-            </button>
-            <button
-              type="button"
-              onClick={handleRefresh}
-              disabled={refreshing}
-              title="Re-fetch the latest data for the selected date"
-              style={{
-                display: 'flex', alignItems: 'center', gap: '6px', padding: '5px 12px',
-                fontSize: '12.5px', fontWeight: 500, color: '#1e293b', backgroundColor: '#ffffff',
-                border: '1px solid #d1d5db', borderRadius: '6px', cursor: 'pointer',
-                whiteSpace: 'nowrap', transition: 'background-color 0.15s',
-                opacity: refreshing ? 0.6 : 1,
-              }}
-              onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#f8fafc'; }}
-              onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#ffffff'; }}
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-              {refreshing ? 'Refreshing...' : 'Refresh'}
             </button>
           </div>
         </div>
@@ -3858,6 +3863,8 @@ export const QualityReport: React.FC<{ date: Date }> = ({ date }) => {
 
     </div>
   );
-};
+});
+
+QualityReport.displayName = 'QualityReport';
 
 export default QualityReport;

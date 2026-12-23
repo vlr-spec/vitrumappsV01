@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Printer, Download, CalendarDays, ChevronDown, Eye, EyeOff } from 'lucide-react';
+import { Printer, Download, CalendarDays, ChevronDown, Eye, EyeOff, RefreshCw } from 'lucide-react';
 import { toast, Toaster } from 'sonner';
 import { useERP } from '../../context/ERPContext';
 import { useAuth, MODULES } from '../../context/AuthContext';
@@ -22,19 +22,19 @@ import {
   styleForDefectCategory,
   type DefectGroup,
 } from '../../utils/defectCategories';
-import QualityReport from './QualityReport';
+import QualityReport, { type QualityReportHandle } from './QualityReport';
 import AllMachineReport from './AllMachineReport';
 import DailyMcSpeedWeightReport from './DailyMcSpeedWeightReport';
 import RePackingReport, { type RePackingExportData } from './numbering-SQC-QC-Hold';
 
-// TYPE 3 packaging / no_name_export are UI-only extensions of the hourly row.
-// Keeping the extra fields local means the shared qualityRepository
-// request/response contract is left exactly as-is.
+// TYPE 3 packaging local fields; `without_name` / `sample` are persisted in
+// hpr.hourly_production while `no_name_export` is kept aligned for compatibility.
 type QualityHourlyEntry = RepositoryQualityHourlyEntry & {
   packing_category_3?: string[];
   packing_size_3?: string;
   cartons_3?: string;
-  /** UI-only: mark row as no-name/export (excluded naming/export handling where used). */
+  /** Persisted as `without_name` in DB; `no_name_export` stays in sync. */
+  without_name?: boolean;
   no_name_export?: boolean;
   /** Mark TYPE 3 packaging on this row as Sample. */
   sample?: boolean;
@@ -2564,9 +2564,9 @@ const QualityTimeRow = React.memo<{
       <td className="qm-hide-mobile" style={{ ...tdCenter, width: '48px', padding: '4px 2px' }}>
         <input
           type="checkbox"
-          checked={!!entry?.no_name_export}
+          checked={!!(entry?.without_name ?? entry?.no_name_export)}
           disabled={fieldsDisabled}
-          onChange={(e) => patchEntry(time, { no_name_export: e.target.checked })}
+          onChange={(e) => patchEntry(time, { without_name: e.target.checked, no_name_export: e.target.checked })}
           title={fieldsDisabled ? (locked ? 'This row is locked and cannot be edited.' : undefined) : 'Mark as without name'}
           style={{ accentColor: '#2563eb', width: '14px', height: '14px', cursor: fieldsDisabled ? 'not-allowed' : 'pointer', verticalAlign: 'middle' }}
         />
@@ -2716,6 +2716,7 @@ export const QualityControlModule: React.FC = () => {
   })();
   const dswrExportRef = useRef<{ exportCsv: () => void } | null>(null);
   const amrExportRef = useRef<{ exportCsv: () => void } | null>(null);
+  const qualityReportRef = useRef<QualityReportHandle | null>(null);
   // Latest UI-only snapshot of the report rows, supplied by RePackingReport.
   // Kept in a ref so handing it over never triggers a re-render.
   const reportDataRef = useRef<RePackingExportData | null>(null);
@@ -2880,6 +2881,10 @@ export const QualityControlModule: React.FC = () => {
   // Guards Save against concurrent/duplicate submissions.
   const savingRef = useRef(false);
   const [saving, setSaving] = useState(false);
+
+  // Manual navbar Refresh state (re-fetches monitor + child reports together).
+  const refreshingRef = useRef(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   // In-flight promises used to deduplicate concurrent loads for the same date
   // (StrictMode double-effects, rapid date navigation share one request).
@@ -3083,6 +3088,55 @@ export const QualityControlModule: React.FC = () => {
     [applyLoadedDay],
   );
 
+  const handleManualRefresh = useCallback(async () => {
+    if (refreshingRef.current) return;
+    const targetDate = activeDateRef.current;
+    refreshingRef.current = true;
+    setRefreshing(true);
+    inFlightRef.current[targetDate] = undefined;
+    const token = (syncTokenRef.current += 1);
+    const displayTarget = targetDate.split('-').reverse().join('-');
+    try {
+      const reportPromise = qualityReportRef.current
+        ? qualityReportRef.current.refresh(targetDate)
+        : Promise.resolve(true);
+      const [{ hourly, shifts, ok, error }, reportOk] = await Promise.all([
+        qualityRepository.load(targetDate, { force: true }),
+        reportPromise,
+      ]);
+      if (token !== syncTokenRef.current || targetDate !== activeDateRef.current) {
+        return;
+      }
+      setLoadedDates((prev) => ({ ...prev, [targetDate]: true }));
+      if (ok === false) {
+        const message = error || 'Could not refresh quality data.';
+        setLoadErrors((prev) => ({ ...prev, [targetDate]: true }));
+        setLoadErrorDetails((prev) => ({ ...prev, [targetDate]: message }));
+        toast.error(message);
+        return;
+      }
+      setLoadErrors((prev) => ({ ...prev, [targetDate]: false }));
+      setLoadErrorDetails((prev) => ({ ...prev, [targetDate]: '' }));
+      applyLoadedDay(targetDate, hourly, shifts, { dropDeletedPersisted: true });
+      if (!reportOk) {
+        toast.error(`Monitor refreshed for ${displayTarget}, but report refresh failed.`);
+      } else {
+        toast.success(`Refreshed quality data for ${displayTarget}`);
+      }
+    } catch (err) {
+      if (token === syncTokenRef.current && targetDate === activeDateRef.current) {
+        const message = err instanceof Error && err.message ? err.message : 'Could not refresh quality data.';
+        setLoadedDates((prev) => ({ ...prev, [targetDate]: true }));
+        setLoadErrors((prev) => ({ ...prev, [targetDate]: true }));
+        setLoadErrorDetails((prev) => ({ ...prev, [targetDate]: message }));
+        toast.error(message);
+      }
+    } finally {
+      refreshingRef.current = false;
+      setRefreshing(false);
+    }
+  }, [applyLoadedDay]);
+
   // Realtime SSE subscription for active dateKey: auto-refreshes when other
   // logged-in devices save, lock/unlock, split, or delete rows, and performs
   // one catch-up reload on SSE reconnect after a drop.
@@ -3153,6 +3207,7 @@ export const QualityControlModule: React.FC = () => {
     packing_size_3: '',
     cartons_3: '',
     sample: false,
+    without_name: false,
     no_name_export: false,
     bottles_in_nos: '',
     efficiency_percentage: '',
@@ -5005,7 +5060,7 @@ export const QualityControlModule: React.FC = () => {
             timeLabel,
             productionTimeLabel,
             e?.bottle_id ? bottleNameFor(e.bottle_id) : '',
-            e?.no_name_export ? 'Yes' : '',
+            (e?.without_name ?? e?.no_name_export) ? 'Yes' : '',
             numeric(e?.weight_front ?? ''),
             ...(report.hasM ? [numeric(e?.weight_middle ?? '')] : []),
             numeric(e?.weight_rear ?? ''),
@@ -5388,7 +5443,7 @@ export const QualityControlModule: React.FC = () => {
             timeLabel,
             productionTimeLabel,
             e?.bottle_id ? bottleNameFor(e.bottle_id) : '',
-            e?.no_name_export ? 'Yes' : '',
+            (e?.without_name ?? e?.no_name_export) ? 'Yes' : '',
             e?.weight_front ?? '',
             ...(report.hasM ? [e?.weight_middle ?? ''] : []),
             e?.weight_rear ?? '',
@@ -5893,7 +5948,7 @@ export const QualityControlModule: React.FC = () => {
             gap: 2px !important;
           }
           .qm-nav-date > label > svg,
-          .qm-nav-daynav > button > svg {
+          .qm-nav-daynav > button:not(.qm-nav-refresh-btn) > svg {
             display: none !important;
           }
           .qm-nav-date > label input {
@@ -6248,6 +6303,28 @@ export const QualityControlModule: React.FC = () => {
                   onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
                 >
                   Next Day <span style={{ fontSize: '14px', lineHeight: 1 }}>&gt;</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleManualRefresh}
+                  disabled={refreshing}
+                  className="no-print qm-nav-refresh-btn"
+                  title="Refresh table and reports"
+                  aria-label="Refresh"
+                  style={{
+                    display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '5px 8px',
+                    fontSize: '12px', fontWeight: 500, color: C.textMuted, backgroundColor: 'transparent',
+                    border: `1px solid ${C.border}`, borderRadius: '6px',
+                    cursor: refreshing ? 'not-allowed' : 'pointer',
+                    whiteSpace: 'nowrap', transition: 'background-color 0.15s',
+                    alignSelf: 'stretch',
+                    opacity: refreshing ? 0.6 : 1,
+                  }}
+                  onMouseEnter={(e) => { if (!refreshing) e.currentTarget.style.backgroundColor = '#f1f5f9'; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
                 </button>
               </div>
             )}
@@ -6670,7 +6747,7 @@ export const QualityControlModule: React.FC = () => {
         )}
 
         {activeMachine >= 1 && activeMachine <= 4 && (
-          <QualityReport date={navDate} />
+          <QualityReport ref={qualityReportRef} date={navDate} />
         )}
 
         {activeMachine === 5 && (
