@@ -4282,13 +4282,13 @@ export const ColdandHotEndInspectionReport: React.FC = () => {
               <span
                 className={`hidden sm:inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-bold ${
                   realtimeConnected
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                    ? 'border-red-200 bg-red-50 text-red-700'
                     : 'border-slate-200 bg-slate-50 text-slate-500'
                 }`}
                 title={realtimeConnected ? 'Live cross-device sync active' : 'Reconnecting live sync...'}
               >
                 <span
-                  className={`h-1.5 w-1.5 rounded-full ${realtimeConnected ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`}
+                  className={`h-1.5 w-1.5 rounded-full ${realtimeConnected ? 'bg-red-500 animate-pulse' : 'bg-slate-400'}`}
                   aria-hidden="true"
                 />
                 {realtimeConnected ? 'Live' : 'Connecting'}

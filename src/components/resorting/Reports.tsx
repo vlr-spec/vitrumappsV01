@@ -1116,7 +1116,6 @@ export const useResortingReportsData = ({
 
       const orderedRows: NumberingReportBottleRow[] = [];
       for (const entry of orderedEntries) {
-        if (dailyMode && !entry.hasDirectActivity) continue;
         const agg = entry.row;
         agg.defect = dedupe(rowDefectLists.get(agg.key) ?? []);
         agg.openingBalancePack = entry.freshPack;
@@ -1128,6 +1127,9 @@ export const useResortingReportsData = ({
         const sortedQty = agg.todayOkQty + agg.todayRejQty;
         agg.rejPct = sortedQty > 0 ? (agg.todayRejQty / sortedQty) * 100 : null;
         agg.cummBalanceQty = Math.max(0, agg.totalQty - agg.todayOkQty - agg.todayRejQty);
+        const remainingPack = Math.max(0, agg.totalPack - agg.completedPack);
+
+        if (dailyMode && !entry.hasDirectActivity && remainingPack <= 0) continue;
 
         orderedRows.push(agg);
 
